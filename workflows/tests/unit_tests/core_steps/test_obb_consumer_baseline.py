@@ -55,6 +55,7 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.execution_engine.constants import PREDICTION_TYPE_KEY
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     VideoMetadata,
@@ -63,6 +64,8 @@ from roboflow_workflows.execution_engine.entities.base import (
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 HEIGHT, WIDTH = 300, 400
+ORIENTED_PREDICTION_TYPE = "oriented-object-detection"
+UPRIGHT_PREDICTION_TYPE = "object-detection"
 
 UPRIGHT_BOUNDS = "uses upright bounds"
 LOSES_HEADER = "output loses the OBB header"
@@ -141,13 +144,21 @@ def _obb(*rows, frame: int = 0):
 
 
 def _upright_twin(oriented):
-    """Build an ordinary detection whose box is the bounds of the oriented one."""
+    """Build an ordinary detection whose box is the bounds of the oriented one.
+
+    The twin is ordinary in every field: no corners, no heading, no native
+    marker, and it states ``object-detection`` the way an Object Detection Model
+    block states it (one value per row in NumPy mode, one value in the header
+    in tensor mode).
+    """
     source = native_obb_to_sv(oriented)
     data = {
         key: value
         for key, value in source.data.items()
-        if key not in (CORNERS, "heading", NATIVE_OBB)
+        if key not in (CORNERS, "heading", NATIVE_OBB, PREDICTION_TYPE_KEY)
     }
+    if not TENSOR:
+        data[PREDICTION_TYPE_KEY] = np.array([UPRIGHT_PREDICTION_TYPE] * len(source))
     twin = sv.Detections(
         xyxy=source.xyxy.copy(),
         class_id=source.class_id.copy(),
@@ -172,7 +183,7 @@ def _upright_twin(oriented):
         int(class_id): str(name)
         for class_id, name in zip(twin.class_id, twin.data["class_name"])
     }
-    header["prediction_type"] = "object-detection"
+    header[PREDICTION_TYPE_KEY] = UPRIGHT_PREDICTION_TYPE
     return Detections(
         xyxy=torch.as_tensor(twin.xyxy),
         class_id=torch.as_tensor(twin.class_id),
@@ -425,29 +436,99 @@ def _moving(frame: int):
     return _obb(row, frame=frame)
 
 
+TURN_FRAME, TURN_FRAMES = 4, 8
+
+
+def _thin(frame: int, *, degrees: float, cx: float = 200.0):
+    row = (cx, 150.0, 120.0, 10.0, degrees, 0.9, 0, True, "f-0", "forklift")
+    return _obb(row, frame=frame)
+
+
+def _turning(frame: int):
+    """A thin box that turns by 90 degrees in place at ``TURN_FRAME``.
+
+    Its upright bounds stay the same (IoU 1.0). The box before and the box
+    after the turn cross: their oriented IoU is 0.043, below the lowest default
+    association threshold of the four trackers (0.1).
+    """
+    return _thin(frame, degrees=45.0 if frame < TURN_FRAME else -45.0)
+
+
+def _jumping(frame: int):
+    """The same thin box, moved at ``TURN_FRAME`` to where its bounds do not overlap."""
+    return _thin(frame, degrees=45.0, cx=200.0 if frame < TURN_FRAME else 330.0)
+
+
+def _tracker_ids(detections) -> list:
+    if isinstance(detections, sv.Detections):
+        return [] if detections.tracker_id is None else detections.tracker_id.tolist()
+    return [entry["tracker_id"] for entry in detections.bboxes_metadata or []]
+
+
+def _trace(outputs) -> list:
+    """Read (tracker ids, xyxy) of every frame.
+
+    The trackers number their tracks with one counter per process, so ids are
+    renumbered in the order in which a run first shows them.
+    """
+    order, frames = {}, []
+    for output in outputs:
+        ids = [order.setdefault(value, len(order)) for value in _tracker_ids(output)]
+        frames.append((ids, _xyxy(output)))
+    return frames
+
+
 def _tracker(path: str):
     def case() -> dict:
         module = _module(path)
 
-        def run(prepare, frames=4):
-            block, result = _block(module), None
-            for frame in range(frames):
-                result = _run(block, image=_image(frame), detections=prepare(frame))
-            return result["tracked_detections"]
+        def run(prepare, frames):
+            block = _block(module)
+            return [
+                _run(block, image=_image(frame), detections=prepare(frame))[
+                    "tracked_detections"
+                ]
+                for frame in range(frames)
+            ]
 
-        oriented = run(_moving)
-        upright = run(lambda frame: _upright_twin(_moving(frame)))
+        def twin(scenario):
+            return lambda frame: _upright_twin(scenario(frame))
+
+        moving, turning = run(_moving, 4), run(_turning, TURN_FRAMES)
+        jumping = run(_jumping, TURN_FRAMES)
         empty = run(
             lambda frame: (
                 empty_native_like(_moving(frame)) if frame == 3 else _moving(frame)
-            )
-        )
-        assert len(oriented) == 1 and len(empty) == 0
-        return {
-            "association": (
-                UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs"
             ),
-            "tracked frame": _classify(oriented, _moving(3)),
+            4,
+        )[-1]
+        assert len(moving[-1]) == 1 and len(empty) == 0
+
+        # The turn separates the two association rules; the jump shows that
+        # this tracker does give up an id when the boxes it compares are apart.
+        before, after = _turning(TURN_FRAME - 1), _turning(TURN_FRAME)
+        assert _xyxy(before) == _xyxy(after)
+        assert oriented_iou(native_corners(before), native_corners(after))[0, 0] < 0.05
+        ids_through_turn = [ids for ids, _ in _trace(turning)]
+        ids_through_jump = [ids for ids, _ in _trace(jumping)]
+        assert ids_through_turn[TURN_FRAME - 1] == [0]
+        assert ids_through_jump[TURN_FRAME - 1] == [0]
+        assert all(0 not in ids for ids in ids_through_jump[TURN_FRAME:])
+        assert ids_through_jump[-1] == [1]
+
+        same_as_upright = all(
+            _trace(run(scenario, frames)) == _trace(run(twin(scenario), frames))
+            for scenario, frames in ((_moving, 4), (_turning, TURN_FRAMES))
+        )
+        return {
+            # Tracker ids and `xyxy` of every frame, against the upright twin.
+            "association": UPRIGHT_BOUNDS if same_as_upright else "differs",
+            "id after a 90 degree turn in place": (
+                f"kept: {UPRIGHT_BOUNDS}"
+                if all(ids == [0] for ids in ids_through_turn[TURN_FRAME:])
+                else f"not kept: ids per frame {ids_through_turn}"
+            ),
+            "tracked frame": _classify(moving[-1], _moving(3)),
             "empty frame": (
                 "keeps the OBB header" if is_native_obb(empty) else LOSES_HEADER
             ),
@@ -801,13 +882,30 @@ def _dataset_upload(version: str):
         ]
         upload = client.annotate_image_at_roboflow.call_args.kwargs
         annotation = json.loads(upload["annotation_content"])
-        row = annotation["predictions"][0]
+        source = _response([TILTED])
+        expected, uploaded = source["predictions"][0], annotation["predictions"]
+        # All five numbers of the box (the angle included), the front flag, the
+        # class and the identity must be those of the source fixture.
+        true_box = (
+            annotation.get("task_type") == "oriented-object-detection"
+            and len(uploaded) == 1
+            and len(uploaded[0].get("obb", ())) == 5
+            and np.allclose(
+                uploaded[0]["obb"], [200.0, 150.0, 120.0, 40.0, math.radians(30)]
+            )
+            and np.allclose(uploaded[0]["obb"], expected["obb"])
+            and all(
+                uploaded[0].get(key) == expected[key]
+                and type(uploaded[0].get(key)) is type(expected[key])
+                for key in ("heading", "class", "class_id", "detection_id")
+            )
+            and annotation.get("class_heading") == source["class_heading"]
+        )
         return {
             "annotation": (
                 "oriented JSON with the true box"
-                if annotation.get("task_type") == "oriented-object-detection"
-                and np.allclose(row["obb"][:4], TILTED[:4])
-                else f"other: {sorted(row)}"
+                if true_box
+                else f"other: {json.dumps(annotation, sort_keys=True)}"
             ),
             "annotation file type": upload["annotation_file_type"],
         }
@@ -873,11 +971,13 @@ _LABEL = {
 _TRACKER = {
     "numpy": {
         "association": UPRIGHT_BOUNDS,
+        "id after a 90 degree turn in place": f"kept: {UPRIGHT_BOUNDS}",
         "tracked frame": KEEPS_OBB,
         "empty frame": LOSES_HEADER,
     },
     "tensor": {
         "association": UPRIGHT_BOUNDS,
+        "id after a 90 degree turn in place": f"kept: {UPRIGHT_BOUNDS}",
         "tracked frame": KEEPS_OBB,
         "empty frame": "keeps the OBB header",
     },
@@ -1016,13 +1116,66 @@ CASES = {
 }
 
 
-def test_the_tilted_box_fixture() -> None:
-    oriented = _obb()
+def _stated_prediction_types(detections) -> dict:
+    """Read every place where a carrier states its prediction type."""
+    if isinstance(detections, sv.Detections):
+        rows = detections.data.get(PREDICTION_TYPE_KEY)
+        return {
+            "header": detections.metadata.get(PREDICTION_TYPE_KEY),
+            "rows": None if rows is None else [str(value) for value in rows],
+        }
+    rows = [
+        str(entry[PREDICTION_TYPE_KEY])
+        for entry in detections.bboxes_metadata or []
+        if PREDICTION_TYPE_KEY in entry
+    ]
+    return {
+        "header": (detections.image_metadata or {}).get(PREDICTION_TYPE_KEY),
+        "rows": rows or None,
+    }
+
+
+def _field_names(detections) -> set:
+    """Read every header key and every per-row key of a carrier."""
+    if isinstance(detections, sv.Detections):
+        return set(detections.metadata) | set(detections.data)
+    names = set(detections.image_metadata or {})
+    for entry in detections.bboxes_metadata or []:
+        names |= set(entry)
+    return names
+
+
+@pytest.mark.parametrize("rows", [(TILTED,), (TILTED, SECOND)])
+def test_the_tilted_box_fixture(rows) -> None:
+    oriented = _obb(*rows)
+    twin = _upright_twin(oriented)
 
     assert is_native_obb(oriented)
-    assert _xyxy(oriented) == [TILTED_BOUNDS]
-    assert _xyxy(_upright_twin(oriented)) == [TILTED_BOUNDS]
-    assert not is_native_obb(_upright_twin(oriented))
+    assert _xyxy(oriented)[0] == TILTED_BOUNDS
+    assert _xyxy(twin) == _xyxy(oriented)
+    assert not is_native_obb(twin)
+    assert not is_native_obb(twin, include_wire_format=True)
+    # The control is an ordinary detection in every field: it states
+    # `object-detection` where an Object Detection Model block states it, and
+    # nothing in its rows or its header says "oriented".
+    assert _stated_prediction_types(twin) == (
+        {"header": UPRIGHT_PREDICTION_TYPE, "rows": None}
+        if TENSOR
+        else {"header": None, "rows": [UPRIGHT_PREDICTION_TYPE] * len(rows)}
+    )
+    assert not {CORNERS, "heading", NATIVE_OBB, "class_heading"} & _field_names(twin)
+    assert ORIENTED_PREDICTION_TYPE not in json.dumps(
+        [_stated_prediction_types(twin), sorted(_field_names(twin))]
+    )
+    # The oriented input states its own type in the same places.
+    assert _stated_prediction_types(oriented) == (
+        {
+            "header": ORIENTED_PREDICTION_TYPE,
+            "rows": [ORIENTED_PREDICTION_TYPE] * len(rows),
+        }
+        if TENSOR
+        else {"header": None, "rows": [ORIENTED_PREDICTION_TYPE] * len(rows)}
+    )
 
 
 @pytest.mark.parametrize("block", sorted(CASES))
