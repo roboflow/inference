@@ -281,6 +281,19 @@ def _classify(output, source) -> str:
     return KEEPS_OBB if bounds_kept else NO_EFFECT
 
 
+def _detection_ids(detections) -> list:
+    if isinstance(detections, sv.Detections):
+        return [str(value) for value in detections.data["detection_id"]]
+    return [str(entry["detection_id"]) for entry in detections.bboxes_metadata or []]
+
+
+def _overlaps_of(first, second) -> tuple:
+    """Read (oriented IoU, IoU of the upright bounds) of two one-box carriers."""
+    oriented = oriented_iou(native_corners(first), native_corners(second))[0, 0]
+    bounds = sv.box_iou_batch(np.array(_xyxy(first)), np.array(_xyxy(second)))[0, 0]
+    return float(oriented), float(bounds)
+
+
 def _raises(function) -> str:
     try:
         function()
@@ -297,24 +310,48 @@ def _raises(function) -> str:
 def _detections_consensus() -> dict:
     module = _module("fusion.detections_consensus.v1")
     other = (201.0, 150.0, 120.0, 40.0, 30.0, 0.7, 0, True, "forklift-b", "forklift")
+    # The same thin box turned the other way: it crosses the first one.
+    crossing = (
+        200.0,
+        150.0,
+        120.0,
+        40.0,
+        -30.0,
+        0.7,
+        0,
+        True,
+        "forklift-b",
+        "forklift",
+    )
 
-    def run(prepare):
+    def run(prepare, second, iou_threshold):
         return _run(
             _block(module),
-            predictions_batches=[[prepare(_obb())], [prepare(_obb(other))]],
+            predictions_batches=[[prepare(_obb())], [prepare(_obb(second))]],
             required_votes=2,
             class_aware=True,
-            iou_threshold=0.3,
+            iou_threshold=iou_threshold,
             confidence=0.0,
             classes_to_consider=None,
             required_objects=None,
         )[0]["predictions"]
 
-    oriented, upright = run(lambda value: value), run(_upright_twin)
+    oriented = run(lambda value: value, other, 0.3)
+    upright = run(_upright_twin, other, 0.3)
     assert len(oriented) == 1
+    # The two overlap rules disagree only on the crossing pair: equal upright
+    # bounds (IoU 1.0), oriented IoU about 0.24. A threshold of 0.5 separates
+    # them, so the number of results tells which rule matched the boxes.
+    oriented_overlap, bounds_overlap = _overlaps_of(_obb(), _obb(crossing))
+    assert oriented_overlap < 0.3 and bounds_overlap > 0.99
+    matched = run(lambda value: value, crossing, 0.5)
     return {
         "output": _classify(oriented, _obb()),
         "box": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
+        "two crossing boxes": {
+            0: "not matched: uses oriented overlap",
+            1: f"matched: {UPRIGHT_BOUNDS}",
+        }[len(matched)],
     }
 
 
@@ -812,13 +849,26 @@ def _detections_stitch() -> dict:
         )["predictions"]
 
     # Two thin boxes crossing at (200, 150) of the reference image: equal
-    # upright bounds (IoU 1.0), oriented IoU about 0.24.
+    # upright bounds (IoU 1.0), oriented IoU about 0.24. The threshold of 0.5
+    # lies between the two, so the two overlap rules give different results.
     plain, suppressed = run("none", crossing), run("nms", crossing)
     expected = native_corners(
         _obb(TILTED, (200.0, 150.0, 120.0, 40.0, -30.0, 0.8, 0, True, "b", "forklift"))
     )
     assert oriented_iou(expected[:1], expected[1:])[0, 0] < 0.3
-    # The same box found twice, 2 px apart: oriented IoU above 0.9.
+    bounds = corners_to_xyxy(expected)
+    assert sv.box_iou_batch(bounds[:1], bounds[1:])[0, 0] > 0.99
+    # The same box found twice, 2 px apart: both overlap rules exceed the
+    # threshold, so NMS must remove one row whichever rule it uses. This shows
+    # that NMS runs at all; "both kept" above is then a statement about the
+    # overlap rule and not about a switched-off filter.
+    twice = run("none", shifted)
+    assert len(twice) == 2
+    found_twice = native_corners(twice)
+    assert oriented_iou(found_twice[:1], found_twice[1:])[0, 0] > 0.9
+    twice_bounds = corners_to_xyxy(found_twice)
+    assert sv.box_iou_batch(twice_bounds[:1], twice_bounds[1:])[0, 0] > 0.9
+    deduplicated = run("nms", shifted)
     merged = run("nmm", shifted)
     serialized = serialise_native_obb(plain)
     return {
@@ -833,8 +883,17 @@ def _detections_stitch() -> dict:
         ),
         "nms of two crossing boxes": {
             1: f"one kept: {UPRIGHT_BOUNDS}",
-            2: "both kept: uses oriented overlap",
+            # Only a filter that removes the box found twice says anything
+            # about the overlap rule.
+            2: (
+                "both kept: uses oriented overlap"
+                if len(deduplicated) == 1
+                else "both kept: NMS removes nothing"
+            ),
         }[len(suppressed)],
+        "nms of one box found twice": (
+            f"{len(deduplicated)} kept: {', '.join(_detection_ids(deduplicated))}"
+        ),
         "nmm of one box found twice": (
             f"{len(merged)} box, " + _raises(lambda: serialise_native_obb(merged))
         ),
@@ -993,7 +1052,11 @@ CASES = {
     # PR B
     "detections_consensus@v1": (
         _detections_consensus,
-        {"output": LOSES_HEADER, "box": UPRIGHT_BOUNDS},
+        {
+            "output": LOSES_HEADER,
+            "box": UPRIGHT_BOUNDS,
+            "two crossing boxes": f"matched: {UPRIGHT_BOUNDS}",
+        },
     ),
     # PR D
     "bounding_box_visualization@v1": (
@@ -1094,12 +1157,14 @@ CASES = {
                 "corners": "moved into the reference image",
                 "serialized image size": (200, 200),
                 "nms of two crossing boxes": "both kept: uses oriented overlap",
+                "nms of one box found twice": "1 kept: a",
                 "nmm of one box found twice": "1 box, does not raise",
             },
             "tensor": {
                 "corners": "moved into the reference image",
                 "serialized image size": (WIDTH, HEIGHT),
                 "nms of two crossing boxes": f"one kept: {UPRIGHT_BOUNDS}",
+                "nms of one box found twice": "1 kept: a",
                 "nmm of one box found twice": "1 box, raises ValueError: Native "
                 "OBB corners and heading are required",
             },
