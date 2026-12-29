@@ -56,9 +56,11 @@ for contributor and maintainer responsibilities.
   It reports an input error if the original dimensions disagree or if it
   cannot verify that both sets of oriented detections use the same image
   coordinate system.
-- Selecting an oriented object detection model in a block for ordinary
-  detections (for example Object Detection Model) now returns an input error
-  (HTTP 400) instead of a server error (HTTP 500). The message is unchanged.
+- With the default NumPy data representation, selecting an oriented object
+  detection model in a block for ordinary detections (for example Object
+  Detection Model) now returns an input error (HTTP 400) instead of a server
+  error (HTTP 500). The message is unchanged. Behaviour with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` is unchanged.
   Inside a Workflow, oriented detections now state their `prediction_type`
   (`oriented-object-detection`), as other detections do. Workflow JSON for
   oriented detections is unchanged.
