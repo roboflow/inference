@@ -50,8 +50,12 @@ jobs:
   build:
     name: Build l4t-ml base image
     needs: verify-patches
+    # Depot-hosted runner, as in docker.jetson.6.2.0.yml: a cold build compiles
+    # GCC 11, onnxruntime, torch and torchvision, and GitHub-hosted runners stop
+    # every job after 6 hours.
     runs-on:
-      labels: ubuntu-latest
+      labels: depot-ubuntu-24.04-4
+      group: public-depot
     timeout-minutes: 480
     permissions:
       # Lets the workflow issue OIDC tokens, required by depot.dev auth.
