@@ -4,10 +4,10 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import psutil
-from fastapi import Response
+from fastapi import Request, Response
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     GC_COLLECTOR,
@@ -19,6 +19,9 @@ from prometheus_client.core import REGISTRY, CounterMetricFamily, GaugeMetricFam
 from prometheus_client.multiprocess import MultiProcessCollector, mark_process_dead
 from prometheus_client.registry import Collector, CollectorRegistry
 from prometheus_fastapi_instrumentator import Instrumentator, metrics
+from prometheus_fastapi_instrumentator.middleware import (
+    PrometheusInstrumentatorMiddleware,
+)
 
 from inference.core.devices.utils import GLOBAL_INFERENCE_SERVER_ID
 from inference.core.env import METRICS_INCLUDE_SOURCE_LABELS
@@ -130,6 +133,22 @@ def build_metrics_registry(collector: Collector) -> CollectorRegistry:
     return REGISTRY
 
 
+class _RouteTemplateMiddleware(PrometheusInstrumentatorMiddleware):
+    """Report the requests that no route claims under the ``none`` handler.
+
+    The landing page, mounted at ``/``, serves them. Since 8.1.1,
+    prometheus-fastapi-instrumentator reports them under ``/``, which is not
+    the path of any route here.
+    """
+
+    def _get_handler(self, request: Request) -> Tuple[str, bool]:
+        handler, is_templated = super()._get_handler(request)
+        if handler == "/":
+            return request.url.path, False
+
+        return handler, is_templated
+
+
 class InferenceInstrumentator:
     """Prometheus metrics for the inference server.
 
@@ -150,7 +169,13 @@ class InferenceInstrumentator:
         # Previous metric names, kept for a deprecation window.
         self.instrumentator.add(metrics.default())
         self.instrumentator.add(metrics.requests(metric_namespace=METRICS_NAMESPACE))
-        self.instrumentator.instrument(app)
+        # Same as self.instrumentator.instrument(app), with our middleware.
+        app.add_middleware(
+            _RouteTemplateMiddleware,
+            should_group_untemplated=self.instrumentator.should_group_untemplated,
+            excluded_handlers=self.instrumentator.excluded_handlers,
+            instrumentations=self.instrumentator.instrumentations,
+        )
 
         self.collector = CustomCollector(model_manager)
         self.registry = build_metrics_registry(self.collector)
