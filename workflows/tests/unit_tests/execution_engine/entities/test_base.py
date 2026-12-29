@@ -1605,6 +1605,24 @@ def test_workflow_image_data_tensor_from_base64_does_not_cache_numpy() -> None:
     assert np.array_equal(image.numpy_image, numpy_image)
 
 
+def test_copy_and_replace_does_not_decode_base64_origin() -> None:
+    encoded = base64.b64encode(
+        cv2.imencode(".png", np.zeros((7, 11, 3), dtype=np.uint8))[1]
+    ).decode("ascii")
+    origin = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("source"),
+        base64_image=encoded,
+    )
+    replacement = np.zeros((4, 6, 3), dtype=np.uint8)
+
+    result = WorkflowImageData.copy_and_replace(origin, numpy_image=replacement)
+
+    assert origin._numpy_image is None
+    assert origin._tensor_image is None
+    assert result.numpy_image is replacement
+    assert not result.source_projection_unavailable
+
+
 def test_workflow_image_data_shape_read_fallback_materializes_per_flag() -> None:
     # given - a base64-born image with no in-memory representation yet
     encoded = base64.b64encode(

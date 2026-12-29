@@ -61,7 +61,9 @@ for contributor and maintainer responsibilities.
 
 - Engine `1.22.0` records oriented box mappings in pixel-edge coordinates.
   A full-width box spans 0 to the image width, including after a flip.
-  When a block changes the canvas size without supplying a mapping,
+  `copy_and_replace` checks for canvas size changes only when the original
+  pixels are already in memory. It never loads the source just to compare
+  sizes. If the sizes differ and the block supplies no mapping,
   `perspective_transform` is null. Copies that preserve the same pixel
   grid can still be combined even when the original mapping is unknown.
 - After Camera Calibration, resizing or warping a crop starts a new coordinate

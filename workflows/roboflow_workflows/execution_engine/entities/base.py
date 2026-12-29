@@ -466,11 +466,16 @@ class WorkflowImageData:
             if kwargs.get("numpy_image") is not None:
                 shape = numpy_image.shape[:2]
             elif kwargs.get("tensor_image") is not None:
-                shape = tensor_image.shape[-2:]
-            if (
-                shape is not None
-                and shape != origin_image_data._read_shape_without_materialization()
-            ):
+                shape = tuple(tensor_image.shape[-2:])
+
+            # Checking the grid must not fetch or decode an unread source.
+            origin_shape = None
+            if origin_image_data._numpy_image is not None:
+                origin_shape = origin_image_data._numpy_image.shape[:2]
+            elif origin_image_data._tensor_image is not None:
+                origin_shape = tuple(origin_image_data._tensor_image.shape[-2:])
+
+            if shape is not None and origin_shape is not None and shape != origin_shape:
                 kwargs["source_projection_unavailable"] = True
                 inherit_frame = False
 
