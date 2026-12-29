@@ -4,6 +4,12 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Fixed
+
+- The video track of a WebRTC session shows single-channel images, such as the output of
+  the Convert Grayscale, Threshold and Morphological Transformation blocks. It accepted
+  only three-channel images, so the session connected and showed no frame.
+
 ## `0.2.4`
 
 ### Changed
