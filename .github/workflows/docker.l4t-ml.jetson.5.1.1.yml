@@ -2,9 +2,9 @@ name: Build and Push Jetson 5.1.1 l4t-ml Base Image
 
 # Builds the private base image of the JetPack 5.1.1 server image,
 # roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-<tag_postfix>, from
-# inference_models/dockerfiles/jp51.cu114.core.dockerfile. The image is only
-# built on manual dispatch. Pull requests that touch the source patches run the
-# patch verification job, which takes about a minute.
+# inference_models/dockerfiles/jp51.cu114.core.dockerfile. Manual dispatch only.
+# Pull requests check the patch registry offline in the unit tests
+# (tests/docker/test_apply_source_patches.py).
 
 permissions:
   contents: read
@@ -24,18 +24,11 @@ on:
         type: boolean
         description: "Allow pushing over a tag that already exists"
         default: false
-  pull_request:
-    paths:
-      - ".github/workflows/docker.l4t-ml.jetson.5.1.1.yml"
-      - "docker/patches/**"
-      - "inference_models/dockerfiles/jp51.cu114.core.dockerfile"
 
 concurrency:
-  # One live run per workflow per ref. A newer push to the same PR cancels the
-  # older run. Manual dispatches get their own group (keyed by run id) so they
-  # never cancel each other.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Each dispatch gets its own group (keyed by run id), so runs never cancel each other.
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   IMAGE_REPOSITORY: "roboflow/l4t-ml"
@@ -57,7 +50,6 @@ jobs:
   build:
     name: Build l4t-ml base image
     needs: verify-patches
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on:
       labels: ubuntu-latest
     timeout-minutes: 480

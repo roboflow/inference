@@ -42,7 +42,7 @@ Each patch file is a `git diff`. Text before the first `diff --git` line is igno
    python -m pytest tests/docker/test_apply_source_patches.py -q
    ```
 
-`check` also fails when a `used_by` file does not mention the patch id, and when a patch file in a subdirectory is not registered. The `docker.l4t-ml.jetson.5.1.1.yml` workflow runs `check` and `verify-upstream` on every pull request that changes this folder.
+`check` also fails when a `used_by` file does not mention the patch id, and when a patch file in a subdirectory is not registered. Pull requests run `check` through `tests/docker/test_apply_source_patches.py` in the inference unit tests. The `docker.l4t-ml.jetson.5.1.1.yml` workflow (manual dispatch only) runs `check` and `verify-upstream` before it builds the image.
 
 ## Registered patches
 
