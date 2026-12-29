@@ -22,6 +22,10 @@ from tests.unit_tests.webrtc_worker.test_modal_worker import (
 PATH = "/initialise_webrtc_worker"
 SERVER_URL = "https://detect.roboflow.com"
 MARKER = "private-worker-detail"
+WORKER_MESSAGE = (
+    "Invalid data_output fields: ['annotated_frame']. "
+    "Available workflow outputs: ['predictions']"
+)
 WORKER_FAILED = (500, "WebRTC worker failed to start.")
 REPORTED_FAILURES = {
     "WorkflowSyntaxError": (400, "Workflow definition is invalid."),
@@ -52,6 +56,11 @@ REPORTED_FAILURES = {
     "SomeUnknownError": WORKER_FAILED,
     "": WORKER_FAILED,
 }
+DISCLOSED_FAILURES = (
+    "WebRTCConfigurationError",
+    "WorkflowSyntaxError",
+    "WorkflowError",
+)
 
 REQUEST_VALUE: ContextVar[str] = ContextVar("request_value", default="unset")
 
@@ -229,17 +238,17 @@ def test_invalid_answer_is_not_disclosed(client, platform, answer):
 
 
 @pytest.mark.parametrize(
-    "answer, status, message",
+    "answer, status, body",
     [
         (
             {
                 "exception_type": "WorkflowSyntaxError",
-                "error_message": MARKER,
+                "error_message": WORKER_MESSAGE,
                 "error_context": MARKER,
                 "inner_error": MARKER,
             },
             400,
-            "Workflow definition is invalid.",
+            {"message": WORKER_MESSAGE, "error_type": "WorkflowSyntaxError"},
         ),
         (
             {
@@ -247,18 +256,25 @@ def test_invalid_answer_is_not_disclosed(client, platform, answer):
                 "exception_type": "Exception",
                 "error_message": MARKER,
             },
-            *WORKER_FAILED,
+            500,
+            {"message": "WebRTC worker failed to start."},
         ),
-        ({"process_id": "fc-1"}, *WORKER_FAILED),
+        (
+            {"process_id": "fc-1"},
+            500,
+            {"message": "WebRTC worker failed to start."},
+        ),
     ],
 )
-def test_worker_failure_is_not_disclosed(client, platform, answer, status, message):
+def test_worker_failure_details_are_not_disclosed(
+    client, platform, answer, status, body
+):
     platform.modal.answer = answer
 
     response = client.post(PATH, json=request_payload())
 
     assert response.status_code == status
-    assert response.json() == {"message": message}
+    assert response.json() == body
     assert MARKER not in response.text
 
 
@@ -277,7 +293,7 @@ def test_worker_failure_is_not_disclosed(client, platform, answer, status, messa
     ids=["with-details", "without-a-message"],
 )
 @pytest.mark.parametrize("exception_type", REPORTED_FAILURES)
-def test_reported_failure_answers_its_status_and_a_fixed_message(
+def test_reported_failure_answers_its_status_and_message(
     client, platform, caplog, exception_type, details
 ):
     status, message = REPORTED_FAILURES[exception_type]
@@ -287,8 +303,14 @@ def test_reported_failure_answers_its_status_and_a_fixed_message(
         response = client.post(PATH, json=request_payload())
 
     assert response.status_code == status
-    assert response.json() == {"message": message}
-    assert MARKER not in response.text
+    if exception_type in DISCLOSED_FAILURES:
+        assert response.json() == {
+            "message": details.get("error_message", message),
+            "error_type": exception_type,
+        }
+    else:
+        assert response.json() == {"message": message}
+        assert MARKER not in response.text
     (record,) = [
         record
         for record in caplog.records
@@ -302,8 +324,172 @@ def test_unknown_failure_type_is_not_disclosed(client, platform):
 
     response = client.post(PATH, json=request_payload())
 
-    assert (response.status_code, response.json()["message"]) == WORKER_FAILED
+    assert response.status_code == 500
+    assert response.json() == {"message": "WebRTC worker failed to start."}
     assert MARKER not in response.text
+
+
+@pytest.mark.parametrize(
+    "exception_type",
+    [
+        " WebRTCConfigurationError",
+        "webrtcconfigurationerror",
+        "WorkflowError ",
+        "workflowsyntaxerror",
+    ],
+)
+def test_failure_type_is_matched_exactly(client, platform, exception_type):
+    platform.modal.answer = {"exception_type": exception_type, "error_message": MARKER}
+
+    response = client.post(PATH, json=request_payload())
+
+    assert response.status_code == 500
+    assert response.json() == {"message": "WebRTC worker failed to start."}
+
+
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_failure_answers_only_the_worker_message(
+    client, platform, exception_type
+):
+    status, _ = REPORTED_FAILURES[exception_type]
+    platform.modal.answer = {
+        "process_id": f"process-{MARKER}",
+        "exception_type": exception_type,
+        "error_message": WORKER_MESSAGE,
+        "error_context": f"context-{MARKER}",
+        "inner_error": f"inner-{MARKER}",
+        "inner_error_type": f"inner-type-{MARKER}",
+        "blocks_errors": [{"block_id": f"block-{MARKER}"}],
+    }
+
+    response = client.post(PATH, json=request_payload())
+
+    assert response.status_code == status
+    assert response.json() == {
+        "message": WORKER_MESSAGE,
+        "error_type": exception_type,
+    }
+    assert MARKER not in response.text
+
+
+@pytest.mark.parametrize(
+    "error_message", [None, "", "   "], ids=["none", "empty", "blank"]
+)
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_failure_without_a_message_answers_the_fixed_one(
+    client, platform, exception_type, error_message
+):
+    status, message = REPORTED_FAILURES[exception_type]
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": error_message,
+    }
+
+    response = client.post(PATH, json=request_payload())
+
+    assert response.status_code == status
+    assert response.json() == {"message": message, "error_type": exception_type}
+
+
+@pytest.mark.parametrize(
+    "secret, overrides",
+    [
+        ("request-key", {"api_key": "request-key"}),
+        (
+            "turn-credential",
+            {
+                "webrtc_turn_config": {
+                    "urls": "turn:host",
+                    "username": "user",
+                    "credential": "turn-credential",
+                }
+            },
+        ),
+        (
+            "ice-credential",
+            {
+                "webrtc_config": {
+                    "iceServers": [
+                        {"urls": "stun:host"},
+                        {"urls": "turn:host", "credential": "ice-credential"},
+                    ]
+                }
+            },
+        ),
+    ],
+    ids=["api-key", "turn-config", "ice-servers"],
+)
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_message_hides_the_request_credentials(
+    client, platform, caplog, exception_type, secret, overrides
+):
+    assert len(secret) >= MIN_REDACTED_VALUE_LENGTH
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": f"Refused {secret} twice: {secret}",
+    }
+
+    with caplog.at_level("DEBUG", logger="inference_server"):
+        response = client.post(PATH, json=request_payload(**overrides))
+
+    assert response.json() == {
+        "message": "Refused *** twice: ***",
+        "error_type": exception_type,
+    }
+    assert "Refused ***" in caplog.text
+    assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "credential",
+    ["https://user:secretvalue@host/", "api_key=secretvalue"],
+    ids=["url", "query-parameter"],
+)
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_message_hides_other_credentials(
+    client, platform, caplog, exception_type, credential
+):
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": f"Could not open {credential} now",
+    }
+
+    with caplog.at_level("DEBUG", logger="inference_server"):
+        response = client.post(PATH, json=request_payload())
+
+    assert response.json()["message"].startswith("Could not open ")
+    assert "secretvalue" not in response.text
+    assert "secretvalue" not in caplog.text
+
+
+@pytest.mark.parametrize("length", [2000, 2001, 5000])
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_message_is_bounded(client, platform, exception_type, length):
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": "x" * length,
+    }
+
+    response = client.post(PATH, json=request_payload())
+
+    assert response.json() == {"message": "x" * 2000, "error_type": exception_type}
+
+
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_credential_lying_across_the_bound_leaves_no_prefix(
+    client, platform, exception_type
+):
+    secret = "request-key-0123456789"
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": f"{'x' * 1990}{secret} and more",
+    }
+
+    response = client.post(PATH, json=request_payload(api_key=secret))
+
+    assert response.json()["message"] == f"{'x' * 1990}*** and mo"
+    for start in range(len(secret) - 3):
+        assert secret[start : start + 4] not in response.text
 
 
 @pytest.mark.parametrize(
@@ -343,7 +529,10 @@ def test_logged_worker_failure_is_redacted_and_short(
         )
 
     assert response.status_code == 500
-    assert response.json() == {"message": "Workflow could not be started."}
+    assert response.json() == {
+        "message": f"*** and *** {'x' * 1988}",
+        "error_type": "WorkflowError",
+    }
     for secret in secrets:
         assert secret not in caplog.text
     (record,) = [

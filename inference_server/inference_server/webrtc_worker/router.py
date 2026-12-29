@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 WORKER_FAILED_MESSAGE = "WebRTC worker failed to start."
 MAX_LOGGED_FAILURE_LENGTH = 500
+MAX_REPORTED_MESSAGE_LENGTH = 2000
 
 _WORKER_FAILED = (500, WORKER_FAILED_MESSAGE)
 _REPORTED_FAILURES: Dict[str, Tuple[int, str]] = {
@@ -44,6 +45,11 @@ _REPORTED_FAILURES: Dict[str, Tuple[int, str]] = {
     "RoboflowAPINotNotFoundError": (404, NOT_FOUND_MESSAGE),
     "WebRTCConfigurationError": (400, "WebRTC configuration is invalid."),
 }
+_DISCLOSED_FAILURES = (
+    "WebRTCConfigurationError",
+    "WorkflowSyntaxError",
+    "WorkflowError",
+)
 
 _PREVIEW_URL_PATTERN = re.compile(r"^https://[^.]+\.roboflow\.[^./]+/")
 
@@ -91,6 +97,21 @@ def _loggable_failure(
     return loggable_failure
 
 
+def _reported_message(
+    result: WebRTCWorkerResult, *, payload: WebRTCWorkerRequest, fallback: str
+) -> str:
+    if not (result.error_message or "").strip():
+        return fallback
+
+    # Cutting first would leave a readable prefix of a credential lying across the cut.
+    redacted_message = redact_text(
+        result.error_message, values=_request_secrets(payload)
+    )
+    reported_message = redacted_message[:MAX_REPORTED_MESSAGE_LENGTH]
+
+    return reported_message
+
+
 @router.post(
     "/initialise_webrtc_worker",
     response_model=InitializeWebRTCResponse,
@@ -120,6 +141,14 @@ async def initialise_webrtc_worker(
         status_code, message = _REPORTED_FAILURES.get(
             result.exception_type, _WORKER_FAILED
         )
+        for error_type in _DISCLOSED_FAILURES:
+            if result.exception_type == error_type:
+                raise LegacyHTTPError(
+                    status_code,
+                    _reported_message(result, payload=payload, fallback=message),
+                    extra={"error_type": error_type},
+                )
+
         raise LegacyHTTPError(status_code, message)
 
     response = InitializeWebRTCResponse(

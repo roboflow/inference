@@ -234,9 +234,11 @@ A few legacy behaviours are not (yet) available here:
   server never deploys it. The route answers 501 unless both
   `WEBRTC_MODAL_TOKEN_ID` and `WEBRTC_MODAL_TOKEN_SECRET` are set, and 503 when
   the application named by `WEBRTC_MODAL_APP_NAME` is not deployed. A failure
-  reported by the worker answers the legacy status code with a fixed message; the
-  worker's own message is only logged. With the route enabled, the server refuses
-  to start when `WEBRTC_MODAL_USAGE_QUOTA_ENABLED`,
+  reported by the worker answers the legacy status code:
+  `WebRTCConfigurationError`, `WorkflowSyntaxError` and `WorkflowError` carry the
+  worker's message with credentials redacted, while every other reported failure
+  answers a fixed message and the worker's message is only logged. With the route
+  enabled, the server refuses to start when `WEBRTC_MODAL_USAGE_QUOTA_ENABLED`,
   `WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED` or `WEBRTC_MODAL_ENFORCE_REGION` is on:
   those features are not ported. The heartbeat routes
   (`/webrtc/session/heartbeat`, `/webrtc/session/heartbeat/end`) are not ported.
