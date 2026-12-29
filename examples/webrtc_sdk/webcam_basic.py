@@ -1,5 +1,5 @@
 """
-Minimal sample using the SDK's WebRTC namespace to stream webcam frames
+Self-hosted sample using the SDK's WebRTC namespace to stream webcam frames
 to a running inference server with WebRTC worker enabled.
 
 Usage:
@@ -25,7 +25,7 @@ from inference_sdk.webrtc import VideoMetadata, WebcamSource, StreamConfig
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser("WebRTC SDK webcam_basic")
-    p.add_argument("--api-url", default="https://serverless.roboflow.com")
+    p.add_argument("--api-url", default="http://localhost:9001")
     p.add_argument("--workspace-name", required=True)
     p.add_argument("--workflow-id", required=True)
     p.add_argument("--image-input-name", default="image")

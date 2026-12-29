@@ -331,7 +331,7 @@ class WebRTCSession:
                         f"This API URL may not support WebRTC streaming.\n"
                         f"Troubleshooting:\n"
                         f"  - For self-hosted inference, ensure the server is started with WebRTC enabled\n"
-                        f"  - For Roboflow Cloud, use a dedicated inference server URL (not serverless.roboflow.com)\n"
+                        f"  - For managed cameras, use Cloud Streaming: https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming\n"
                         f"  - Verify the --api-url parameter points to the correct server\n"
                         f"Response: {error.response.text}"
                     ) from error
