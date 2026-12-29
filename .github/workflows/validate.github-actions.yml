@@ -73,7 +73,9 @@ jobs:
       - name: Test maintainer review handoff
         run: python -m unittest discover -s .github/scripts -p 'test_maintainer_review*.py'
       - name: Test Docker Hub tag guard without network or credentials
-        run: python -m unittest discover -s .github/scripts -p 'test_docker_hub_tag_state.py'
+        run: |
+          uv pip install --system 'pytest==8.4.2'
+          python -m pytest .github/scripts/test_docker_hub_tag_state.py -q
       - name: Test CI image reuse without network or credentials
         run: |
           python -m unittest discover -s .github/scripts -p 'test_ci_image.py'
