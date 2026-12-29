@@ -1,10 +1,12 @@
-"""Workspace-scoped Cloud Streaming API and live result pages."""
+"""Live inference on Cloud Streaming sources."""
 
 import asyncio
+import inspect
 import re
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack, aclosing
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
@@ -16,6 +18,9 @@ from inference_sdk.config import RF_API_BASE_URL
 from inference_sdk.http.client import wrap_errors, wrap_errors_async
 from inference_sdk.http.errors import HTTPClientError
 from inference_sdk.http.utils.executors import _get_thread_local_requests_session
+
+if TYPE_CHECKING:
+    from inference_sdk.webrtc import WebcamSource
 
 
 class CloudStreamingError(HTTPClientError):
@@ -274,21 +279,15 @@ class _Feed:
 
 
 class CloudStreamingClient:
-    """Manage Cloud Streaming on the platform API for one workspace.
+    """Run bounded live inference on a camera or consume an existing job.
 
     Args:
-        api_key (str): Workspace API key or OAuth access token.
-        workspace (str): Workspace URL slug.
-        timeout (float): Connect and read timeout in seconds for each request.
+        api_key (str): Workspace credential. Keep this on a trusted host.
+        workspace (str): Workspace URL slug for the Workflow and camera.
+        timeout (float): HTTP timeout in seconds.
 
     Raises:
-        ValueError: A required setting is missing or invalid.
-
-    Notes:
-        Each operation has an async counterpart with the suffix _async.
-        Operations return API dictionaries with the original JSON keys.
-        HTTP and transport failures raise CloudStreamingError. Supply and
-        retain an idempotency key when retrying a creation after a timeout.
+        ValueError: The workspace, key or timeout is invalid.
     """
 
     def __init__(self, *, api_key: str, workspace: str, timeout: float = 30):
@@ -319,6 +318,56 @@ class CloudStreamingClient:
         )
         return data
 
+    def stream(
+        self,
+        source: "str | WebcamSource",
+        *,
+        workflow: str | dict[str, Any] | None = None,
+        model_id: str | None = None,
+        workflow_parameters: dict[str, Any] | None = None,
+        video_output: str | None = None,
+    ) -> "CloudStreamingSession":
+        """Prepare a metered, single-camera preview without opening the camera yet.
+
+        Args:
+            source (str | WebcamSource): Connected camera ID or local webcam.
+            workflow (str | dict | None): Saved Workflow slug or inline specification.
+            model_id (str | None): Model to run instead of a Workflow.
+            workflow_parameters (dict | None): Named Workflow inputs.
+            video_output (str | None): Workflow image output for frame callbacks.
+                Omit for the default visualization.
+
+        Returns:
+            CloudStreamingSession: A single-use session with run and run_async.
+
+        Raises:
+            ValueError: Exactly one Workflow or model must be supplied.
+        """
+        if (workflow is None) == (model_id is None) or not (workflow or model_id):
+            raise ValueError("Provide exactly one nonempty workflow or model_id")
+
+        body: types.CloudCreateJobRequest = {"purpose": "preview", "autoSize": True}
+        if model_id is not None:
+            if video_output is not None or workflow_parameters is not None:
+                raise ValueError("Model sessions use the model's default outputs")
+
+            body["modelId"] = model_id
+        else:
+            if isinstance(workflow, str):
+                body["workflowUrl"] = workflow
+            elif isinstance(workflow, dict):
+                body["workflowSpecification"] = workflow
+            else:
+                raise ValueError("Expected a Workflow slug or specification")
+
+            if workflow_parameters is not None:
+                body["workflowParameters"] = workflow_parameters
+            if video_output is not None:
+                body["imageOutput"] = video_output
+
+        session = CloudStreamingSession(self, source=source, body=body)
+        return session
+
     def iter_live_results(
         self, job_id: str, *, after: int | None = None
     ) -> Iterator[types.CloudEvent]:
@@ -340,13 +389,12 @@ class CloudStreamingClient:
             ValueError: The supplied sequence is negative.
 
         Notes:
-            Closing this iterator leaves the job running. Use cancel_cloud_video_job
-            to stop processing. Use subscribe_cloud_video_job_results for direct
-            WebSocket access, including the processor's full replay window.
+            Closing this iterator leaves the job running. To stop a preview that
+            you started with stream(), close its owning session.
         """
         feed = _Feed(job_id, after=after)
         while True:
-            grant = self.subscribe_cloud_video_job_results(feed.job_id)
+            grant = self._subscribe_cloud_video_job_results(feed.job_id)
             delay = feed.accept(grant)
             if feed.ended:
                 return
@@ -393,13 +441,12 @@ class CloudStreamingClient:
             ValueError: The supplied sequence is negative.
 
         Notes:
-            Closing this iterator leaves the job running. Use cancel_cloud_video_job_async
-            to stop processing. Use subscribe_cloud_video_job_results_async for direct
-            WebSocket access, including the processor's full replay window.
+            Closing this iterator leaves the job running. To stop a preview that
+            you started with stream(), close its owning session.
         """
         feed = _Feed(job_id, after=after)
         while True:
-            grant = await self.subscribe_cloud_video_job_results_async(feed.job_id)
+            grant = await self._subscribe_cloud_video_job_results_async(feed.job_id)
             delay = feed.accept(grant)
             if feed.ended:
                 return
@@ -426,244 +473,12 @@ class CloudStreamingClient:
 
                 await asyncio.sleep(1)
 
-    def list_cloud_video_sources(
-        self, *, include_temporary: bool | None = None
-    ) -> types.CloudSources:
-        """List Cloud Streaming sources.
-
-        Args:
-            include_temporary (bool | None): Include workspace temporary sessions.
-
-        Returns:
-            CloudSources: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "GET",
-            "video-sources/v1",
-            params=(
-                {"includeTemporary": str(include_temporary).lower()}
-                if include_temporary is not None
-                else None
-            ),
-        )
-        return response
-
-    async def list_cloud_video_sources_async(
-        self, *, include_temporary: bool | None = None
-    ) -> types.CloudSources:
-        """List Cloud Streaming sources.
-
-        Args:
-            include_temporary (bool | None): Include workspace temporary sessions.
-
-        Returns:
-            CloudSources: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET",
-            "video-sources/v1",
-            params=(
-                {"includeTemporary": str(include_temporary).lower()}
-                if include_temporary is not None
-                else None
-            ),
-        )
-        return response
-
-    def get_cloud_workflow_interface(
-        self, workflow_url: str
-    ) -> types.CloudWorkflowInterface:
-        """Inspect a Workflow interface.
-
-        Args:
-            workflow_url (str): Saved Workflow slug.
-
-        Returns:
-            CloudWorkflowInterface: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "GET",
-            "video-sources/v1/workflow-interface",
-            params={"workflowUrl": workflow_url},
-        )
-        return response
-
-    async def get_cloud_workflow_interface_async(
-        self, workflow_url: str
-    ) -> types.CloudWorkflowInterface:
-        """Inspect a Workflow interface.
-
-        Args:
-            workflow_url (str): Saved Workflow slug.
-
-        Returns:
-            CloudWorkflowInterface: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET",
-            "video-sources/v1/workflow-interface",
-            params={"workflowUrl": workflow_url},
-        )
-        return response
-
-    def get_cloud_pull_capabilities(self) -> types.CloudPullCapabilities:
-        """Check whether cameras can be added by URL.
-
-        Returns:
-            CloudPullCapabilities: Platform response with original JSON field names.
-        """
-        response = self._call("GET", "video-sources/v1/pull/capabilities")
-        return response
-
-    async def get_cloud_pull_capabilities_async(self) -> types.CloudPullCapabilities:
-        """Check whether cameras can be added by URL.
-
-        Returns:
-            CloudPullCapabilities: Platform response with original JSON field names.
-        """
-        response = await self._call_async("GET", "video-sources/v1/pull/capabilities")
-        return response
-
-    def create_cloud_pull_source(
-        self, body: types.CloudPullSourceRequest, *, idempotency_key: str | None = None
-    ) -> types.CloudPullSource:
-        """Add a camera by URL.
-
-        Args:
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudPullSourceRequest): API JSON fields including name, url, username.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            "video-sources/v1/pull",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    async def create_cloud_pull_source_async(
-        self, body: types.CloudPullSourceRequest, *, idempotency_key: str | None = None
-    ) -> types.CloudPullSource:
-        """Add a camera by URL.
-
-        Args:
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudPullSourceRequest): API JSON fields including name, url, username.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST",
-            "video-sources/v1/pull",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    def get_cloud_pull_source(self, source_id: str) -> types.CloudPullSource:
-        """Get a camera added by URL.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = self._call("GET", f"video-sources/v1/{_segment(source_id)}/pull")
-        return response
-
-    async def get_cloud_pull_source_async(
-        self, source_id: str
-    ) -> types.CloudPullSource:
-        """Get a camera added by URL.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET", f"video-sources/v1/{_segment(source_id)}/pull"
-        )
-        return response
-
-    def update_cloud_pull_source(
-        self, source_id: str, body: types.CloudPullSourceUpdate
-    ) -> types.CloudPullSource:
-        """Edit or retest a camera added by URL.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudPullSourceUpdate): API JSON fields including name, url, username.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "PATCH", f"video-sources/v1/{_segment(source_id)}/pull", body=body
-        )
-        return response
-
-    async def update_cloud_pull_source_async(
-        self, source_id: str, body: types.CloudPullSourceUpdate
-    ) -> types.CloudPullSource:
-        """Edit or retest a camera added by URL.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudPullSourceUpdate): API JSON fields including name, url, username.
-
-        Returns:
-            CloudPullSource: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "PATCH", f"video-sources/v1/{_segment(source_id)}/pull", body=body
-        )
-        return response
-
-    def create_cloud_temporary_source(
+    async def _create_cloud_temporary_source_async(
         self,
         body: types.CloudTemporarySourceRequest | None = None,
         *,
         idempotency_key: str | None = None,
     ) -> types.CloudTemporarySourceGrant:
-        """Allocate a temporary source.
-
-        Args:
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudTemporarySourceRequest): API JSON fields including name, cell.
-
-        Returns:
-            CloudTemporarySourceGrant: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            "video-sources/v1/temporary",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    async def create_cloud_temporary_source_async(
-        self,
-        body: types.CloudTemporarySourceRequest | None = None,
-        *,
-        idempotency_key: str | None = None,
-    ) -> types.CloudTemporarySourceGrant:
-        """Allocate a temporary source.
-
-        Args:
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudTemporarySourceRequest): API JSON fields including name, cell.
-
-        Returns:
-            CloudTemporarySourceGrant: Platform response with original JSON field names.
-        """
         response = await self._call_async(
             "POST",
             "video-sources/v1/temporary",
@@ -672,512 +487,21 @@ class CloudStreamingClient:
         )
         return response
 
-    def stop_cloud_temporary_source(self, source_id: str) -> types.CloudStopSession:
-        """End a temporary source session.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudStopSession: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST", f"video-sources/v1/{_segment(source_id)}/stop-session"
-        )
-        return response
-
-    async def stop_cloud_temporary_source_async(
+    async def _stop_cloud_temporary_source_async(
         self, source_id: str
     ) -> types.CloudStopSession:
-        """End a temporary source session.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudStopSession: Platform response with original JSON field names.
-        """
         response = await self._call_async(
             "POST", f"video-sources/v1/{_segment(source_id)}/stop-session"
         )
         return response
 
-    def preview_cloud_video_source(
-        self, source_id: str, body: types.CloudPreviewRequest | None = None
-    ) -> types.CloudSourcePreview:
-        """Preview raw source video.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudPreviewRequest): API JSON fields including cell.
-
-        Returns:
-            CloudSourcePreview: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST", f"video-sources/v1/{_segment(source_id)}/preview", body=body
-        )
-        return response
-
-    async def preview_cloud_video_source_async(
-        self, source_id: str, body: types.CloudPreviewRequest | None = None
-    ) -> types.CloudSourcePreview:
-        """Preview raw source video.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudPreviewRequest): API JSON fields including cell.
-
-        Returns:
-            CloudSourcePreview: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST", f"video-sources/v1/{_segment(source_id)}/preview", body=body
-        )
-        return response
-
-    def create_cloud_source_recording(
-        self, source_id: str, body: types.CloudSourceRecordingRequest
-    ) -> types.CloudRecordingResponse:
-        """Record source video.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudSourceRecordingRequest): API JSON fields including durationSeconds.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST", f"video-sources/v1/{_segment(source_id)}/recordings", body=body
-        )
-        return response
-
-    async def create_cloud_source_recording_async(
-        self, source_id: str, body: types.CloudSourceRecordingRequest
-    ) -> types.CloudRecordingResponse:
-        """Record source video.
-
-        Args:
-            source_id (str): Source ID.
-            body (CloudSourceRecordingRequest): API JSON fields including durationSeconds.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST", f"video-sources/v1/{_segment(source_id)}/recordings", body=body
-        )
-        return response
-
-    def list_cloud_source_recordings(
-        self, source_id: str
-    ) -> types.CloudSourceRecordingList:
-        """List source recordings.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudSourceRecordingList: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "GET", f"video-sources/v1/{_segment(source_id)}/recordings"
-        )
-        return response
-
-    async def list_cloud_source_recordings_async(
-        self, source_id: str
-    ) -> types.CloudSourceRecordingList:
-        """List source recordings.
-
-        Args:
-            source_id (str): Source ID.
-
-        Returns:
-            CloudSourceRecordingList: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET", f"video-sources/v1/{_segment(source_id)}/recordings"
-        )
-        return response
-
-    def get_cloud_source_recording(
-        self, source_id: str, recording_id: str
-    ) -> types.CloudRecordingResponse:
-        """Get a source recording.
-
-        Args:
-            source_id (str): Source ID.
-            recording_id (str): Recording ID.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "GET",
-            f"video-sources/v1/{_segment(source_id)}/recordings/{_segment(recording_id)}",
-        )
-        return response
-
-    async def get_cloud_source_recording_async(
-        self, source_id: str, recording_id: str
-    ) -> types.CloudRecordingResponse:
-        """Get a source recording.
-
-        Args:
-            source_id (str): Source ID.
-            recording_id (str): Recording ID.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET",
-            f"video-sources/v1/{_segment(source_id)}/recordings/{_segment(recording_id)}",
-        )
-        return response
-
-    def cancel_cloud_source_recording(
-        self, source_id: str, recording_id: str
-    ) -> types.CloudRecordingResponse:
-        """Cancel a source recording.
-
-        Args:
-            source_id (str): Source ID.
-            recording_id (str): Recording ID.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            f"video-sources/v1/{_segment(source_id)}/recordings/{_segment(recording_id)}/cancel",
-        )
-        return response
-
-    async def cancel_cloud_source_recording_async(
-        self, source_id: str, recording_id: str
-    ) -> types.CloudRecordingResponse:
-        """Cancel a source recording.
-
-        Args:
-            source_id (str): Source ID.
-            recording_id (str): Recording ID.
-
-        Returns:
-            CloudRecordingResponse: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST",
-            f"video-sources/v1/{_segment(source_id)}/recordings/{_segment(recording_id)}/cancel",
-        )
-        return response
-
-    def list_cloud_stream_groups(self) -> types.CloudGroups:
-        """List stream groups.
-
-        Returns:
-            CloudGroups: Platform response with original JSON field names.
-        """
-        response = self._call("GET", "video-sources/v1/groups")
-        return response
-
-    async def list_cloud_stream_groups_async(self) -> types.CloudGroups:
-        """List stream groups.
-
-        Returns:
-            CloudGroups: Platform response with original JSON field names.
-        """
-        response = await self._call_async("GET", "video-sources/v1/groups")
-        return response
-
-    def create_cloud_stream_group(
-        self, body: types.CloudCreateStreamGroupRequest
-    ) -> types.CloudStreamGroup:
-        """Create a stream group.
-
-        Args:
-            body (CloudCreateStreamGroupRequest): API JSON fields including name, sourceIds.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = self._call("POST", "video-sources/v1/groups", body=body)
-        return response
-
-    async def create_cloud_stream_group_async(
-        self, body: types.CloudCreateStreamGroupRequest
-    ) -> types.CloudStreamGroup:
-        """Create a stream group.
-
-        Args:
-            body (CloudCreateStreamGroupRequest): API JSON fields including name, sourceIds.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = await self._call_async("POST", "video-sources/v1/groups", body=body)
-        return response
-
-    def get_cloud_stream_group(self, group_id: str) -> types.CloudStreamGroup:
-        """Get a stream group.
-
-        Args:
-            group_id (str): Group ID.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = self._call("GET", f"video-sources/v1/groups/{_segment(group_id)}")
-        return response
-
-    async def get_cloud_stream_group_async(
-        self, group_id: str
-    ) -> types.CloudStreamGroup:
-        """Get a stream group.
-
-        Args:
-            group_id (str): Group ID.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET", f"video-sources/v1/groups/{_segment(group_id)}"
-        )
-        return response
-
-    def rename_cloud_stream_group(
-        self, group_id: str, body: types.CloudRenameStreamGroupRequest
-    ) -> types.CloudStreamGroup:
-        """Rename a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudRenameStreamGroupRequest): API JSON fields including name.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "PATCH", f"video-sources/v1/groups/{_segment(group_id)}", body=body
-        )
-        return response
-
-    async def rename_cloud_stream_group_async(
-        self, group_id: str, body: types.CloudRenameStreamGroupRequest
-    ) -> types.CloudStreamGroup:
-        """Rename a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudRenameStreamGroupRequest): API JSON fields including name.
-
-        Returns:
-            CloudStreamGroup: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "PATCH", f"video-sources/v1/groups/{_segment(group_id)}", body=body
-        )
-        return response
-
-    def delete_cloud_stream_group(self, group_id: str) -> types.CloudDeletedGroup:
-        """Delete a stream group.
-
-        Args:
-            group_id (str): Group ID.
-
-        Returns:
-            CloudDeletedGroup: Platform response with original JSON field names.
-        """
-        response = self._call("DELETE", f"video-sources/v1/groups/{_segment(group_id)}")
-        return response
-
-    async def delete_cloud_stream_group_async(
-        self, group_id: str
-    ) -> types.CloudDeletedGroup:
-        """Delete a stream group.
-
-        Args:
-            group_id (str): Group ID.
-
-        Returns:
-            CloudDeletedGroup: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "DELETE", f"video-sources/v1/groups/{_segment(group_id)}"
-        )
-        return response
-
-    def add_cloud_stream_group_sources(
-        self, group_id: str, body: types.CloudStreamGroupSourcesRequest
-    ) -> types.CloudAddedSources:
-        """Add sources to a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudStreamGroupSourcesRequest): API JSON fields including sourceIds.
-
-        Returns:
-            CloudAddedSources: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST", f"video-sources/v1/groups/{_segment(group_id)}/sources", body=body
-        )
-        return response
-
-    async def add_cloud_stream_group_sources_async(
-        self, group_id: str, body: types.CloudStreamGroupSourcesRequest
-    ) -> types.CloudAddedSources:
-        """Add sources to a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudStreamGroupSourcesRequest): API JSON fields including sourceIds.
-
-        Returns:
-            CloudAddedSources: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST", f"video-sources/v1/groups/{_segment(group_id)}/sources", body=body
-        )
-        return response
-
-    def remove_cloud_stream_group_sources(
-        self, group_id: str, body: types.CloudStreamGroupSourcesRequest
-    ) -> types.CloudRemovedSources:
-        """Remove sources from a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudStreamGroupSourcesRequest): API JSON fields including sourceIds.
-
-        Returns:
-            CloudRemovedSources: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            f"video-sources/v1/groups/{_segment(group_id)}/sources/remove",
-            body=body,
-        )
-        return response
-
-    async def remove_cloud_stream_group_sources_async(
-        self, group_id: str, body: types.CloudStreamGroupSourcesRequest
-    ) -> types.CloudRemovedSources:
-        """Remove sources from a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            body (CloudStreamGroupSourcesRequest): API JSON fields including sourceIds.
-
-        Returns:
-            CloudRemovedSources: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST",
-            f"video-sources/v1/groups/{_segment(group_id)}/sources/remove",
-            body=body,
-        )
-        return response
-
-    def create_cloud_stream_group_job(
-        self,
-        group_id: str,
-        body: types.CloudCreateGroupJobRequest,
-        *,
-        idempotency_key: str | None = None,
-    ) -> types.CloudStartResponse:
-        """Start a Workflow job on a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudCreateGroupJobRequest): Choose one of workflowUrl, workflowSpecification
-                or modelId. Metered processing continues until stopped.
-
-        Returns:
-            CloudStartResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            f"video-sources/v1/groups/{_segment(group_id)}/jobs",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    async def create_cloud_stream_group_job_async(
-        self,
-        group_id: str,
-        body: types.CloudCreateGroupJobRequest,
-        *,
-        idempotency_key: str | None = None,
-    ) -> types.CloudStartResponse:
-        """Start a Workflow job on a stream group.
-
-        Args:
-            group_id (str): Group ID.
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudCreateGroupJobRequest): Choose one of workflowUrl, workflowSpecification
-                or modelId. Metered processing continues until stopped.
-
-        Returns:
-            CloudStartResponse: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "POST",
-            f"video-sources/v1/groups/{_segment(group_id)}/jobs",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    def create_cloud_video_job(
+    async def _create_cloud_video_job_async(
         self,
         source_id: str,
         body: types.CloudCreateJobRequest,
         *,
         idempotency_key: str | None = None,
     ) -> types.CloudStartResponse:
-        """Start a Workflow job.
-
-        Args:
-            source_id (str): Source ID.
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudCreateJobRequest): Choose one of workflowUrl, workflowSpecification
-                or modelId. Metered processing continues until stopped.
-
-        Returns:
-            CloudStartResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST",
-            f"video-sources/v1/{_segment(source_id)}/jobs",
-            idempotency_key=_key(idempotency_key),
-            body=body,
-        )
-        return response
-
-    async def create_cloud_video_job_async(
-        self,
-        source_id: str,
-        body: types.CloudCreateJobRequest,
-        *,
-        idempotency_key: str | None = None,
-    ) -> types.CloudStartResponse:
-        """Start a Workflow job.
-
-        Args:
-            source_id (str): Source ID.
-            idempotency_key (str | None): Reuse for retries. Defaults to a fresh UUID.
-            body (CloudCreateJobRequest): Choose one of workflowUrl, workflowSpecification
-                or modelId. Metered processing continues until stopped.
-
-        Returns:
-            CloudStartResponse: Platform response with original JSON field names.
-        """
         response = await self._call_async(
             "POST",
             f"video-sources/v1/{_segment(source_id)}/jobs",
@@ -1186,250 +510,311 @@ class CloudStreamingClient:
         )
         return response
 
-    def list_cloud_video_jobs(
-        self, *, active_only: bool | None = None
-    ) -> types.CloudJobs:
-        """List Workflow jobs.
-
-        Args:
-            active_only (bool | None): Set True to exclude terminal jobs.
-
-        Returns:
-            CloudJobs: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "GET",
-            "video-jobs/v1",
-            params=(
-                {"activeOnly": str(active_only).lower()}
-                if active_only is not None
-                else None
-            ),
-        )
-        return response
-
-    async def list_cloud_video_jobs_async(
-        self, *, active_only: bool | None = None
-    ) -> types.CloudJobs:
-        """List Workflow jobs.
-
-        Args:
-            active_only (bool | None): Set True to exclude terminal jobs.
-
-        Returns:
-            CloudJobs: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "GET",
-            "video-jobs/v1",
-            params=(
-                {"activeOnly": str(active_only).lower()}
-                if active_only is not None
-                else None
-            ),
-        )
-        return response
-
-    def get_cloud_video_job(self, job_id: str) -> types.CloudJobResponse:
-        """Get a Workflow job.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
-        response = self._call("GET", f"video-jobs/v1/{_segment(job_id)}")
-        return response
-
-    async def get_cloud_video_job_async(self, job_id: str) -> types.CloudJobResponse:
-        """Get a Workflow job.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
+    async def _get_cloud_video_job_async(self, job_id: str) -> types.CloudJobResponse:
         response = await self._call_async("GET", f"video-jobs/v1/{_segment(job_id)}")
         return response
 
-    def cancel_cloud_video_job(self, job_id: str) -> types.CloudJobResponse:
-        """Stop a Workflow job.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
-        response = self._call("POST", f"video-jobs/v1/{_segment(job_id)}/cancel")
-        return response
-
-    async def cancel_cloud_video_job_async(self, job_id: str) -> types.CloudJobResponse:
-        """Stop a Workflow job.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
+    async def _cancel_cloud_video_job_async(
+        self, job_id: str
+    ) -> types.CloudJobResponse:
         response = await self._call_async(
             "POST", f"video-jobs/v1/{_segment(job_id)}/cancel"
         )
         return response
 
-    def set_cloud_video_job_schedule(
-        self, job_id: str, body: types.CloudScheduleRequest
-    ) -> types.CloudJobResponse:
-        """Set a Workflow job schedule.
-
-        Args:
-            job_id (str): Job ID.
-            body (CloudScheduleRequest): API JSON fields including schedule.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "PUT", f"video-jobs/v1/{_segment(job_id)}/schedule", body=body
-        )
-        return response
-
-    async def set_cloud_video_job_schedule_async(
-        self, job_id: str, body: types.CloudScheduleRequest
-    ) -> types.CloudJobResponse:
-        """Set a Workflow job schedule.
-
-        Args:
-            job_id (str): Job ID.
-            body (CloudScheduleRequest): API JSON fields including schedule.
-
-        Returns:
-            CloudJobResponse: Platform response with original JSON field names.
-        """
-        response = await self._call_async(
-            "PUT", f"video-jobs/v1/{_segment(job_id)}/schedule", body=body
-        )
-        return response
-
-    def hold_cloud_preview_job(self, job_id: str) -> types.CloudPreviewHold:
-        """Renew a temporary preview owner lease.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudPreviewHold: Platform response with original JSON field names.
-        """
-        response = self._call("POST", f"video-jobs/v1/{_segment(job_id)}/hold-preview")
-        return response
-
-    async def hold_cloud_preview_job_async(self, job_id: str) -> types.CloudPreviewHold:
-        """Renew a temporary preview owner lease.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudPreviewHold: Platform response with original JSON field names.
-        """
+    async def _hold_cloud_preview_job_async(
+        self, job_id: str
+    ) -> types.CloudPreviewHold:
         response = await self._call_async(
             "POST", f"video-jobs/v1/{_segment(job_id)}/hold-preview"
         )
         return response
 
-    def watch_cloud_video_job(
+    async def _watch_cloud_video_job_async(
         self, job_id: str, body: types.CloudWatchRequest
     ) -> types.CloudWatchGrant:
-        """Watch annotated Workflow output.
-
-        Args:
-            job_id (str): Job ID.
-            body (CloudWatchRequest): API JSON fields including output, sourceIds.
-
-        Returns:
-            CloudWatchGrant: Platform response with original JSON field names.
-        """
-        response = self._call(
-            "POST", f"video-jobs/v1/{_segment(job_id)}/watch", body=body
-        )
-        return response
-
-    async def watch_cloud_video_job_async(
-        self, job_id: str, body: types.CloudWatchRequest
-    ) -> types.CloudWatchGrant:
-        """Watch annotated Workflow output.
-
-        Args:
-            job_id (str): Job ID.
-            body (CloudWatchRequest): API JSON fields including output, sourceIds.
-
-        Returns:
-            CloudWatchGrant: Platform response with original JSON field names.
-        """
         response = await self._call_async(
             "POST", f"video-jobs/v1/{_segment(job_id)}/watch", body=body
         )
         return response
 
-    def subscribe_cloud_video_job_results(
+    def _subscribe_cloud_video_job_results(
         self, job_id: str
     ) -> types.CloudResultSubscription:
-        """Subscribe to live results.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudResultSubscription: Platform response with original JSON field names.
-        """
         response = self._call(
             "POST", f"video-jobs/v1/{_segment(job_id)}/results/subscribe"
         )
         return response
 
-    async def subscribe_cloud_video_job_results_async(
+    async def _subscribe_cloud_video_job_results_async(
         self, job_id: str
     ) -> types.CloudResultSubscription:
-        """Subscribe to live results.
-
-        Args:
-            job_id (str): Job ID.
-
-        Returns:
-            CloudResultSubscription: Platform response with original JSON field names.
-        """
         response = await self._call_async(
             "POST", f"video-jobs/v1/{_segment(job_id)}/results/subscribe"
         )
         return response
 
-    def get_cloud_batch_results(self, job_id: str) -> types.CloudBatchResults:
-        """Download completed file results.
+
+class CloudStreamingSession:
+    """One metered preview, constructed by CloudStreamingClient.stream.
+
+    Register callbacks before calling run or run_async. Callbacks may be plain
+    functions or coroutines. Video and predictions arrive independently. Their
+    timestamps and sequence numbers must not be interpreted as matching IDs.
+    """
+
+    def __init__(
+        self,
+        client: CloudStreamingClient,
+        *,
+        source: "str | WebcamSource",
+        body: types.CloudCreateJobRequest,
+    ):
+        if isinstance(source, str):
+            _segment(source)
+        else:
+            from inference_sdk.webrtc import WebcamSource
+
+            if not isinstance(source, WebcamSource):
+                raise TypeError("Pass a connected camera ID or WebcamSource")
+
+        self._source = source
+        self._client = client
+        self._body = body
+        self._data_handlers: list[tuple[str | None, Callable]] = []
+        self._frame_handlers: list[Callable] = []
+        self._stop = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._started = False
+        self.job_id: str | None = None
+
+    def on_data(self, field: str | None = None) -> Callable:
+        """Register a handler for Workflow outputs and result metadata.
 
         Args:
-            job_id (str): Job ID.
+            field (str | None): Output key or None for all outputs.
 
         Returns:
-            CloudBatchResults: Platform response with original JSON field names.
+            Callable: Decorator for a function accepting data and the result event.
         """
-        response = self._call("GET", f"video-jobs/v1/{_segment(job_id)}/results")
-        return response
 
-    async def get_cloud_batch_results_async(
-        self, job_id: str
-    ) -> types.CloudBatchResults:
-        """Download completed file results.
+        def register(handler: Callable) -> Callable:
+            self._data_handlers.append((field, handler))
+            return handler
+
+        return register
+
+    def on_frame(self, handler: Callable) -> Callable:
+        """Receive processed video using the optional WebRTC dependencies.
 
         Args:
-            job_id (str): Job ID.
+            handler (Callable): Callback receiving a BGR array and video timestamp metadata.
 
         Returns:
-            CloudBatchResults: Platform response with original JSON field names.
+            Callable: The registered callback.
         """
-        response = await self._call_async(
-            "GET", f"video-jobs/v1/{_segment(job_id)}/results"
+        self._frame_handlers.append(handler)
+        return handler
+
+    def close(self) -> None:
+        """Request shutdown. Cleanup finishes before run or run_async returns."""
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(self._stop.set)
+        else:
+            self._stop.set()
+
+    def run(self) -> None:
+        """Block until the session closes. In an async application use run_async."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(self.run_async())
+            return
+
+        raise RuntimeError("Use await session.run_async() inside an event loop")
+
+    async def run_async(self) -> None:
+        """Run inference and release the session on exit, error or cancellation.
+
+        Raises:
+            RuntimeError: A session was reused.
+            CloudStreamingError: The preview, publishing or playback failed.
+        """
+        if self._started:
+            raise RuntimeError("Create a fresh session for each preview")
+
+        self._started = True
+        if self._stop.is_set():
+            return
+
+        if self._frame_handlers or not isinstance(self._source, str):
+            try:
+                from inference_sdk import _cloud_media  # noqa: F401
+            except ImportError as exc:
+                raise ImportError(
+                    "Install inference-sdk[webrtc] for webcam input or video playback"
+                ) from exc
+
+        self._loop = asyncio.get_running_loop()
+        try:
+            await _until_first(self._run(), self._stop.wait())
+        finally:
+            self._loop = None
+
+    async def _acquire(self, stack, request, key, release):
+        # Keep the creation response long enough to register its cleanup, even
+        # when the caller cancels the session during an in-flight HTTP request.
+        task = asyncio.create_task(request)
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            result = await task
+            stack.push_async_callback(release, key(result))
+            raise
+
+        stack.push_async_callback(release, key(result))
+        return result
+
+    async def _run(self) -> None:
+        async with AsyncExitStack() as stack:
+            if isinstance(self._source, str):
+                await self._process(stack, self._source, temporary=False)
+                return
+
+            from inference_sdk import _cloud_media as media
+
+            grant = await self._acquire(
+                stack,
+                self._client._create_cloud_temporary_source_async(
+                    {"name": "Inference SDK webcam"}
+                ),
+                lambda g: g["sourceId"],
+                self._client._stop_cloud_temporary_source_async,
+            )
+            peer = media._peer()
+            stack.push_async_callback(self._source.cleanup)
+            stack.push_async_callback(peer.close)
+            await media._publish(peer, self._source, grant["whipUrl"])
+            await media._connected(peer)
+            await _until_first(
+                self._process(stack, grant["sourceId"], temporary=True),
+                media._monitor(peer),
+            )
+
+    async def _process(self, stack, source_id: str, *, temporary: bool) -> None:
+        job = await self._acquire(
+            stack,
+            self._client._create_cloud_video_job_async(source_id, self._body),
+            lambda r: r["job"]["id"],
+            self._client._cancel_cloud_video_job_async,
         )
-        return response
+        self.job_id = job["job"]["id"]
+        readers = [self._results(self.job_id)]
+        if temporary:
+            readers.append(self._hold(self.job_id))
+        if self._frame_handlers:
+            readers.append(self._video(self.job_id))
+
+        await _until_first(*readers)
+
+    async def _results(self, job_id: str) -> None:
+        async with aclosing(self._client.iter_live_results_async(job_id)) as reader:
+            async for event in reader:
+                if event["type"] == "gap":
+                    continue
+
+                outputs = event["result"]["outputs"]
+                for field, callback in self._data_handlers:
+                    if field is None or field in outputs:
+                        await _invoke(
+                            callback,
+                            outputs if field is None else outputs[field],
+                            event,
+                        )
+
+    async def _hold(self, job_id: str) -> None:
+        while True:
+            await asyncio.sleep(30)
+            response = await self._client._hold_cloud_preview_job_async(job_id)
+            if not response["held"]:
+                raise CloudStreamingError("Temporary preview lease ended")
+
+    async def _video(self, job_id: str) -> None:
+        from inference_sdk import _cloud_media as media
+
+        while True:
+            state = (await self._client._get_cloud_video_job_async(job_id))["job"][
+                "state"
+            ]
+            if state == "running":
+                break
+
+            if state in {"cancelled", "completed", "error", "stopped"}:
+                return
+
+            await asyncio.sleep(1)
+
+        async def watch():
+            grant = await self._client._watch_cloud_video_job_async(
+                job_id, {"output": self._body.get("imageOutput")}
+            )
+            return grant["whepUrl"]
+
+        async def renew():
+            while True:
+                await asyncio.sleep(30)
+                await watch()
+
+        async def consume():
+            # The processor may still be starting the selected video output.
+            for attempt in range(6):
+                peer = media._peer()
+                try:
+                    url = await watch()
+                    try:
+                        track = await media._play(peer, url)
+                    except CloudStreamingError as exc:
+                        if exc.status_code not in (404, 409, 503) or attempt == 5:
+                            raise
+
+                        await asyncio.sleep(2)
+                        continue
+
+                    while True:
+                        try:
+                            frame = await asyncio.wait_for(track.recv(), timeout=30)
+                        except TimeoutError:
+                            raise CloudStreamingError(
+                                "Timed out waiting for processed video"
+                            ) from None
+                        image = frame.to_ndarray(format="bgr24")
+                        for callback in self._frame_handlers:
+                            await _invoke(callback, image, {"time": frame.time})
+                finally:
+                    await peer.close()
+
+        await _until_first(consume(), renew())
+
+
+async def _invoke(callback, data, metadata):
+    result = callback(data, metadata)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _until_first(*coroutines) -> None:
+    tasks = [asyncio.create_task(coro) for coro in coroutines]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(
+                result, asyncio.CancelledError
+            ):
+                raise result

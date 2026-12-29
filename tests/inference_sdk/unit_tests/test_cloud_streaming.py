@@ -1,8 +1,7 @@
 """Cloud Streaming v1 contract from roboflow/docs a784deb8 and feed behavior."""
 
 import asyncio
-import inspect
-from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -24,55 +23,7 @@ def client(monkeypatch):
     "operation, method, path, args, kwargs, query",
     [
         (
-            "list_cloud_video_sources",
-            "GET",
-            "video-sources/v1",
-            [],
-            {"include_temporary": True},
-            {"includeTemporary": "true"},
-        ),
-        (
-            "get_cloud_workflow_interface",
-            "GET",
-            "video-sources/v1/workflow-interface",
-            ["sample"],
-            {},
-            {"workflowUrl": "sample"},
-        ),
-        (
-            "get_cloud_pull_capabilities",
-            "GET",
-            "video-sources/v1/pull/capabilities",
-            [],
-            {},
-            None,
-        ),
-        (
-            "create_cloud_pull_source",
-            "POST",
-            "video-sources/v1/pull",
-            [{"field": 1}],
-            {"idempotency_key": "unique-key"},
-            None,
-        ),
-        (
-            "get_cloud_pull_source",
-            "GET",
-            "video-sources/v1/sourceId/pull",
-            ["sourceId"],
-            {},
-            None,
-        ),
-        (
-            "update_cloud_pull_source",
-            "PATCH",
-            "video-sources/v1/sourceId/pull",
-            ["sourceId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "create_cloud_temporary_source",
+            "_create_cloud_temporary_source",
             "POST",
             "video-sources/v1/temporary",
             [{"field": 1}],
@@ -80,7 +31,7 @@ def client(monkeypatch):
             None,
         ),
         (
-            "stop_cloud_temporary_source",
+            "_stop_cloud_temporary_source",
             "POST",
             "video-sources/v1/sourceId/stop-session",
             ["sourceId"],
@@ -88,121 +39,16 @@ def client(monkeypatch):
             None,
         ),
         (
-            "preview_cloud_video_source",
-            "POST",
-            "video-sources/v1/sourceId/preview",
-            ["sourceId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "create_cloud_source_recording",
-            "POST",
-            "video-sources/v1/sourceId/recordings",
-            ["sourceId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "list_cloud_source_recordings",
-            "GET",
-            "video-sources/v1/sourceId/recordings",
-            ["sourceId"],
-            {},
-            None,
-        ),
-        (
-            "get_cloud_source_recording",
-            "GET",
-            "video-sources/v1/sourceId/recordings/recordingId",
-            ["sourceId", "recordingId"],
-            {},
-            None,
-        ),
-        (
-            "cancel_cloud_source_recording",
-            "POST",
-            "video-sources/v1/sourceId/recordings/recordingId/cancel",
-            ["sourceId", "recordingId"],
-            {},
-            None,
-        ),
-        ("list_cloud_stream_groups", "GET", "video-sources/v1/groups", [], {}, None),
-        (
-            "create_cloud_stream_group",
-            "POST",
-            "video-sources/v1/groups",
-            [{"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "get_cloud_stream_group",
-            "GET",
-            "video-sources/v1/groups/groupId",
-            ["groupId"],
-            {},
-            None,
-        ),
-        (
-            "rename_cloud_stream_group",
-            "PATCH",
-            "video-sources/v1/groups/groupId",
-            ["groupId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "delete_cloud_stream_group",
-            "DELETE",
-            "video-sources/v1/groups/groupId",
-            ["groupId"],
-            {},
-            None,
-        ),
-        (
-            "add_cloud_stream_group_sources",
-            "POST",
-            "video-sources/v1/groups/groupId/sources",
-            ["groupId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "remove_cloud_stream_group_sources",
-            "POST",
-            "video-sources/v1/groups/groupId/sources/remove",
-            ["groupId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "create_cloud_stream_group_job",
-            "POST",
-            "video-sources/v1/groups/groupId/jobs",
-            ["groupId", {"field": 1}],
-            {"idempotency_key": "unique-key"},
-            None,
-        ),
-        (
-            "create_cloud_video_job",
+            "_create_cloud_video_job",
             "POST",
             "video-sources/v1/sourceId/jobs",
             ["sourceId", {"field": 1}],
             {"idempotency_key": "unique-key"},
             None,
         ),
+        ("_get_cloud_video_job", "GET", "video-jobs/v1/jobId", ["jobId"], {}, None),
         (
-            "list_cloud_video_jobs",
-            "GET",
-            "video-jobs/v1",
-            [],
-            {"active_only": True},
-            {"activeOnly": "true"},
-        ),
-        ("get_cloud_video_job", "GET", "video-jobs/v1/jobId", ["jobId"], {}, None),
-        (
-            "cancel_cloud_video_job",
+            "_cancel_cloud_video_job",
             "POST",
             "video-jobs/v1/jobId/cancel",
             ["jobId"],
@@ -210,15 +56,7 @@ def client(monkeypatch):
             None,
         ),
         (
-            "set_cloud_video_job_schedule",
-            "PUT",
-            "video-jobs/v1/jobId/schedule",
-            ["jobId", {"field": 1}],
-            {},
-            None,
-        ),
-        (
-            "hold_cloud_preview_job",
+            "_hold_cloud_preview_job",
             "POST",
             "video-jobs/v1/jobId/hold-preview",
             ["jobId"],
@@ -226,7 +64,7 @@ def client(monkeypatch):
             None,
         ),
         (
-            "watch_cloud_video_job",
+            "_watch_cloud_video_job",
             "POST",
             "video-jobs/v1/jobId/watch",
             ["jobId", {"field": 1}],
@@ -234,17 +72,9 @@ def client(monkeypatch):
             None,
         ),
         (
-            "subscribe_cloud_video_job_results",
+            "_subscribe_cloud_video_job_results",
             "POST",
             "video-jobs/v1/jobId/results/subscribe",
-            ["jobId"],
-            {},
-            None,
-        ),
-        (
-            "get_cloud_batch_results",
-            "GET",
-            "video-jobs/v1/jobId/results",
             ["jobId"],
             {},
             None,
@@ -253,37 +83,22 @@ def client(monkeypatch):
 )
 @pytest.mark.asyncio
 async def test_v1_operation(client, operation, method, path, args, kwargs, query):
-    with patch("requests.Session.request") as send:
-        send.return_value.status_code = 200
-        send.return_value.json.return_value = {"ok": True}
-        assert getattr(client, operation)(*args, **kwargs) == {"ok": True}
-
     expected_headers = {"Authorization": "Bearer private-key"}
     if "idempotency_key" in kwargs:
         expected_headers["Idempotency-Key"] = kwargs["idempotency_key"]
+    with patch("aiohttp.request", return_value=_async_response({"ok": True})) as send:
+        assert await getattr(client, operation + "_async")(*args, **kwargs) == {
+            "ok": True
+        }
     send.assert_called_once_with(
         method,
         "https://api.roboflow.eu/warehouse/" + path,
         headers=expected_headers,
-        auth=ANY,
-        timeout=30,
+        timeout=aiohttp.ClientTimeout(total=30),
         params=query,
         json=args[-1] if args and isinstance(args[-1], dict) else None,
         allow_redirects=False,
     )
-
-    async_method = getattr(client, operation + "_async")
-    assert inspect.iscoroutinefunction(async_method)
-    assert inspect.signature(async_method) == inspect.signature(
-        getattr(client, operation)
-    )
-    with patch(
-        "aiohttp.request", return_value=_async_response({"ok": True})
-    ) as send_async:
-        assert await async_method(*args, **kwargs) == {"ok": True}
-    expected = {**send.call_args.kwargs, "timeout": aiohttp.ClientTimeout(total=30)}
-    expected.pop("auth")
-    send_async.assert_called_once_with(*send.call_args.args, **expected)
 
 
 def _async_response(payload, status=200):
@@ -300,14 +115,13 @@ def _response(payload, status=200):
     return response
 
 
-def test_idempotency_key_and_false_query(client):
-    with patch("requests.Session.request", return_value=_response({})) as send:
-        client.create_cloud_temporary_source()
+@pytest.mark.asyncio
+async def test_idempotency_key(client):
+    with patch("aiohttp.request", return_value=_async_response({})) as send:
+        await client._create_cloud_temporary_source_async()
         first = send.call_args.kwargs["headers"]["Idempotency-Key"]
-        client.create_cloud_video_job("camera", {"modelId": "detector/1"})
+        await client._create_cloud_video_job_async("camera", {"modelId": "detector/1"})
         assert first != send.call_args.kwargs["headers"]["Idempotency-Key"]
-        client.list_cloud_video_sources(include_temporary=False)
-        assert send.call_args.kwargs["params"] == {"includeTemporary": "false"}
 
 
 @pytest.mark.parametrize(
@@ -316,7 +130,7 @@ def test_idempotency_key_and_false_query(client):
 def test_reject_invalid_id(client, value):
     with patch("requests.Session.request") as send:
         with pytest.raises(ValueError):
-            client.get_cloud_video_job(value)
+            client._subscribe_cloud_video_job_results(value)
         send.assert_not_called()
 
 
@@ -327,7 +141,7 @@ def test_error_does_not_include_credentials(client, status):
         return_value=_response({"message": "private-key"}, status),
     ):
         with pytest.raises(CloudStreamingError) as error:
-            client.list_cloud_video_sources()
+            client._subscribe_cloud_video_job_results("id")
     assert error.value.status_code == status
     assert "private-key" not in str(error.value)
 
@@ -338,7 +152,7 @@ def test_no_automatic_replay_on_timeout(client):
         side_effect=requests.Timeout("private-key"),
     ) as send:
         with pytest.raises(CloudStreamingError) as error:
-            client.create_cloud_video_job("camera", {"workflowUrl": "detect"})
+            client._subscribe_cloud_video_job_results("job")
         send.assert_called_once()
     assert "private-key" not in str(error.value)
 
@@ -427,15 +241,6 @@ def test_empty_feed_resubscribes_to_detect_stopped_job(client):
         ],
     ):
         assert list(client.iter_live_results("test")) == []
-
-
-def test_invalid_idempotency_key_does_not_create_job(client):
-    with patch("requests.Session.request") as send:
-        with pytest.raises(ValueError):
-            client.create_cloud_video_job(
-                "camera", {"workflowUrl": "demo"}, idempotency_key="bad"
-            )
-        send.assert_not_called()
 
 
 _GRANT = {
@@ -581,7 +386,9 @@ async def test_cancel_pending_poll_releases_transport_without_stopping_job(clien
 async def test_async_timeout_is_safe_and_creation_is_not_replayed(client):
     with patch("aiohttp.request", side_effect=TimeoutError("private-key")) as send:
         with pytest.raises(CloudStreamingError) as error:
-            await client.create_cloud_video_job_async("camera", {"modelId": "detect/1"})
+            await client._create_cloud_video_job_async(
+                "camera", {"modelId": "detect/1"}
+            )
         send.assert_called_once()
         assert "private-key" not in str(error.value)
 
@@ -603,11 +410,11 @@ async def test_validation_errors_only_show_safe_details(client, detail, expected
     payload = {"error": detail}
     with patch("requests.Session.request", return_value=_response(payload, 400)):
         with pytest.raises(CloudStreamingError, match=expected) as sync_error:
-            client.list_cloud_video_jobs()
+            client._subscribe_cloud_video_job_results("id")
 
     with patch("aiohttp.request", return_value=_async_response(payload, 400)):
         with pytest.raises(CloudStreamingError, match=expected) as async_error:
-            await client.list_cloud_video_jobs_async()
+            await client._get_cloud_video_job_async("id")
 
     assert str(sync_error.value) == str(async_error.value)
     assert "private-key" not in str(sync_error.value)
@@ -631,7 +438,7 @@ async def test_async_invalid_grant_never_sends_token(client):
 async def test_async_invalid_idempotency_key_does_not_create_job(client):
     with patch("aiohttp.request") as send:
         with pytest.raises(ValueError):
-            await client.create_cloud_video_job_async(
+            await client._create_cloud_video_job_async(
                 "camera", {"workflowUrl": "demo"}, idempotency_key="bad"
             )
         send.assert_not_called()

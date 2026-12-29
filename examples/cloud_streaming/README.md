@@ -1,12 +1,10 @@
-# Cloud Streaming with inference-sdk
+# Live inference with Cloud Streaming
 
-Use a registered camera to run a Workflow on Roboflow-managed compute. This example uses the SDK in this checkout. For published versions that lack `CloudStreamingClient`, follow the [HTTP quickstart](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/quickstart).
+Use this branch's `inference-sdk` build. Install the `webrtc` extra for webcam input or processed video. Set `ROBOFLOW_API_KEY` and `ROBOFLOW_WORKSPACE` on a trusted machine. For the EU platform, set `ROBOFLOW_REGION=eu` before importing the SDK.
 
-## Connect
+## Run a Workflow on a connected camera
 
-Install `inference-sdk` from a build containing the client. [Connect a camera](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/connect-a-source), then set `ROBOFLOW_WORKSPACE` to the workspace slug and `ROBOFLOW_API_KEY` to a workspace credential with `video-inference-job:read`, `video-inference-job:create`, `workflow:read` and `model:infer`. Keep the key server-side. For the EU platform, set `ROBOFLOW_REGION=eu` before importing the SDK.
-
-Run the connection snippet first. Then choose either the synchronous or the asynchronous preview below. Each preview starts a separate metered job.
+Set `SOURCE_ID` to an existing [Cloud Streaming source](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/connect-a-source) and `WORKFLOW_SLUG` to a saved Workflow with an image input. Choose a Workflow without external sinks for testing. Previews consume credits and Workflow steps can have side effects.
 
 ```python
 import os
@@ -17,87 +15,54 @@ cloud = CloudStreamingClient(
     workspace=os.environ["ROBOFLOW_WORKSPACE"],
     api_key=os.environ["ROBOFLOW_API_KEY"],
 )
-for source in cloud.list_cloud_video_sources()["sources"]:
-    print(source["id"], source["name"], source["status"])
+session = cloud.stream(
+    os.environ["SOURCE_ID"],
+    workflow=os.environ["WORKFLOW_SLUG"],
+)
+
+@session.on_data()
+def handle_outputs(outputs, event):
+    print(event["seq"], list(outputs))
+    session.close()
+
+session.run()
 ```
 
-## Preview a Workflow synchronously
+Use `await session.run_async()` instead of `session.run()` in an async application. Both accept sync or async callbacks. Choose one of a saved Workflow slug, an inline specification passed as `workflow`, or a trained model passed as `model_id="project-slug/3"`. Use `@session.on_data("predictions")` to select a specific output field.
 
-Set `SOURCE_ID` to the ID of a connected camera and `WORKFLOW_SLUG` to a published Workflow that accepts one image input. Preview consumes credits. The example requests one live result and cancels the job on exit. Interrupt with Ctrl+C if no results arrive. Check active jobs after an interrupted request or failed cancellation.
+## Publish a local webcam and display processed video
+
+Reuse `cloud` from above. Choose the correct OpenCV device index and set `IMAGE_OUTPUT` to the name of a visualization output. The camera opens and sends frames to Roboflow when you call `run()`. Press q to stop.
 
 ```python
-from uuid import uuid4
+import cv2
 
-source_id = os.environ["SOURCE_ID"]
-workflow = os.environ["WORKFLOW_SLUG"]
-cloud.get_cloud_workflow_interface(workflow)
-start_key = str(uuid4())
-job = cloud.create_cloud_video_job(
-    source_id,
-    {"workflowUrl": workflow, "purpose": "preview", "autoSize": True},
-    idempotency_key=start_key,
-)["job"]
+from inference_sdk.webrtc import WebcamSource
+
+session = cloud.stream(
+    WebcamSource(device_id=int(os.environ["CAMERA_INDEX"])),
+    workflow=os.environ["WORKFLOW_SLUG"],
+    video_output=os.environ["IMAGE_OUTPUT"],
+)
+
+@session.on_frame
+def show(frame, metadata):
+    cv2.imshow("Cloud Streaming", frame)
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        session.close()
 
 try:
-    for event in cloud.iter_live_results(job["id"]):
-        if event["type"] == "gap":
-            print("Skipped sequence range", event["fromSeq"], event["toSeq"])
-            continue
-        print(event["seq"], event["result"]["outputs"].keys())
-        break
+    session.run()
 finally:
-    cloud.cancel_cloud_video_job(job["id"])
+    cv2.destroyAllWindows()
 ```
 
-Send only one of `workflowUrl`, `workflowSpecification`, or `modelId`. For a trained model, replace the body with `{"modelId": "your-project/1", "purpose": "preview"}`. For multiple cameras, follow the [multi-camera quickstart](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/multi-camera-quickstart). Use a deployment with automatic sizing disabled for multiple cameras. Read each non-null entry in `result["sources"]` for per-camera outputs. Closing a viewer leaves a deployment running.
+The publisher uses WHIP and the annotated video uses WHEP. Predictions and decoded BGR frames arrive independently. Video metadata contains playback time in seconds when available. Do not assume a frame matches the latest prediction.
 
-## Preview a Workflow asynchronously
+A webcam session requires a workspace credential eligible for temporary sources. Folder-scoped keys cannot allocate them. The SDK renews the preview lease while running. Sessions end after at most one hour. Closing a session cancels its preview and releases its temporary source. A connected camera and its other deployments remain in place. If network access fails during cleanup, verify the job in the web app.
 
-Each operation has an `_async` method with the same arguments and response fields. Use `async for` to read live results. In a running event loop, use `await preview()` in place of `asyncio.run(preview())`.
+## Migrating from hosted WebRTC
 
-```python
-import asyncio
-from contextlib import aclosing
-from uuid import uuid4
+Use `cloud.stream(WebcamSource(), workflow=...)` in place of hosted `client.webrtc.stream`. Pass the workspace when constructing the cloud client. Use a connected camera ID for RTSP. Keep using `InferenceHTTPClient.webrtc` for self-hosted Inference Servers.
 
-
-async def preview():
-    start_key = str(uuid4())
-    started = await cloud.create_cloud_video_job_async(
-        os.environ["SOURCE_ID"],
-        {
-            "workflowUrl": os.environ["WORKFLOW_SLUG"],
-            "purpose": "preview",
-            "autoSize": True,
-        },
-        idempotency_key=start_key,
-    )
-    job_id = started["job"]["id"]
-    try:
-        async with asyncio.timeout(60), aclosing(cloud.iter_live_results_async(job_id)) as events:
-            async for event in events:
-                if event["type"] == "gap":
-                    print("Skipped sequence range", event["fromSeq"], event["toSeq"])
-                    continue
-                print(event["seq"], event["result"]["outputs"].keys())
-                break
-    finally:
-        await cloud.cancel_cloud_video_job_async(job_id)
-
-
-asyncio.run(preview())
-```
-
-Cancelling the reader stops waiting for results. The explicit cancellation in `finally` requests that processing stop. Check the job state and any `successorJobId` to confirm shutdown.
-
-## Results and retries
-
-- A failed request raises `CloudStreamingError`. Check `status_code` for HTTP errors. The SDK shows recognized validation messages and safe status hints. It omits arbitrary server text that could contain secrets. After a lost creation response, reuse the same key, body and credential to avoid a second start. Omit the key only if a fresh attempt is appropriate.
-- `iter_live_results(job_id, after=last_sequence)` polls finite pages with a short-lived results grant. It reports gaps, refreshes the grant and follows successor jobs. Keep your own history if needed. Sequence numbers restart with each execution. Use `jobId`, `executionGeneration` and `seq` together. Older jobs may report `None` for the generation. Resume with `after` only within the same execution.
-- Both readers raise `CloudStreamingError` after five consecutive retryable poll failures. A successful page resets the count. A subscription that explicitly asks the reader to wait with `retryAfterSeconds` can continue waiting. Set an application timeout for a bounded wait.
-- For direct WebSocket consumption, call `subscribe_cloud_video_job_results(job_id)` and follow [Live Results](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/live-results). Treat URLs and tokens as private. For annotated video use `watch_cloud_video_job(job_id, {})` for a [watch grant](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/consume-results).
-- See [Cloud Streaming](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming) for the API request and response fields. The SDK preserves camelCase JSON fields. Import request and response types such as `CloudCreateJobRequest` and `CloudStartResponse` from `inference_sdk.cloud_streaming_types` for static checking. Method names follow the OpenAPI operation IDs in snake_case.
-
-## Migration
-
-For managed live cameras, create a source and start a job. Changing the URL of a peer session cannot create one. For processing recorded files, use [Cloud Jobs](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-jobs). The hosted Serverless Video Streaming API is deprecated. [Self-hosted WebRTC examples](../webrtc_sdk/) still work against a compatible local Inference Server.
+To read an existing job, use `cloud.iter_live_results(job_id)` or `cloud.iter_live_results_async(job_id)`. Closing these iterators leaves the job running. To manage cameras, groups, schedules or continuous deployments, use the [Roboflow Python SDK](https://roboflow.github.io/roboflow-python/core/cloud-streaming/).
