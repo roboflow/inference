@@ -18,6 +18,9 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Oriented Object Detection Model and Oriented Box Visualization now appear
+  in their respective Workflow Builder categories. Search for `OBB` or
+  `rotated bounding boxes` to find both blocks.
 - Expose `detection_id` through `DetectionsPropertyExtract` and `ExtractDetectionProperty` to join tracker IDs to original predictions and filter individual detections by ID.
 - Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
 - Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
@@ -26,11 +29,47 @@ for contributor and maintainer responsibilities.
 
 - SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
   CUDA synchronization when a frame contains multiple detections.
-  
- ### Fixed
+
+### Fixed
 
 - The query language models no longer fail when two threads use them for the first time together. Seven models in `core_steps/common/query_language/entities/operations.py` (`OperationsChain` and the models that it contains) built their schemas on first use, and that build is not thread-safe. On a new server, two requests at the same time could fail: `POST /workflows/blocks/describe` answered HTTP 500 (`AssertionError: this is a bug! please report it` from `model_json_schema()`), and workflow execution could fail in `execute_operations` with `AttributeError: type object 'OperationsChain' has no attribute '__pydantic_core_schema__'`. The schemas are now built at import. They are unchanged.
+- Workflow JSON now preserves `perspective_transform` for oriented detections
+  after resizing, rotation, flipping, deskew or perspective correction,
+  including after a crop. With both `coordinates_system: parent`
+  (the default) and `coordinates_system: own`, `image` gives the dimensions
+  used by the returned boxes. Projected detections include `original_image`
+  when the original dimensions are known. To draw boxes on the original
+  image, apply the inverse of `perspective_transform` to each corner.
+- After Camera Calibration or Stability AI Outpainting, an explicit null
+  `perspective_transform` means the original coordinates are unavailable.
+  Use `coordinates_system: own` to draw on the processed image.
+- Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Its source prediction and detections on its source image can be combined
+  even when the mapping back to the original is unavailable.
+  Saving oriented detections with `coordinates_system: own` now preserves the
+  crop offset and original size so Detections Combine can reuse them.
+  Older results without an offset can still match a top-left crop of the
+  same size. For other crops, regenerate the results to include the offset.
+- Detections Combine accepts equivalent oriented box transforms even when
+  one matrix is multiplied by a tiny nonzero scale factor. It keeps
+  `original_image` when either input provides it.
+  It reports an input error if the original dimensions disagree or if it
+  cannot verify that both sets of oriented detections use the same image
+  coordinate system.
 
+### Execution engine
+
+- Engine `1.22.0` records oriented box mappings in pixel-edge coordinates.
+  A full-width box spans 0 to the image width, including after a flip.
+  `copy_and_replace` checks for canvas size changes only when the original
+  pixels are already in memory. It never loads the source just to compare
+  sizes. If the sizes differ and the block supplies no mapping,
+  `perspective_transform` is null. Copies that preserve the same pixel
+  grid can still be combined even when the original mapping is unknown.
+- After Camera Calibration, resizing or warping a crop starts a new coordinate
+  system for oriented boxes. Detections Combine now returns the same box
+  positions in either input order when combining corrected predictions with
+  new detections on the warped image.
 
 ## `0.9.0`
 

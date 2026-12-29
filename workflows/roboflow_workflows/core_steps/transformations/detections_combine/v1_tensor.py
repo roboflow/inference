@@ -272,13 +272,20 @@ def _combine_image_metadata(
     base = prediction_one.image_metadata or prediction_two.image_metadata
     if base is None:
         return None
-    image_metadata = dict(base)
-    from roboflow_workflows.core_steps.common.oriented import merge_native_semantics
+    from roboflow_workflows.core_steps.common.oriented import (
+        _combined_native_header,
+        merge_native_semantics,
+    )
 
     class_heading = merge_native_semantics(prediction_one, prediction_two)
-    if class_heading is not None:
-        image_metadata["class_heading"] = class_heading
-        image_metadata["native_obb"] = True
+    if class_heading is None:
+        image_metadata = dict(base)
+    else:
+        image_metadata = _combined_native_header(
+            prediction_one.image_metadata,
+            prediction_two.image_metadata,
+            class_heading=class_heading,
+        )
     image_metadata[CLASS_NAMES_KEY] = _merged_class_names(
         prediction_one=prediction_one,
         prediction_two=prediction_two,
