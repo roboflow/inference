@@ -26,6 +26,8 @@ for contributor and maintainer responsibilities.
 
 - SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
   CUDA synchronization when a frame contains multiple detections.
+- Dynamic Crop (`roboflow_core/dynamic_crop@v1` and `@v2`, NumPy and tensor paths) preserves the source image's `video_metadata` with a per-track `video_identifier` suffix (`track:<tracker_id>`) whenever a detection carries a `tracker_id`. Untracked detections keep the previous default behavior.
+- Action Recognition Model (`roboflow_core/roboflow_action_recognition_model@v1` and `@v2`) center-pads frames within a window to a uniform even size when sampled frames differ in dimensions (such as dynamic crops of a moving tracked object), preventing batching and remote clip-encoding failures while leaving fixed-size streams untouched.
   
  ### Fixed
 

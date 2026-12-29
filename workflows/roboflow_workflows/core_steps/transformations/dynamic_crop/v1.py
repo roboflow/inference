@@ -1,5 +1,6 @@
+import math
 from dataclasses import replace
-from typing import Dict, List, Literal, Optional, Tuple, Type, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 import cv2
 import numpy as np
@@ -244,6 +245,9 @@ def crop_image(
         regions contain ``None`` for both outputs. Image pixels and masks use
         the clipped region; prediction geometry is translated by that region's
         origin, without clipping the original boxes, keypoints or polygons.
+        When a detection carries a ``tracker_id``, the crop preserves the
+        origin's video metadata under a per-track video identifier
+        (``track:<tracker_id>``).
 
     Raises:
         ValueError: If nonempty detections have no detection identifiers.
@@ -258,6 +262,7 @@ def crop_image(
 
     source_image = image.numpy_image
     image_height, image_width = source_image.shape[:2]
+    tracker_ids = detections.tracker_id
     crops = []
     for idx, ((x_min, y_min, x_max, y_max), detection_id) in enumerate(
         zip(detections.xyxy.round().astype(dtype=int), detections[detection_id_key])
@@ -286,12 +291,16 @@ def crop_image(
                 mask_opacity=mask_opacity,
                 background_color=background_color,
             )
+        tracker_id = tracker_ids[idx] if tracker_ids is not None else None
+        video_crop_identifier = _resolve_video_crop_identifier(tracker_id=tracker_id)
         result = WorkflowImageData.create_crop(
             origin_image_data=image,
             crop_identifier=detection_id,
             cropped_image=cropped_image,
             offset_x=x_min,
             offset_y=y_min,
+            preserve_video_metadata=video_crop_identifier is not None,
+            video_crop_identifier=video_crop_identifier,
         )
 
         selected_detection = detections[idx]
@@ -344,6 +353,21 @@ def crop_image(
         if include_source:
             crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
+
+
+def _resolve_video_crop_identifier(tracker_id: Any) -> Optional[str]:
+    if tracker_id is None:
+        return None
+
+    if isinstance(tracker_id, (float, np.floating)) and math.isnan(tracker_id):
+        return None
+
+    if isinstance(tracker_id, np.integer):
+        tracker_id = int(tracker_id)
+
+    identifier = f"track:{tracker_id}"
+
+    return identifier
 
 
 def overlay_crop_with_mask(
