@@ -30,6 +30,8 @@ for contributor and maintainer responsibilities.
  ### Fixed
 
 - The query language models no longer fail when two threads use them for the first time together. Seven models in `core_steps/common/query_language/entities/operations.py` (`OperationsChain` and the models that it contains) built their schemas on first use, and that build is not thread-safe. On a new server, two requests at the same time could fail: `POST /workflows/blocks/describe` answered HTTP 500 (`AssertionError: this is a bug! please report it` from `model_json_schema()`), and workflow execution could fail in `execute_operations` with `AttributeError: type object 'OperationsChain' has no attribute '__pydantic_core_schema__'`. The schemas are now built at import. They are unchanged.
+- Identify Outliers (`roboflow_core/identify_outliers@v1`) no longer flags every sample of a constant stream. Exact repeats of the current embedding count as half below it, not as all above it.
+- Identify Outliers (`roboflow_core/identify_outliers@v1`) no longer misses clear outliers in a short history. The current embedding was scored separately from the history, and rounding could rank it above its own entry there.
 
 
 ## `0.9.0`
