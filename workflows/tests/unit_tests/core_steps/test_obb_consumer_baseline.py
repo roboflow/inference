@@ -1,0 +1,1039 @@
+"""Baseline: what consumer blocks do TODAY when they receive oriented detections.
+
+Each case feeds one tilted oriented box (120x40 px, turned by 30 degrees) to the
+current latest version of a block that is about to get an OBB-aware version,
+and pins the observed behaviour for the NumPy and the tensor representation.
+Nothing here describes desired behaviour. The pinned versions stay registered
+and unchanged when OBB-aware versions are added next to them, so these cases
+keep passing. A change that edits a pinned version on purpose (the sinks that
+start to reject oriented detections) updates its own cases.
+
+Outcome classes:
+
+* ``UPRIGHT_BOUNDS``: the result equals the result for an ordinary detection
+  whose box is the upright bounds of the oriented box;
+* ``LOSES_HEADER``: the output is no longer a native oriented carrier;
+* ``NO_EFFECT``: the block rewrote ``xyxy`` only, so the serialized oriented
+  output is the same as the serialized input;
+* ``KEEPS_OBB``: the output is a valid oriented carrier with the input geometry
+  (the block selected rows or added columns);
+* ``NOT_SERIALIZABLE``: the output still claims to be oriented but
+  ``serialise_native_obb`` rejects it;
+* a ``raises ...`` string: the block or the serializer raises.
+"""
+
+import importlib
+import inspect
+import json
+import math
+import tarfile
+from dataclasses import replace
+from datetime import datetime
+from unittest import mock
+
+import cv2
+import numpy as np
+import pytest
+import supervision as sv
+from pydantic_core import PydanticUndefined
+from roboflow_workflows.core_steps.common.oriented import (
+    CORNERS,
+    NATIVE_OBB,
+    empty_native_like,
+    is_native_obb,
+    native_corners,
+    native_obb_from_inference,
+    native_obb_to_sv,
+    native_obb_to_tensor,
+    serialise_native_obb,
+)
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    corners_to_xyxy,
+    oriented_iou,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
+from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    VideoMetadata,
+    WorkflowImageData,
+)
+
+TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
+HEIGHT, WIDTH = 300, 400
+
+UPRIGHT_BOUNDS = "uses upright bounds"
+LOSES_HEADER = "output loses the OBB header"
+NO_EFFECT = "no effect on serialized output"
+KEEPS_OBB = "output keeps the oriented box"
+NOT_SERIALIZABLE = "oriented output that no longer serializes"
+
+# (centre x, centre y, width, height, degrees, confidence, class id, heading,
+#  detection id, class name)
+TILTED = (200.0, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "forklift-0", "forklift")
+SECOND = (90.0, 60.0, 60.0, 30.0, -20.0, 0.8, 1, False, "pallet-1", "pallet")
+TILTED_BOUNDS = [138.038, 102.679, 261.962, 197.321]
+BOUNDS_AREA = 11728.203
+TRUE_AREA = 4800.0
+
+
+def _scene() -> np.ndarray:
+    return np.random.default_rng(7).integers(0, 255, (HEIGHT, WIDTH, 3), dtype=np.uint8)
+
+
+def _image(frame: int = 0, pixels: np.ndarray = None) -> WorkflowImageData:
+    if pixels is None:
+        pixels = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=pixels.copy(),
+        video_metadata=VideoMetadata(
+            video_identifier="video",
+            frame_number=frame,
+            frame_timestamp=datetime.fromtimestamp(1_700_000_000 + frame),
+            fps=30,
+        ),
+    )
+
+
+def _response(rows, width: int = WIDTH, height: int = HEIGHT) -> dict:
+    return {
+        "task_type": "oriented-object-detection",
+        "image": {"width": width, "height": height},
+        "class_heading": {"forklift": True, "pallet": False},
+        "predictions": [
+            {
+                "obb": [cx, cy, w, h, math.radians(degrees)],
+                "confidence": confidence,
+                "class_id": class_id,
+                "heading": heading,
+                "detection_id": detection_id,
+                "class": name,
+            }
+            for (
+                cx,
+                cy,
+                w,
+                h,
+                degrees,
+                confidence,
+                class_id,
+                heading,
+                detection_id,
+                name,
+            ) in rows
+        ],
+    }
+
+
+def _carrier(detections: sv.Detections):
+    return native_obb_to_tensor(detections) if TENSOR else detections
+
+
+def _obb(*rows, frame: int = 0):
+    """Build the carrier the Oriented Object Detection Model block emits."""
+    detections = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(_response(list(rows or (TILTED,)))), _image(frame)
+    )
+    return _carrier(detections)
+
+
+def _upright_twin(oriented):
+    """Build an ordinary detection whose box is the bounds of the oriented one."""
+    source = native_obb_to_sv(oriented)
+    data = {
+        key: value
+        for key, value in source.data.items()
+        if key not in (CORNERS, "heading", NATIVE_OBB)
+    }
+    twin = sv.Detections(
+        xyxy=source.xyxy.copy(),
+        class_id=source.class_id.copy(),
+        confidence=source.confidence.copy(),
+        tracker_id=None if source.tracker_id is None else source.tracker_id.copy(),
+        data=data,
+        metadata={"image_dimensions": source.metadata["image_dimensions"]},
+    )
+    if not TENSOR:
+        return twin
+
+    import torch
+
+    from inference_models.models.base.object_detection import Detections
+
+    header = {
+        key: value
+        for key, value in source.metadata.items()
+        if key not in (NATIVE_OBB, "class_heading")
+    }
+    header["class_names"] = {
+        int(class_id): str(name)
+        for class_id, name in zip(twin.class_id, twin.data["class_name"])
+    }
+    header["prediction_type"] = "object-detection"
+    return Detections(
+        xyxy=torch.as_tensor(twin.xyxy),
+        class_id=torch.as_tensor(twin.class_id),
+        confidence=torch.as_tensor(twin.confidence),
+        image_metadata=header,
+        bboxes_metadata=[
+            {key: value[i] for key, value in twin.data.items()}
+            for i in range(len(twin))
+        ],
+    )
+
+
+def _with_tracker_ids(detections, tracker_ids):
+    if isinstance(detections, sv.Detections):
+        detections = (
+            native_obb_to_sv(detections) if is_native_obb(detections) else detections
+        )
+        detections.tracker_id = np.asarray(tracker_ids)
+        return detections
+    return replace(
+        detections,
+        bboxes_metadata=[
+            dict(entry, tracker_id=tracker_id)
+            for entry, tracker_id in zip(detections.bboxes_metadata, tracker_ids)
+        ],
+    )
+
+
+def _module(path: str):
+    name = f"roboflow_workflows.core_steps.{path}" + ("_tensor" if TENSOR else "")
+    return importlib.import_module(name)
+
+
+def _block(module, **init_parameters):
+    classes = [
+        value
+        for name, value in vars(module).items()
+        if inspect.isclass(value)
+        and value.__module__ == module.__name__
+        and callable(getattr(value, "run", None))
+        and hasattr(value, "get_manifest")
+    ]
+    assert len(classes) == 1, classes
+    return classes[0](**init_parameters)
+
+
+def _run(block, **overrides):
+    """Call ``run`` with the manifest defaults for everything not overridden."""
+    fields = block.get_manifest().model_fields
+    arguments = {}
+    for name in inspect.signature(block.run).parameters:
+        if name in overrides:
+            arguments[name] = overrides[name]
+        elif name in fields and fields[name].default is not PydanticUndefined:
+            arguments[name] = fields[name].default
+        elif name in fields and fields[name].default_factory is not None:
+            arguments[name] = fields[name].default_factory()
+        else:
+            raise AssertionError(f"the test gives no value for `{name}`")
+    return block.run(**arguments)
+
+
+def _xyxy(detections) -> list:
+    xyxy = detections.xyxy
+    if not isinstance(detections, sv.Detections):
+        xyxy = xyxy.detach().cpu().numpy()
+    return np.round(np.asarray(xyxy, dtype=float), 3).tolist()
+
+
+def _geometry(serialized: dict) -> list:
+    return [
+        (
+            row["class"],
+            row["class_id"],
+            row["heading"],
+            np.round(row.get("obb", row.get("corners")), 6).tolist(),
+        )
+        for row in serialized["predictions"]
+    ]
+
+
+def _classify(output, source) -> str:
+    """Compare an output carrier with the oriented carrier that went in."""
+    if not is_native_obb(output):
+        return LOSES_HEADER
+    try:
+        serialized = serialise_native_obb(output)
+    except ValueError as error:
+        return f"{NOT_SERIALIZABLE}: {error}"
+    if _geometry(serialized) != _geometry(serialise_native_obb(source)):
+        return "serialized oriented output changed"
+    bounds_kept = np.allclose(
+        _xyxy(output), corners_to_xyxy(native_corners(output)), atol=1e-2
+    )
+    return KEEPS_OBB if bounds_kept else NO_EFFECT
+
+
+def _raises(function) -> str:
+    try:
+        function()
+    except Exception as error:  # the type is the observation
+        return f"raises {type(error).__name__}: {error}"
+    return "does not raise"
+
+
+# --------------------------------------------------------------------------
+# PR B: Detections Consensus
+# --------------------------------------------------------------------------
+
+
+def _detections_consensus() -> dict:
+    module = _module("fusion.detections_consensus.v1")
+    other = (201.0, 150.0, 120.0, 40.0, 30.0, 0.7, 0, True, "forklift-b", "forklift")
+
+    def run(prepare):
+        return _run(
+            _block(module),
+            predictions_batches=[[prepare(_obb())], [prepare(_obb(other))]],
+            required_votes=2,
+            class_aware=True,
+            iou_threshold=0.3,
+            confidence=0.0,
+            classes_to_consider=None,
+            required_objects=None,
+        )[0]["predictions"]
+
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    assert len(oriented) == 1
+    return {
+        "output": _classify(oriented, _obb()),
+        "box": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
+    }
+
+
+# --------------------------------------------------------------------------
+# PR D: visualizations and Stability AI Inpainting
+# --------------------------------------------------------------------------
+
+
+def _drawn(path: str, **parameters) -> str:
+    module, scene = _module(path), _scene()
+
+    def run(predictions):
+        result = _run(
+            _block(module),
+            image=_image(pixels=scene),
+            predictions=predictions,
+            copy_image=True,
+            **parameters,
+        )
+        return result["image"].numpy_image
+
+    oriented, upright = run(_obb()), run(_upright_twin(_obb()))
+    assert not np.array_equal(oriented, scene), "the block drew nothing"
+    return UPRIGHT_BOUNDS if np.array_equal(oriented, upright) else "differs"
+
+
+def _visualization(path: str):
+    return lambda: {"image": _drawn(path)}
+
+
+def _model_comparison() -> dict:
+    module, scene = _module("visualizations.model_comparison.v1"), _scene()
+
+    def run(prepare):
+        result = _run(
+            _block(module),
+            image=_image(pixels=scene),
+            predictions_a=prepare(_obb()),
+            predictions_b=prepare(_obb(SECOND)),
+            copy_image=True,
+        )
+        return result["image"].numpy_image
+
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    assert not np.array_equal(oriented, scene), "the block drew nothing"
+    return {"image": UPRIGHT_BOUNDS if np.array_equal(oriented, upright) else "differs"}
+
+
+def _label(path: str):
+    def case() -> dict:
+        module, texts = _module(path), {}
+        build = module.build_detection_labels
+        for text in ("Dimensions", "Area"):
+            recorded = []
+
+            def spy(*args, **kwargs):
+                labels = build(*args, **kwargs)
+                recorded.append([str(label) for label in labels])
+                return labels
+
+            with mock.patch.object(module, "build_detection_labels", spy):
+                _drawn(path, text=text, text_position="CENTER")
+            # The first call is the oriented run, the second its upright twin.
+            assert len(recorded) == 2 and len(recorded[0]) == 1
+            texts[text] = recorded[0][0]
+        area = float(texts["Area"])
+        return {
+            "label at CENTER": _drawn(path, text="Class", text_position="CENTER"),
+            "label at TOP_LEFT": _drawn(path, text="Class", text_position="TOP_LEFT"),
+            "Dimensions text": texts["Dimensions"],
+            "Area text": (
+                "true area of the oriented box"
+                if abs(area - TRUE_AREA) <= 1
+                else (
+                    "area of the upright bounds"
+                    if abs(area - BOUNDS_AREA) <= 1
+                    else texts["Area"]
+                )
+            ),
+        }
+
+    return case
+
+
+def _stability_ai_inpainting() -> dict:
+    module = _module("models.foundation.stability_ai.inpainting.v1")
+    reply = mock.MagicMock(status_code=200)
+    reply.content = cv2.imencode(".jpg", np.zeros((HEIGHT, WIDTH, 3), np.uint8))[
+        1
+    ].tobytes()
+    # No unit test drives this block. `requests.post` is its only way out.
+    with mock.patch.object(module.requests, "post", return_value=reply) as post:
+        _run(
+            _block(module),
+            image=_image(pixels=_scene()),
+            segmentation_mask=_obb(),
+            prompt="a pallet",
+            negative_prompt=None,
+            api_key="key",
+        )
+    sent = cv2.imdecode(
+        np.frombuffer(post.call_args.kwargs["files"]["mask"], np.uint8),
+        cv2.IMREAD_GRAYSCALE,
+    )
+    return {
+        "mask sent to the API": (
+            "empty: nothing is inpainted" if not sent.any() else "has pixels"
+        )
+    }
+
+
+# --------------------------------------------------------------------------
+# PR E: tracking
+# --------------------------------------------------------------------------
+
+
+def _moving(frame: int):
+    row = (200.0 + 3 * frame, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f-0", "forklift")
+    return _obb(row, frame=frame)
+
+
+def _tracker(path: str):
+    def case() -> dict:
+        module = _module(path)
+
+        def run(prepare, frames=4):
+            block, result = _block(module), None
+            for frame in range(frames):
+                result = _run(block, image=_image(frame), detections=prepare(frame))
+            return result["tracked_detections"]
+
+        oriented = run(_moving)
+        upright = run(lambda frame: _upright_twin(_moving(frame)))
+        empty = run(
+            lambda frame: (
+                empty_native_like(_moving(frame)) if frame == 3 else _moving(frame)
+            )
+        )
+        assert len(oriented) == 1 and len(empty) == 0
+        return {
+            "association": (
+                UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs"
+            ),
+            "tracked frame": _classify(oriented, _moving(3)),
+            "empty frame": (
+                "keeps the OBB header" if is_native_obb(empty) else LOSES_HEADER
+            ),
+        }
+
+    return case
+
+
+def _stabilize_detections() -> dict:
+    module = _module("transformations.stabilize_detections.v2")
+
+    def run(prepare):
+        block, result = _block(module), None
+        for frame in range(3):
+            row = (
+                200.0 + 10 * frame,
+                150.0,
+                120.0,
+                40.0,
+                30.0,
+                0.9,
+                0,
+                True,
+                "f",
+                "forklift",
+            )
+            result = _run(
+                block,
+                image=_image(frame),
+                detections=_with_tracker_ids(prepare(_obb(row, frame=frame)), [7]),
+            )
+        return result["tracked_detections"]
+
+    last = _obb((220.0, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f", "forklift"))
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    assert _xyxy(oriented) != _xyxy(last), "the block did not smooth the box"
+    return {
+        "smoothing": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
+        "output": _classify(oriented, last),
+    }
+
+
+def _track_class_lock() -> dict:
+    module = _module("transformations.track_class_lock.v1")
+    relabelled = (200.0, 150.0, 120.0, 40.0, 30.0, 0.9, 1, False, "p-9", "pallet")
+    block, result = _block(module), None
+    # The track locks on "forklift" (has a front), then the detector says
+    # "pallet" (no front) once. The block writes the locked class back.
+    for frame, row in enumerate((TILTED, TILTED, relabelled)):
+        result = _run(
+            block,
+            image=_image(frame),
+            detections=_with_tracker_ids(_obb(row, frame=frame), [7]),
+            min_votes=1,
+            lead_margin=1,
+        )["tracked_detections"]
+    observed = {"output": _raises(lambda: serialise_native_obb(result))}
+    if observed["output"] == "does not raise":
+        row = serialise_native_obb(result)["predictions"][0]
+        observed["serialized row"] = (row["class"], row["class_id"], row["heading"])
+    return observed
+
+
+# --------------------------------------------------------------------------
+# PR F: measurement
+# --------------------------------------------------------------------------
+
+
+def _size_measurement() -> dict:
+    module = _module("classical_cv.size_measurement.v1")
+    reference = (90.0, 60.0, 60.0, 30.0, 0.0, 0.8, 1, False, "pallet-1", "pallet")
+
+    def run(prepare):
+        return _run(
+            _block(module),
+            reference_predictions=prepare(_obb(reference)),
+            object_predictions=prepare(_obb()),
+            reference_dimensions=[60.0, 30.0],
+        )["dimensions"]
+
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    assert oriented[0]["width"] == pytest.approx(123.923, abs=1e-3)
+    assert oriented[0]["height"] == pytest.approx(94.641, abs=1e-3)
+    return {"dimensions": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+
+def _mask_area_measurement() -> dict:
+    module = _module("classical_cv.mask_area_measurement.v1")
+    result = _run(_block(module), predictions=_obb())
+    output = result["predictions"]
+    if isinstance(output, sv.Detections):
+        area = float(output.data["area_px"][0])
+    else:
+        area = float(output.bboxes_metadata[0]["area_px"])
+    return {
+        "area": (
+            UPRIGHT_BOUNDS
+            if area == pytest.approx(BOUNDS_AREA, abs=1e-2)
+            else f"area is {area}"
+        ),
+        "output": _classify(output, _obb()),
+    }
+
+
+def _distance_measurement() -> dict:
+    module = _module("classical_cv.distance_measurement.v1")
+
+    def run(prepare):
+        result = _run(
+            _block(module),
+            predictions=prepare(_obb(TILTED, SECOND)),
+            object_1_class_name="forklift",
+            object_2_class_name="pallet",
+            reference_axis="horizontal",
+            calibration_method="reference object",
+            reference_object_class_name="pallet",
+            reference_width=6.0,
+            reference_height=3.0,
+            pixel_ratio=10.0,
+        )
+        return {key: float(value) for key, value in result.items()}
+
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    assert oriented["distance_pixel"] == 15
+    return {"distance": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+
+def _overlap_analysis() -> dict:
+    module = _module("fusion.overlap_analysis.v1")
+    candidate = (240.0, 110.0, 30.0, 30.0, 0.0, 0.8, 1, False, "pallet-1", "pallet")
+
+    def run(prepare):
+        overlaps = _run(
+            _block(module),
+            reference_predictions=prepare(_obb()),
+            candidate_predictions=prepare(_obb(candidate)),
+            min_overlap=0.0,
+        )["overlaps"]
+        return [round(float(entry["overlap_ratio"]), 6) for entry in overlaps]
+
+    oriented, upright = run(lambda value: value), run(_upright_twin)
+    # The candidate lies inside the bounds but outside the tilted box itself.
+    assert (
+        oriented_iou(native_corners(_obb()), native_corners(_obb(candidate)))[0, 0] == 0
+    )
+    assert oriented and oriented[0] > 0
+    return {"overlap": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+
+# --------------------------------------------------------------------------
+# PR G: geometry writers
+# --------------------------------------------------------------------------
+
+
+def _detection_offset() -> dict:
+    module = _module("transformations.detection_offset.v1")
+
+    def run(predictions):
+        return _run(
+            _block(module), predictions=[predictions], offset_width=20, offset_height=10
+        )[0]["predictions"]
+
+    oriented, upright = run(_obb()), run(_upright_twin(_obb()))
+    assert _xyxy(oriented) != _xyxy(_obb()), "the block did not grow the box"
+    return {
+        "growth": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
+        "output": _classify(oriented, _obb()),
+    }
+
+
+def _detections_merge() -> dict:
+    module = _module("transformations.detections_merge.v2")
+
+    def run(predictions):
+        return _run(_block(module), predictions=predictions)["predictions"]
+
+    oriented = run(_obb(TILTED, SECOND))
+    upright = run(_upright_twin(_obb(TILTED, SECOND)))
+    assert len(oriented) == 1
+    return {
+        "box": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
+        "output": _classify(oriented, _obb(TILTED, SECOND)),
+    }
+
+
+def _detections_list_rollup() -> dict:
+    module = _module("fusion.detections_list_rollup.v1")
+    parent = sv.Detections(
+        xyxy=np.array([[100.0, 50.0, 300.0, 250.0]], dtype=np.float32),
+        confidence=np.array([0.9], dtype=np.float32),
+        class_id=np.array([0]),
+    )
+    parent.data["root_parent_dimensions"] = [(HEIGHT, WIDTH)]
+    if TENSOR:
+        from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
+            sv_detections_to_native,
+        )
+
+        parent = sv_detections_to_native(parent)
+    # A box found in a 200x200 crop whose top-left corner is at (100, 50).
+    child = _obb((100.0, 100.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f-0", "forklift"))
+    output = _run(_block(module), parent_detection=parent, child_detections=[child])[
+        "rolled_up_detections"
+    ]
+    moved = np.round(native_corners(output) - native_corners(child), 3)
+    return {
+        "xyxy": (
+            "moved by the crop origin"
+            if _xyxy(output) == [TILTED_BOUNDS]
+            else f"xyxy is {_xyxy(output)}"
+        ),
+        "corners": (
+            "not moved" if not moved.any() else f"moved by {moved[0, 0].tolist()}"
+        ),
+        "output": _classify(output, child),
+    }
+
+
+def _detections_classes_replacement() -> dict:
+    module = _module("fusion.detections_classes_replacement.v1")
+
+    def run(classification_predictions):
+        return _run(
+            _block(module),
+            object_detection_predictions=_obb(),
+            classification_predictions=classification_predictions,
+        )["predictions"]
+
+    # "pallet" has no front; the replaced row keeps `heading` True.
+    replaced, unmatched = run(["pallet"]), run([])
+    observed = {
+        "class replaced": _raises(lambda: serialise_native_obb(replaced)),
+        "no classification": (
+            "keeps the OBB header" if is_native_obb(unmatched) else LOSES_HEADER
+        ),
+    }
+    if observed["class replaced"] == "does not raise":
+        row = serialise_native_obb(replaced)["predictions"][0]
+        observed["serialized row"] = (row["class"], row["heading"])
+    return observed
+
+
+def _detections_stitch() -> dict:
+    module = _module("fusion.detections_stitch.v1")
+    reference = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+    )
+
+    def crop_prediction(offset_x, row):
+        crop = WorkflowImageData.create_crop(
+            origin_image_data=reference,
+            crop_identifier=f"crop-{offset_x}",
+            cropped_image=np.zeros((200, 200, 3), dtype=np.uint8),
+            offset_x=offset_x,
+            offset_y=50,
+        )
+        return _carrier(
+            attach_parents_coordinates_to_sv_detections(
+                native_obb_from_inference(_response([row], width=200, height=200)),
+                crop,
+            )
+        )
+
+    crossing = (50.0, 100.0, 120.0, 40.0, -30.0, 0.8, 0, True, "b", "forklift")
+    shifted = (52.0, 100.0, 120.0, 40.0, 30.0, 0.8, 0, True, "b", "forklift")
+
+    def run(strategy, second):
+        predictions = [
+            crop_prediction(
+                100, (100.0, 100.0, 120.0, 40.0, 30.0, 0.9, 0, True, "a", "forklift")
+            ),
+            crop_prediction(150, second),
+        ]
+        return _run(
+            _block(module),
+            reference_image=reference,
+            predictions=predictions,
+            overlap_filtering_strategy=strategy,
+            iou_threshold=0.5,
+        )["predictions"]
+
+    # Two thin boxes crossing at (200, 150) of the reference image: equal
+    # upright bounds (IoU 1.0), oriented IoU about 0.24.
+    plain, suppressed = run("none", crossing), run("nms", crossing)
+    expected = native_corners(
+        _obb(TILTED, (200.0, 150.0, 120.0, 40.0, -30.0, 0.8, 0, True, "b", "forklift"))
+    )
+    assert oriented_iou(expected[:1], expected[1:])[0, 0] < 0.3
+    # The same box found twice, 2 px apart: oriented IoU above 0.9.
+    merged = run("nmm", shifted)
+    serialized = serialise_native_obb(plain)
+    return {
+        "corners": (
+            "moved into the reference image"
+            if np.allclose(native_corners(plain), expected, atol=1e-6)
+            else "differs"
+        ),
+        "serialized image size": (
+            serialized["image"]["width"],
+            serialized["image"]["height"],
+        ),
+        "nms of two crossing boxes": {
+            1: f"one kept: {UPRIGHT_BOUNDS}",
+            2: "both kept: uses oriented overlap",
+        }[len(suppressed)],
+        "nmm of one box found twice": (
+            f"{len(merged)} box, " + _raises(lambda: serialise_native_obb(merged))
+        ),
+    }
+
+
+# --------------------------------------------------------------------------
+# PR H: sinks
+# --------------------------------------------------------------------------
+
+
+def _dataset_upload(version: str):
+    def case() -> dict:
+        module = _module(f"sinks.roboflow.dataset_upload.{version}")
+        implementation = _module("sinks.roboflow.dataset_upload.v1")
+        client = mock.MagicMock()
+        client.get_roboflow_workspace.return_value = "workspace"
+        client.register_image_at_roboflow.return_value = {"id": "image-1"}
+        block = _block(
+            module,
+            cache=mock.MagicMock(**{"get.return_value": None}),
+            api_key="key",
+            background_tasks=None,
+            thread_pool_executor=None,
+            disable_sinks=False,
+            platform_client=client,
+        )
+        with mock.patch.object(
+            implementation, "use_credit_of_matching_strategy", return_value="quota"
+        ), mock.patch.object(implementation, "return_strategy_credit"):
+            result = _run(
+                block,
+                images=[_image()],
+                predictions=[_obb()],
+                target_project="project",
+                usage_quota_name="quota",
+                fire_and_forget=False,
+                image_name=None,
+            )
+        assert result == [
+            {
+                "error_status": False,
+                "message": "Successfully registered image and annotation",
+            }
+        ]
+        upload = client.annotate_image_at_roboflow.call_args.kwargs
+        annotation = json.loads(upload["annotation_content"])
+        row = annotation["predictions"][0]
+        return {
+            "annotation": (
+                "oriented JSON with the true box"
+                if annotation.get("task_type") == "oriented-object-detection"
+                and np.allclose(row["obb"][:4], TILTED[:4])
+                else f"other: {sorted(row)}"
+            ),
+            "annotation file type": upload["annotation_file_type"],
+        }
+
+    return case
+
+
+def _vision_events() -> dict:
+    module = _module("sinks.roboflow.vision_events.v1")
+    # The same conversion function the block's own unit tests call.
+    oriented = module._convert_predictions_to_annotations(_obb())
+    upright = module._convert_predictions_to_annotations(_upright_twin(_obb()))
+    box = oriented["objectDetections"][0]
+    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-3)
+    return {"event": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+
+def _vision_events_bundle(tmp_path) -> dict:
+    module = _module("sinks.roboflow.vision_events_bundle.v1")
+
+    def run(predictions, directory):
+        directory.mkdir()
+        block = _block(
+            module,
+            background_tasks=None,
+            thread_pool_executor=None,
+            allow_access_to_file_system=True,
+            allowed_write_directory=None,
+            disable_sinks=False,
+        )
+        result = block.run(
+            target_directory=str(directory),
+            input_image=_image(),
+            output_image=None,
+            predictions=predictions,
+            event_type="quality_check",
+            custom_metadata={},
+            fire_and_forget=False,
+            disable_sink=False,
+            solution=None,
+            cooldown_seconds=0,
+            qc_result="pass",
+        )
+        assert result["error_status"] is False, result
+        with tarfile.open(result["bundle_path"], mode="r:gz") as bundle:
+            payload = json.loads(bundle.extractfile("payload.json").read())
+        return payload["images"][0]["objectDetections"]
+
+    oriented = run(_obb(), tmp_path / "oriented")
+    upright = run(_upright_twin(_obb()), tmp_path / "upright")
+    assert oriented[0]["width"] == pytest.approx(123.923, abs=1e-3)
+    return {"bundle": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+
+_HEADING_CONFLICT = "raises ValueError: Conflicting native class heading semantics"
+_VISUALIZATION = {"image": UPRIGHT_BOUNDS}
+_LABEL = {
+    "label at CENTER": UPRIGHT_BOUNDS,
+    "label at TOP_LEFT": "differs",
+    "Dimensions text": "200, 150 123x94",
+    "Area text": "true area of the oriented box",
+}
+_TRACKER = {
+    "numpy": {
+        "association": UPRIGHT_BOUNDS,
+        "tracked frame": KEEPS_OBB,
+        "empty frame": LOSES_HEADER,
+    },
+    "tensor": {
+        "association": UPRIGHT_BOUNDS,
+        "tracked frame": KEEPS_OBB,
+        "empty frame": "keeps the OBB header",
+    },
+}
+_UPLOAD = {
+    "annotation": "oriented JSON with the true box",
+    "annotation file type": "json",
+}
+
+# name -> (case, expectation). An expectation is one dict for both
+# representations, or {"numpy": ..., "tensor": ...} where they differ.
+CASES = {
+    # PR B
+    "detections_consensus@v1": (
+        _detections_consensus,
+        {"output": LOSES_HEADER, "box": UPRIGHT_BOUNDS},
+    ),
+    # PR D
+    "bounding_box_visualization@v1": (
+        _visualization("visualizations.bounding_box.v1"),
+        _VISUALIZATION,
+    ),
+    "color_visualization@v1": (
+        _visualization("visualizations.color.v1"),
+        _VISUALIZATION,
+    ),
+    "corner_visualization@v1": (
+        _visualization("visualizations.corner.v1"),
+        _VISUALIZATION,
+    ),
+    "blur_visualization@v1": (
+        _visualization("visualizations.blur.v1"),
+        _VISUALIZATION,
+    ),
+    "pixelate_visualization@v1": (
+        _visualization("visualizations.pixelate.v1"),
+        _VISUALIZATION,
+    ),
+    "background_color_visualization@v1": (
+        _visualization("visualizations.background_color.v1"),
+        _VISUALIZATION,
+    ),
+    "model_comparison_visualization@v1": (_model_comparison, _VISUALIZATION),
+    "label_visualization@v2": (_label("visualizations.label.v2"), _LABEL),
+    "rich_label_visualization@v1": (_label("visualizations.rich_label.v1"), _LABEL),
+    "stability_ai_inpainting@v1": (
+        _stability_ai_inpainting,
+        {"mask sent to the API": "empty: nothing is inpainted"},
+    ),
+    # PR E
+    "trackers_bytetrack@v1": (_tracker("trackers.bytetrack.v1"), _TRACKER),
+    "trackers_sort@v1": (_tracker("trackers.sort.v1"), _TRACKER),
+    "trackers_ocsort@v1": (_tracker("trackers.ocsort.v1"), _TRACKER),
+    "trackers_botsort@v1": (_tracker("trackers.botsort.v1"), _TRACKER),
+    "stabilize_detections@v2": (
+        _stabilize_detections,
+        {"smoothing": UPRIGHT_BOUNDS, "output": NO_EFFECT},
+    ),
+    "track_class_lock@v1": (
+        _track_class_lock,
+        {
+            "numpy": {"output": _HEADING_CONFLICT},
+            "tensor": {
+                "output": "does not raise",
+                # The class id of "forklift" with the name and flag of "pallet".
+                "serialized row": ("pallet", 0, False),
+            },
+        },
+    ),
+    # PR F
+    "size_measurement@v1": (_size_measurement, {"dimensions": UPRIGHT_BOUNDS}),
+    "mask_area_measurement@v1": (
+        _mask_area_measurement,
+        {"area": UPRIGHT_BOUNDS, "output": KEEPS_OBB},
+    ),
+    "distance_measurement@v1": (_distance_measurement, {"distance": UPRIGHT_BOUNDS}),
+    "overlap_analysis@v1": (_overlap_analysis, {"overlap": UPRIGHT_BOUNDS}),
+    # PR G
+    "detection_offset@v1": (
+        _detection_offset,
+        {"growth": UPRIGHT_BOUNDS, "output": NO_EFFECT},
+    ),
+    "detections_merge@v2": (
+        _detections_merge,
+        {"box": UPRIGHT_BOUNDS, "output": LOSES_HEADER},
+    ),
+    "detections_list_rollup@v1": (
+        _detections_list_rollup,
+        {
+            "xyxy": "moved by the crop origin",
+            "corners": "not moved",
+            "output": f"{NOT_SERIALIZABLE}: Native OBB frozen class_heading "
+            "metadata is required",
+        },
+    ),
+    "detections_classes_replacement@v1": (
+        _detections_classes_replacement,
+        {
+            "numpy": {
+                "class replaced": _HEADING_CONFLICT,
+                "no classification": LOSES_HEADER,
+            },
+            "tensor": {
+                "class replaced": "does not raise",
+                "no classification": "keeps the OBB header",
+                "serialized row": ("forklift", True),
+            },
+        },
+    ),
+    "detections_stitch@v1": (
+        _detections_stitch,
+        {
+            "numpy": {
+                "corners": "moved into the reference image",
+                "serialized image size": (200, 200),
+                "nms of two crossing boxes": "both kept: uses oriented overlap",
+                "nmm of one box found twice": "1 box, does not raise",
+            },
+            "tensor": {
+                "corners": "moved into the reference image",
+                "serialized image size": (WIDTH, HEIGHT),
+                "nms of two crossing boxes": f"one kept: {UPRIGHT_BOUNDS}",
+                "nmm of one box found twice": "1 box, raises ValueError: Native "
+                "OBB corners and heading are required",
+            },
+        },
+    ),
+    # PR H
+    "roboflow_dataset_upload@v1": (_dataset_upload("v1"), _UPLOAD),
+    "roboflow_dataset_upload@v2": (_dataset_upload("v2"), _UPLOAD),
+    "roboflow_vision_events@v1": (_vision_events, {"event": UPRIGHT_BOUNDS}),
+    "vision_event_bundle_sink@v1": (
+        _vision_events_bundle,
+        {"bundle": UPRIGHT_BOUNDS},
+    ),
+}
+
+
+def test_the_tilted_box_fixture() -> None:
+    oriented = _obb()
+
+    assert is_native_obb(oriented)
+    assert _xyxy(oriented) == [TILTED_BOUNDS]
+    assert _xyxy(_upright_twin(oriented)) == [TILTED_BOUNDS]
+    assert not is_native_obb(_upright_twin(oriented))
+
+
+@pytest.mark.parametrize("block", sorted(CASES))
+def test_current_version_with_tilted_obb(block: str, tmp_path) -> None:
+    case, expected = CASES[block]
+    if set(expected) == {"numpy", "tensor"}:
+        expected = expected["tensor" if TENSOR else "numpy"]
+
+    if "tmp_path" in inspect.signature(case).parameters:
+        observed = case(tmp_path)
+    else:
+        observed = case()
+
+    assert observed == expected
