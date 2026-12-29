@@ -228,8 +228,8 @@ A few legacy behaviours are not (yet) available here:
 - `POST /initialise_webrtc_worker` is served when `WEBRTC_WORKER_ENABLED=true`
   (default `false`; legacy defaults to `true`) and `roboflow-workflows` is
   installed. With the route enabled the server does not start without
-  `streamvision` (the `streams` extra), and starting a worker needs the `modal`
-  package, which no extra installs: without it the route answers 500. Workers
+  `streamvision`, and starting a worker needs the `modal` package (without it
+  the route answers 500); the `streams` extra installs both. Workers
   run only as functions of a Modal application that is already deployed; this
   server never deploys it. The route answers 501 unless both
   `WEBRTC_MODAL_TOKEN_ID` and `WEBRTC_MODAL_TOKEN_SECRET` are set, and 503 when

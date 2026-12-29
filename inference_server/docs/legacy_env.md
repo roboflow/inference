@@ -513,7 +513,7 @@ deploys it.
 
 | name | legacy | new | default |
 |---|---|---|---|
-| `WEBRTC_WORKER_ENABLED` | `env.py:1537` | `configuration.py:614`; `app.py` mounts the route when it is on and `roboflow-workflows` is installed; the server then does not start without `streamvision`, and starting a worker needs the `modal` package (500 without it) | legacy `True`; new `False`, with no `LEGACY_DEFAULTS` row, see (c) under "Categories" |
+| `WEBRTC_WORKER_ENABLED` | `env.py:1537` | `configuration.py:614`; `app.py` mounts the route when it is on and `roboflow-workflows` is installed; the server then does not start without `streamvision`, and starting a worker needs the `modal` package (500 without it); the `streams` extra installs both | legacy `True`; new `False`, with no `LEGACY_DEFAULTS` row, see (c) under "Categories" |
 | `WEBRTC_MODAL_TOKEN_ID` | `env.py:1540,1544-1546,1550-1558` | `configuration.py:615-617,621-623` (same quote stripping; dropped in offline mode); without it the route answers 501 | unset |
 | `WEBRTC_MODAL_TOKEN_SECRET` | `env.py:1541,1547-1549,1550-1558` | `configuration.py:618-623` (same quote stripping; dropped in offline mode); without it the route answers 501 | unset |
 | `WEBRTC_MODAL_APP_NAME` | `env.py:1559-1561` | `configuration.py:624-627`; `webrtc_worker/modal_worker.py`: name of the deployed Modal application; the route answers 503 when it is not deployed | `inference-webrtc-{PROJECT}` |
