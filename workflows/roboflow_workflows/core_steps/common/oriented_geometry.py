@@ -1,0 +1,476 @@
+"""Pure geometry on oriented-box corners, shared by OBB-aware blocks.
+
+Conventions
+-----------
+* ``corners`` is an array of shape ``(N, 4, 2)``: N boxes, four ``[x, y]`` points
+  each, in image pixels (x to the right, y down). The points are consecutive
+  (a winding order) and the edge ``corner0 -> corner1`` runs along the box's
+  front axis. A box is normally a rectangle; after a perspective warp it can be
+  any convex quadrilateral, so every function says what it does for one.
+* Inputs may be NumPy arrays, nested sequences or ``torch.Tensor`` objects on any
+  device. Tensors are copied to host memory first: in tensor mode the corners
+  already live host-side (NumPy arrays inside ``bboxes_metadata``), so there is no
+  device implementation. Every function returns NumPy ``float64`` arrays, except
+  ``corners_to_masks`` (an ``sv.CompactMask``). Inputs are never modified.
+* An empty input (``N == 0``; any array with zero elements) is accepted
+  everywhere and yields an empty result of the documented shape. Any other shape
+  raises ``ValueError``.
+* Only names exported from ``supervision/__init__.py`` are used.
+
+Behaviour per function
+----------------------
+=====================  ==============  ==========================================
+function               result          degenerate boxes and non-finite values
+=====================  ==============  ==========================================
+``corners_to_xyxy``    ``(N, 4)``      a point or a line gives a zero-size bound;
+                                       NaN or inf propagate
+``obb_side_lengths``   ``(N, 2)``      a collapsed side has length 0; NaN or inf
+                                       propagate
+``obb_angle``          ``(N,)``        0.0 when the front edge has zero length;
+                                       NaN propagates
+``quad_area``          ``(N,)``        0.0 for a point or a line; NaN propagates
+``obb_anchor_points``  ``(N, 2)``      all anchors of a point are that point; NaN
+                                       propagates
+``oriented_iou``       ``(Na, Nb)``    0.0 for every pair with a zero-area or
+                                       non-finite box, including a box against
+                                       itself
+``corners_to_masks``   N masks         the pixels the outline touches (a line or
+                                       one pixel); a non-finite box gives an
+                                       all-False mask
+``grow_obb``           ``(N, 4, 2)``   a box with a zero-length side, parallel
+                                       axes or non-finite corners is returned
+                                       unchanged
+``translate_obb``      ``(N, 4, 2)``   plain addition; NaN or inf propagate
+``min_area_obb``       ``(4, 2)``      a point or a line gives a zero-area
+                                       rectangle; no points or non-finite points
+                                       raise ``ValueError``
+=====================  ==============  ==========================================
+"""
+
+from typing import Any, Tuple, Union
+
+import cv2
+import numpy as np
+import supervision as sv
+
+_ANCHOR_SIGNS = {
+    sv.Position.CENTER: (0.0, 0.0),
+    sv.Position.CENTER_LEFT: (-1.0, 0.0),
+    sv.Position.CENTER_RIGHT: (1.0, 0.0),
+    sv.Position.TOP_CENTER: (0.0, -1.0),
+    sv.Position.TOP_LEFT: (-1.0, -1.0),
+    sv.Position.TOP_RIGHT: (1.0, -1.0),
+    sv.Position.BOTTOM_LEFT: (-1.0, 1.0),
+    sv.Position.BOTTOM_CENTER: (0.0, 1.0),
+    sv.Position.BOTTOM_RIGHT: (1.0, 1.0),
+}
+_INT32_LIMIT = float(2**31 - 1)
+
+
+def _as_corners(corners: Any, *, name: str = "corners") -> np.ndarray:
+    if hasattr(corners, "detach"):
+        corners = corners.detach().cpu().numpy()
+    result = np.asarray(corners, dtype=np.float64)
+    if result.size == 0:
+        return np.empty((0, 4, 2), dtype=np.float64)
+    if result.ndim != 3 or result.shape[1:] != (4, 2):
+        raise ValueError(f"`{name}` must have shape (N, 4, 2); got {result.shape}.")
+    return result
+
+
+def _per_box(value: Any, count: int, *, name: str) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    result = np.asarray(value, dtype=np.float64)
+    if result.ndim > 1 or (result.ndim == 1 and result.shape[0] not in (1, count)):
+        raise ValueError(
+            f"`{name}` must be a number or one number per box ({count}); "
+            f"got shape {result.shape}."
+        )
+    return np.broadcast_to(result, (count,))
+
+
+def corners_to_xyxy(corners: Any) -> np.ndarray:
+    """Compute the upright bounds of each box.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``; rectangles or quadrilaterals.
+
+    Returns:
+        Array ``(N, 4)`` of ``[x_min, y_min, x_max, y_max]``.
+    """
+    corners = _as_corners(corners)
+    return np.concatenate((corners.min(axis=1), corners.max(axis=1)), axis=1)
+
+
+def obb_side_lengths(corners: Any) -> np.ndarray:
+    """Measure the two sides that meet at corner 0.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``.
+
+    Returns:
+        Array ``(N, 2)``: ``|corner0 -> corner1|`` (width, along the front axis)
+        and ``|corner0 -> corner3|`` (height). For a quadrilateral these are the
+        lengths of those two edges only; the opposite edges can differ.
+    """
+    corners = _as_corners(corners)
+    width = np.linalg.norm(corners[:, 1] - corners[:, 0], axis=1)
+    height = np.linalg.norm(corners[:, 3] - corners[:, 0], axis=1)
+    return np.stack((width, height), axis=1)
+
+
+def obb_angle(corners: Any) -> np.ndarray:
+    """Measure the direction of the front axis.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``.
+
+    Returns:
+        Array ``(N,)`` of angles in radians, in ``(-pi, pi]``: the direction of
+        ``corner0 -> corner1``, measured from the +x axis towards the +y axis
+        (clockwise on screen). This is the angle of the native ``obb`` tuple.
+        For a quadrilateral it is the direction of that one edge.
+    """
+    corners = _as_corners(corners)
+    front = corners[:, 1] - corners[:, 0]
+    return np.arctan2(front[:, 1], front[:, 0])
+
+
+def quad_area(corners: Any) -> np.ndarray:
+    """Compute the area enclosed by each box with the shoelace formula.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``.
+
+    Returns:
+        Array ``(N,)`` of non-negative areas in square pixels. Exact for any
+        simple quadrilateral in either winding order. A self-intersecting
+        ("bow-tie") quadrilateral gives the absolute difference of its two lobes.
+    """
+    corners = _as_corners(corners)
+    x, y = corners[..., 0], corners[..., 1]
+    following_x, following_y = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
+    return 0.5 * np.abs((x * following_y - following_x * y).sum(axis=1))
+
+
+def obb_anchor_points(corners: Any, position: Union[sv.Position, str]) -> np.ndarray:
+    """Locate one anchor on each box, following the rule ``supervision`` uses.
+
+    The results equal ``sv.Detections.get_anchors_coordinates(position)`` for
+    detections that carry these corners in ``data["xyxyxyxy"]``. The rule is
+    image-relative: of the two sides meeting at corner 1, the one with the larger
+    horizontal extent acts as the width (a tie goes to ``corner0 -> corner1``).
+    The width direction is flipped to point right and the height direction to
+    point down. An anchor is then the mean of the corners plus or minus half of
+    each side, so "top left" is the corner that is up and left on screen, never
+    a fixed corner index. For a rectangle or a parallelogram every anchor lies
+    on the box. For another quadrilateral the same formula is applied to the
+    edges ``corner0 -> corner1`` and ``corner1 -> corner2`` and a corner anchor
+    can fall slightly off the outline.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``.
+        position: An ``sv.Position`` or its string value.
+
+    Returns:
+        Array ``(N, 2)`` of ``[x, y]`` anchors.
+
+    Raises:
+        ValueError: For ``sv.Position.CENTER_OF_MASS``, which ``supervision``
+            defines on a mask and not on a box, or for an unknown position.
+    """
+    position = sv.Position(position)
+    if position not in _ANCHOR_SIGNS:
+        raise ValueError(
+            f"{position} is not supported for oriented boxes: it is defined on a "
+            "mask, not on box corners."
+        )
+    corners = _as_corners(corners)
+    sign_x, sign_y = _ANCHOR_SIGNS[position]
+    center = corners.mean(axis=1)
+    first = (corners[:, 1] - corners[:, 0]) / 2
+    second = (corners[:, 2] - corners[:, 1]) / 2
+    first_is_width = (np.abs(first[:, 0]) >= np.abs(second[:, 0]))[:, None]
+    width = np.where(first_is_width, first, second)
+    height = np.where(first_is_width, second, first)
+    width = np.where((width[:, 0] < 0)[:, None], -width, width)
+    height = np.where((height[:, 1] < 0)[:, None], -height, height)
+    return center + sign_x * width + sign_y * height
+
+
+def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
+    """Compute pairwise intersection over union of two sets of boxes.
+
+    A thin wrapper over ``sv.oriented_box_iou_batch``. Both sets must hold convex
+    quadrilaterals; the result for a non-convex one is undefined. Passing the
+    same object twice keeps the self-comparison shortcut of ``supervision``.
+
+    Args:
+        corners_a: Boxes of shape ``(Na, 4, 2)``.
+        corners_b: Boxes of shape ``(Nb, 4, 2)``.
+
+    Returns:
+        Array ``(Na, Nb)`` with values in ``[0, 1]``; ``[i, j]`` compares
+        ``corners_a[i]`` with ``corners_b[j]``.
+    """
+    boxes_a = _as_corners(corners_a, name="corners_a")
+    boxes_b = (
+        boxes_a if corners_b is corners_a else _as_corners(corners_b, name="corners_b")
+    )
+    # Non-finite boxes score 0.0; keep their arithmetic quiet.
+    with np.errstate(invalid="ignore", over="ignore"):
+        overlaps = sv.oriented_box_iou_batch(boxes_a, boxes_b)
+    return np.asarray(overlaps, dtype=np.float64)
+
+
+def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
+    """Rasterise each box into a mask of the image.
+
+    Mask ``i`` equals ``sv.polygon_to_mask(corners[i], (width, height))``: corner
+    coordinates are truncated towards zero and the outline pixels are included,
+    which is also where ``sv.OrientedBoxAnnotator`` draws. Parts outside the
+    image are dropped.
+
+    Memory: every box is rasterised only inside its own clipped bounds and stored
+    run-length encoded in an ``sv.CompactMask``, so building N masks never
+    allocates N full frames. The result can be assigned to ``sv.Detections.mask``.
+    Reading ``masks.crop(i)`` with ``masks.offsets[i]`` stays box-sized. Reading
+    ``masks[i]`` or iterating builds one full ``(height, width)`` array at a
+    time. ``masks.to_dense()`` and ``np.asarray(masks)`` build all N frames.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``; coordinates must fit in ``int32``.
+        image_hw: ``(height, width)`` of the image, both positive.
+
+    Returns:
+        An ``sv.CompactMask`` with N masks for an image of ``image_hw``.
+
+    Raises:
+        ValueError: If ``image_hw`` is not a pair of positive integers.
+    """
+    height, width = (int(value) for value in image_hw)
+    if height <= 0 or width <= 0:
+        raise ValueError(f"`image_hw` must be positive; got {(height, width)}.")
+    corners = _as_corners(corners)
+    if not len(corners):
+        return sv.CompactMask.from_dense(
+            np.zeros((0, 1, 1), dtype=bool),
+            np.empty((0, 4), dtype=np.float64),
+            image_shape=(height, width),
+        )
+    masks = []
+    for polygon in corners:
+        region = None
+        if np.isfinite(polygon).all() and np.abs(polygon).max() <= _INT32_LIMIT:
+            # Truncating here keeps the result identical to a full-frame
+            # sv.polygon_to_mask call: a whole-pixel shift of integers is exact.
+            vertices = polygon.astype(np.int32)
+            x1, y1 = np.maximum(vertices.min(axis=0), 0)
+            x2 = min(int(vertices[:, 0].max()), width - 1)
+            y2 = min(int(vertices[:, 1].max()), height - 1)
+            if x1 <= x2 and y1 <= y2:
+                region = (int(x1), int(y1), x2 - int(x1) + 1, y2 - int(y1) + 1)
+        if region is None:
+            # CompactMask stores a mask with no pixels as a 1x1 all-False crop.
+            x1, y1, region_width, region_height = 0, 0, 1, 1
+            crop = np.zeros((1, 1), dtype=bool)
+        else:
+            x1, y1, region_width, region_height = region
+            crop = sv.polygon_to_mask(
+                vertices - np.array([x1, y1], dtype=np.int32),
+                resolution_wh=(region_width, region_height),
+            ).astype(bool)
+        masks.append(
+            sv.CompactMask.from_dense(
+                crop[None],
+                np.array([[0, 0, region_width - 1, region_height - 1]]),
+                image_shape=(region_height, region_width),
+            ).with_offset(x1, y1, new_image_shape=(height, width))
+        )
+    return sv.CompactMask.merge(masks)
+
+
+def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
+    """Grow or shrink each box along its own axes, keeping centre and angle.
+
+    A rectangle with sides ``w`` (front axis) and ``h`` becomes a rectangle with
+    sides ``w + dw`` and ``h + dh`` around the same centre and at the same angle.
+    Corner order is kept. A side never becomes negative: it stops at zero, and
+    such a collapsed box is degenerate (``serialise_native_obb`` rejects it).
+
+    A non-rectangular quadrilateral is scaled about its centroid (the mean of its
+    corners) instead. Its front axis is the mean of the edges
+    ``corner0 -> corner1`` and ``corner3 -> corner2``; its side axis is the mean
+    of ``corner0 -> corner3`` and ``corner1 -> corner2``. ``W`` and ``H`` are the
+    lengths of these two mean vectors: the distances between the midpoints of
+    opposite edges. Every corner offset from the centroid is split along the two
+    axes; the front part is scaled by ``(W + dw) / W`` and the side part by
+    ``(H + dh) / H``. So ``W`` grows by exactly ``dw`` and ``H`` by exactly
+    ``dh``. For a parallelogram these are its side lengths. For a rectangle the
+    two rules are the same rule, so there is no tolerance-dependent switch.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``.
+        dw: Pixels to add to the total width; one number or one per box.
+        dh: Pixels to add to the total height; one number or one per box.
+
+    Returns:
+        New corners of shape ``(N, 4, 2)``.
+    """
+    corners = _as_corners(corners)
+    count = len(corners)
+    dw = _per_box(dw, count, name="dw")
+    dh = _per_box(dh, count, name="dh")
+    if not count:
+        return corners.copy()
+    # Non-finite rows are returned unchanged; keep their arithmetic quiet.
+    with np.errstate(all="ignore"):
+        center = corners.mean(axis=1)
+        front = (corners[:, 1] - corners[:, 0] + corners[:, 2] - corners[:, 3]) / 2
+        side = (corners[:, 3] - corners[:, 0] + corners[:, 2] - corners[:, 1]) / 2
+        width = np.linalg.norm(front, axis=1)
+        height = np.linalg.norm(side, axis=1)
+        cross = front[:, 0] * side[:, 1] - front[:, 1] * side[:, 0]
+        valid = (
+            np.isfinite(corners).all(axis=(1, 2))
+            & np.isfinite(dw)
+            & np.isfinite(dh)
+            & (width > 0)
+            & (height > 0)
+            & (np.abs(cross) > 1e-12 * width * height)
+        )
+        row = valid[:, None]
+        center = np.where(row, center, 0.0)
+        front = np.where(row, front, [1.0, 0.0])
+        side = np.where(row, side, [0.0, 1.0])
+        width = np.where(valid, width, 1.0)
+        height = np.where(valid, height, 1.0)
+        cross = np.where(valid, cross, 1.0)
+        scale_front = np.maximum(width + np.where(valid, dw, 0.0), 0.0) / width
+        scale_side = np.maximum(height + np.where(valid, dh, 0.0), 0.0) / height
+        offsets = np.where(valid[:, None, None], corners, 0.0) - center[:, None, :]
+        # Coordinates of each corner in the (front, side) basis of its own box.
+        along_front = (
+            offsets[..., 0] * side[:, None, 1] - offsets[..., 1] * side[:, None, 0]
+        ) / cross[:, None]
+        along_side = (
+            front[:, None, 0] * offsets[..., 1] - front[:, None, 1] * offsets[..., 0]
+        ) / cross[:, None]
+        grown = (
+            center[:, None, :]
+            + (scale_front[:, None] * along_front)[..., None] * front[:, None, :]
+            + (scale_side[:, None] * along_side)[..., None] * side[:, None, :]
+        )
+    return np.where(valid[:, None, None], grown, corners)
+
+
+def translate_obb(corners: Any, dx: Any, dy: Any) -> np.ndarray:
+    """Move each box without changing its shape.
+
+    Args:
+        corners: Boxes of shape ``(N, 4, 2)``; rectangles or quadrilaterals.
+        dx: Pixels to add to x; one number or one per box.
+        dy: Pixels to add to y; one number or one per box.
+
+    Returns:
+        New corners of shape ``(N, 4, 2)``, in the same order.
+    """
+    corners = _as_corners(corners)
+    count = len(corners)
+    shift = np.stack(
+        (_per_box(dx, count, name="dx"), _per_box(dy, count, name="dy")), axis=1
+    )
+    return corners + shift[:, None, :]
+
+
+def min_area_obb(corners_stack: Any) -> np.ndarray:
+    """Fit the smallest rotated rectangle around a group of boxes.
+
+    The orientation comes from ``cv2.minAreaRect``. The extents are then measured
+    in ``float64`` along that orientation, so every input point lies inside the
+    result.
+
+    Corner order of the result is fixed, because ``cv2.minAreaRect`` does not
+    keep one across OpenCV versions:
+
+    * the longer side is the width, so ``corner0 -> corner1`` runs along it;
+    * that edge points right (``dx > 0``), or straight down when it is vertical,
+      so ``obb_angle`` of the result lies in ``(-pi/2, pi/2]``;
+    * when both sides are equal within 1e-9 relative, the direction closer to the
+      x axis is the width;
+    * corners continue clockwise on screen: ``corner1 -> corner2`` is the front
+      direction turned by +90 degrees.
+
+    The result has no notion of a front of its own: a caller that keeps a
+    ``heading`` flag for it must decide that separately.
+
+    Args:
+        corners_stack: The members, of shape ``(M, 4, 2)`` with ``M >= 1``, or
+            any ``(K, 2)`` array of points with ``K >= 1``.
+
+    Returns:
+        One rectangle of shape ``(4, 2)``.
+
+    Raises:
+        ValueError: If there are no points, a coordinate is not finite, or the
+            shape is neither ``(M, 4, 2)`` nor ``(K, 2)``.
+    """
+    if hasattr(corners_stack, "detach"):
+        corners_stack = corners_stack.detach().cpu().numpy()
+    points = np.asarray(corners_stack, dtype=np.float64)
+    if points.size == 0:
+        raise ValueError("`corners_stack` must hold at least one point.")
+    if points.shape[-1] != 2 or points.ndim not in (2, 3):
+        raise ValueError(
+            "`corners_stack` must have shape (M, 4, 2) or (K, 2); "
+            f"got {points.shape}."
+        )
+    if points.ndim == 3 and points.shape[1] != 4:
+        raise ValueError(
+            "`corners_stack` must have shape (M, 4, 2) or (K, 2); "
+            f"got {points.shape}."
+        )
+    points = points.reshape(-1, 2)
+    if not np.isfinite(points).all():
+        raise ValueError("`corners_stack` must hold finite coordinates.")
+    origin = points.mean(axis=0)
+    local = points - origin
+    # cv2.minAreaRect works in float32: centring keeps its precision for the
+    # orientation, and the extents below do not depend on it.
+    angle = np.deg2rad(cv2.minAreaRect(local.astype(np.float32))[2])
+    first = _rightward_axis(np.array([np.cos(angle), np.sin(angle)]))
+    second = _rightward_axis(np.array([-first[1], first[0]]))
+    first_length, second_length = np.ptp(local @ first), np.ptp(local @ second)
+    if abs(first_length - second_length) <= 1e-9 * max(first_length, second_length):
+        first_angle = np.arctan2(first[1], first[0])
+        second_angle = np.arctan2(second[1], second[0])
+        if abs(abs(first_angle) - abs(second_angle)) <= 1e-9:
+            # A square at 45 degrees: take the direction pointing down-right.
+            front = first if first_angle >= second_angle else second
+        else:
+            front = first if abs(first_angle) < abs(second_angle) else second
+    else:
+        front = first if first_length > second_length else second
+    side = np.array([-front[1], front[0]])
+    along_front, along_side = local @ front, local @ side
+    low_front, high_front = along_front.min(), along_front.max()
+    low_side, high_side = along_side.min(), along_side.max()
+    return origin + np.array(
+        [
+            low_front * front + low_side * side,
+            high_front * front + low_side * side,
+            high_front * front + high_side * side,
+            low_front * front + high_side * side,
+        ]
+    )
+
+
+def _rightward_axis(axis: np.ndarray) -> np.ndarray:
+    """Flip a unit vector so it points right, or straight down when vertical."""
+    x, y = float(axis[0]), float(axis[1])
+    if abs(x) < 1e-12:
+        return np.array([0.0, 1.0])
+    if abs(y) < 1e-12:
+        return np.array([1.0, 0.0])
+    return np.array([x, y]) if x > 0 else np.array([-x, -y])

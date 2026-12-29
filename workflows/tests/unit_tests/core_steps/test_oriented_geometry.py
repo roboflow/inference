@@ -1,0 +1,651 @@
+import math
+
+import numpy as np
+import pytest
+import supervision as sv
+import torch
+from roboflow_workflows.core_steps.common.oriented import CORNERS
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    corners_to_masks,
+    corners_to_xyxy,
+    grow_obb,
+    min_area_obb,
+    obb_anchor_points,
+    obb_angle,
+    obb_side_lengths,
+    oriented_iou,
+    quad_area,
+    translate_obb,
+)
+from roboflow_workflows.core_steps.visualizations.common.annotators.background_color import (
+    BackgroundColorAnnotator,
+)
+from roboflow_workflows.core_steps.visualizations.common.annotators.blur import (
+    MaskAwareBlurAnnotator,
+)
+from roboflow_workflows.core_steps.visualizations.common.annotators.model_comparison import (
+    ModelComparisonAnnotator,
+)
+from shapely.geometry import Polygon
+
+BOX_POSITIONS = [
+    position for position in sv.Position if position is not sv.Position.CENTER_OF_MASS
+]
+EMPTY = np.empty((0, 4, 2))
+# One point, one line, NaN and inf: the boxes no function may choke on.
+POINT = [[3.0, 3.0]] * 4
+LINE = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [0.0, 0.0]]
+WITH_NAN = [[np.nan, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+WITH_INF = [[np.inf, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+# A trapezoid: what a rectangle can become after a perspective warp.
+TRAPEZOID = [[0.0, 0.0], [10.0, 0.0], [8.0, 4.0], [2.0, 4.0]]
+
+
+def box(cx: float, cy: float, width: float, height: float, degrees: float) -> list:
+    """Corners in native order: corner0 -> corner1 runs along the width."""
+    angle = math.radians(degrees)
+    front = np.array([math.cos(angle), math.sin(angle)])
+    side = np.array([-math.sin(angle), math.cos(angle)])
+    center = np.array([cx, cy])
+    return [
+        (center - front * width / 2 - side * height / 2).tolist(),
+        (center + front * width / 2 - side * height / 2).tolist(),
+        (center + front * width / 2 + side * height / 2).tolist(),
+        (center - front * width / 2 + side * height / 2).tolist(),
+    ]
+
+
+def random_boxes(count: int, seed: int, span: float = 600.0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    return np.array(
+        [
+            box(
+                rng.uniform(-50, span),
+                rng.uniform(-50, span),
+                rng.uniform(1, 300),
+                rng.uniform(1, 300),
+                rng.uniform(-180, 180),
+            )
+            for _ in range(count)
+        ]
+    )
+
+
+TILTED = np.array([box(200, 150, 120, 40, 30)])
+
+
+def test_measurements_of_a_120_by_40_box_at_30_degrees() -> None:
+    assert quad_area(TILTED) == pytest.approx([4800.0])
+    assert obb_side_lengths(TILTED) == pytest.approx(np.array([[120.0, 40.0]]))
+    assert obb_angle(TILTED) == pytest.approx([math.radians(30)])
+    # width*cos + height*sin = 123.92, width*sin + height*cos = 94.64
+    assert corners_to_xyxy(TILTED) == pytest.approx(
+        np.array([[138.0385, 102.6795, 261.9615, 197.3205]]), abs=1e-4
+    )
+
+
+def test_measurements_of_a_trapezoid() -> None:
+    trapezoid = np.array([TRAPEZOID])
+
+    assert quad_area(trapezoid) == pytest.approx([32.0])  # (10 + 6) / 2 * 4
+    assert obb_side_lengths(trapezoid) == pytest.approx(
+        np.array([[10.0, math.hypot(2, 4)]])
+    )
+    assert obb_angle(trapezoid) == pytest.approx([0.0])
+    assert corners_to_xyxy(trapezoid).tolist() == [[0.0, 0.0, 10.0, 4.0]]
+
+
+def test_quad_area_ignores_winding_order() -> None:
+    assert quad_area(TILTED[:, ::-1]) == pytest.approx([4800.0])
+
+
+@pytest.mark.parametrize("degrees", [0, 90, 180, -90, -150])
+def test_obb_angle_follows_the_front_edge(degrees: float) -> None:
+    angle = obb_angle(np.array([box(50, 50, 30, 10, degrees)]))[0]
+
+    assert math.cos(angle) == pytest.approx(math.cos(math.radians(degrees)), abs=1e-9)
+    assert math.sin(angle) == pytest.approx(math.sin(math.radians(degrees)), abs=1e-9)
+
+
+def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
+    original = TILTED.copy()
+
+    from_list = corners_to_xyxy(TILTED.tolist())
+    from_tensor = corners_to_xyxy(torch.tensor(TILTED))
+    grow_obb(TILTED, 10, 10)
+    translate_obb(TILTED, 5, 5)
+
+    assert isinstance(from_tensor, np.ndarray) and from_tensor.dtype == np.float64
+    assert np.array_equal(from_list, corners_to_xyxy(TILTED))
+    assert np.array_equal(from_tensor, corners_to_xyxy(TILTED))
+    assert np.array_equal(TILTED, original)
+
+
+@pytest.mark.parametrize("shape", [(4, 2), (1, 3, 2), (2, 4, 3), (8,)])
+def test_wrong_shapes_are_rejected(shape: tuple) -> None:
+    with pytest.raises(ValueError, match=r"\(N, 4, 2\)"):
+        corners_to_xyxy(np.zeros(shape))
+
+
+def test_empty_input_gives_empty_results() -> None:
+    for empty in (EMPTY, [], np.empty((0,)), torch.empty((0, 4, 2))):
+        assert corners_to_xyxy(empty).shape == (0, 4)
+        assert obb_side_lengths(empty).shape == (0, 2)
+        assert obb_angle(empty).shape == (0,)
+        assert quad_area(empty).shape == (0,)
+        assert obb_anchor_points(empty, sv.Position.CENTER).shape == (0, 2)
+        assert grow_obb(empty, 3, 4).shape == (0, 4, 2)
+        assert translate_obb(empty, 3, 4).shape == (0, 4, 2)
+        assert oriented_iou(empty, empty).shape == (0, 0)
+        assert oriented_iou(empty, TILTED).shape == (0, 1)
+        assert oriented_iou(TILTED, empty).shape == (1, 0)
+        masks = corners_to_masks(empty, (20, 30))
+        assert isinstance(masks, sv.CompactMask)
+        assert masks.shape == (0, 20, 30)
+
+
+def test_degenerate_boxes() -> None:
+    degenerate = np.array([POINT, LINE])
+
+    assert corners_to_xyxy(degenerate).tolist() == [[3, 3, 3, 3], [0, 0, 10, 0]]
+    assert obb_side_lengths(degenerate).tolist() == [[0.0, 0.0], [10.0, 0.0]]
+    assert obb_angle(degenerate).tolist() == [0.0, 0.0]
+    assert quad_area(degenerate).tolist() == [0.0, 0.0]
+    assert obb_anchor_points(degenerate, "TOP_LEFT").tolist() == [[3, 3], [0, 0]]
+    assert oriented_iou(degenerate, degenerate).tolist() == [[0.0, 0.0], [0.0, 0.0]]
+    assert np.array_equal(grow_obb(degenerate, 5, 5), degenerate)
+    assert translate_obb(degenerate, 1, 2)[0].tolist() == [[4.0, 5.0]] * 4
+
+
+def test_non_finite_boxes() -> None:
+    broken = np.array([WITH_NAN, WITH_INF])
+
+    assert np.isnan(corners_to_xyxy(broken)[0]).any()
+    assert np.isnan(quad_area(broken)[0])
+    assert oriented_iou(broken, np.array([box(0.5, 0.5, 1, 1, 0)])).tolist() == [
+        [0.0],
+        [0.0],
+    ]
+    assert np.array_equal(grow_obb(broken, 5, 5), broken, equal_nan=True)
+    assert corners_to_masks(broken, (10, 10)).area.tolist() == [0, 0]
+
+
+# ---------------------------------------------------------------- anchors
+
+
+@pytest.mark.parametrize("position", BOX_POSITIONS)
+def test_anchor_points_equal_supervision_on_random_boxes(
+    position: sv.Position,
+) -> None:
+    corners = random_boxes(2_000, seed=11)
+    detections = sv.Detections(xyxy=corners_to_xyxy(corners), data={CORNERS: corners})
+
+    assert np.array_equal(
+        obb_anchor_points(corners, position),
+        detections.get_anchors_coordinates(position),
+    )
+    assert np.array_equal(
+        obb_anchor_points(corners, position.value),
+        detections.get_anchors_coordinates(position),
+    )
+
+
+@pytest.mark.parametrize("position", BOX_POSITIONS)
+def test_anchor_points_equal_supervision_on_ties_and_quadrilaterals(
+    position: sv.Position,
+) -> None:
+    rng = np.random.default_rng(5)
+    special = [box(50, 50, 20, 20, degrees) for degrees in (0, 45, 90, 135, -45)]
+    special += [box(50, 50, 30, 10, degrees) for degrees in (0, 90, 180, -90)]
+    special += [TRAPEZOID, POINT, LINE]
+    quadrilaterals = random_boxes(200, seed=3) + rng.uniform(-8, 8, (200, 4, 2))
+    corners = np.concatenate((np.array(special), quadrilaterals))
+    detections = sv.Detections(xyxy=corners_to_xyxy(corners), data={CORNERS: corners})
+
+    assert np.array_equal(
+        obb_anchor_points(corners, position),
+        detections.get_anchors_coordinates(position),
+    )
+
+
+def test_anchor_points_are_image_relative() -> None:
+    # Turned by 180 degrees: corner 0 is at the bottom right of the screen.
+    upside_down = np.array([box(50, 50, 30, 10, 180)])
+
+    assert obb_anchor_points(upside_down, "TOP_LEFT") == pytest.approx(
+        np.array([[35.0, 45.0]])
+    )
+    assert obb_anchor_points(upside_down, "BOTTOM_CENTER") == pytest.approx(
+        np.array([[50.0, 55.0]])
+    )
+    assert obb_anchor_points(TILTED, "CENTER") == pytest.approx(
+        np.array([[200.0, 150.0]])
+    )
+
+
+def test_anchor_points_reject_center_of_mass_and_unknown_positions() -> None:
+    with pytest.raises(ValueError, match="not supported"):
+        obb_anchor_points(TILTED, sv.Position.CENTER_OF_MASS)
+    with pytest.raises(ValueError):
+        obb_anchor_points(TILTED, "MIDDLE")
+
+
+# ---------------------------------------------------------------- overlap
+
+
+def shapely_iou(first: np.ndarray, second: np.ndarray) -> float:
+    polygon_a, polygon_b = Polygon(first), Polygon(second)
+    union = polygon_a.union(polygon_b).area
+    return polygon_a.intersection(polygon_b).area / union if union > 0 else 0.0
+
+
+def test_oriented_iou_equals_box_iou_for_upright_boxes() -> None:
+    rng = np.random.default_rng(2)
+    first = np.sort(rng.uniform(0, 500, (60, 2, 2)), axis=1).reshape(60, 4)
+    second = np.sort(rng.uniform(0, 500, (80, 2, 2)), axis=1).reshape(80, 4)
+
+    def as_corners(xyxy: np.ndarray) -> np.ndarray:
+        x1, y1, x2, y2 = xyxy.T
+        return np.stack(
+            [
+                np.stack([x1, y1], 1),
+                np.stack([x2, y1], 1),
+                np.stack([x2, y2], 1),
+                np.stack([x1, y2], 1),
+            ],
+            axis=1,
+        )
+
+    result = oriented_iou(as_corners(first), as_corners(second))
+
+    assert result.shape == (60, 80)
+    assert result == pytest.approx(sv.box_iou_batch(first, second), abs=1e-6)
+
+
+def test_oriented_iou_stays_close_to_shapely_on_random_rotated_pairs() -> None:
+    first, second = random_boxes(5_000, seed=17), random_boxes(5_000, seed=23)
+    # Move half of the second set next to the first so that most pairs overlap.
+    rng = np.random.default_rng(29)
+    second[:2_500] += (first[:2_500].mean(axis=1) - second[:2_500].mean(axis=1))[
+        :, None, :
+    ] + rng.uniform(-20, 20, (2_500, 1, 2))
+
+    result = np.array(
+        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(5_000)]
+    )
+    reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
+
+    assert (reference > 0.05).sum() > 1_500, "the pairs must overlap"
+    assert np.abs(result - reference).max() <= 1e-4
+
+
+def test_oriented_iou_matrix_matches_pairwise_calls() -> None:
+    first, second = random_boxes(40, seed=31, span=200), random_boxes(30, 37, 200)
+
+    matrix = oriented_iou(first, second)
+    reference = np.array([[shapely_iou(a, b) for b in second] for a in first])
+
+    assert matrix.shape == (40, 30)
+    assert np.abs(matrix - reference).max() <= 1e-4
+    # Passing one object twice takes the symmetric shortcut of supervision.
+    assert oriented_iou(first, first) == pytest.approx(
+        oriented_iou(first, first.copy()), abs=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "name,first,second",
+    [
+        ("identical", box(200, 150, 120, 40, 30), box(200, 150, 120, 40, 30)),
+        (
+            "angle differs by 1e-6 degrees",
+            box(200, 150, 120, 40, 30),
+            box(200, 150, 120, 40, 30 + 1e-6),
+        ),
+        (
+            "angle differs by 1e-4 degrees",
+            box(200, 150, 120, 40, 30),
+            box(200, 150, 120, 40, 30 + 1e-4),
+        ),
+        (
+            "angle differs by 1e-6 radians",
+            box(200, 150, 120, 40, 30),
+            box(200, 150, 120, 40, 30 + math.degrees(1e-6)),
+        ),
+        (
+            "angle differs by 1e-4 radians",
+            box(200, 150, 120, 40, 30),
+            box(200, 150, 120, 40, 30 + math.degrees(1e-4)),
+        ),
+        (
+            "shifted by 0.01 px",
+            box(200, 150, 120, 40, 30),
+            box(200.01, 150, 120, 40, 30),
+        ),
+        ("touching edges", box(100, 100, 50, 50, 0), box(150, 100, 50, 50, 0)),
+        (
+            "touching edges, rotated",
+            box(100, 100, 50, 20, 30),
+            box(
+                100 + 50 * math.cos(math.radians(30)),
+                100 + 50 * math.sin(math.radians(30)),
+                50,
+                20,
+                30,
+            ),
+        ),
+        ("touching corners", box(100, 100, 50, 50, 0), box(150, 150, 50, 50, 0)),
+        ("containment", box(200, 150, 120, 40, 30), box(200, 150, 60, 20, 30)),
+        (
+            "containment, other angle",
+            box(200, 150, 120, 80, 30),
+            box(200, 150, 30, 30, 75),
+        ),
+        ("far apart", box(0, 0, 10, 10, 10), box(500, 500, 10, 10, 50)),
+    ],
+)
+def test_oriented_iou_on_nearly_collinear_cases(name: str, first, second) -> None:
+    first, second = np.array([first]), np.array([second])
+
+    result = oriented_iou(first, second)[0, 0]
+
+    assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-4), name
+    assert 0.0 <= result <= 1.0
+
+
+def test_oriented_iou_known_values() -> None:
+    tilted = TILTED
+    half = np.array([box(200, 150, 60, 20, 30)])
+    crossing = np.array([box(200, 150, 120, 40, -30)])
+
+    assert oriented_iou(tilted, tilted)[0, 0] == pytest.approx(1.0, abs=1e-6)
+    assert oriented_iou(tilted, half)[0, 0] == pytest.approx(0.25, abs=1e-6)
+    # Two 40 px wide strips crossing at 60 degrees share a 40/sin(60) rhombus.
+    shared = 40 * 40 / math.sin(math.radians(60))
+    assert oriented_iou(tilted, crossing)[0, 0] == pytest.approx(
+        shared / (9600 - shared), abs=1e-5
+    )
+
+
+# ---------------------------------------------------------------- masks
+
+
+def test_masks_equal_full_frame_polygon_to_mask() -> None:
+    height, width = 240, 320
+    corners = random_boxes(150, seed=41, span=320)
+    corners = np.concatenate((corners, np.array([TRAPEZOID, POINT, LINE])))
+
+    masks = corners_to_masks(corners, (height, width))
+
+    assert isinstance(masks, sv.CompactMask)
+    assert masks.shape == (len(corners), height, width)
+    for index, polygon in enumerate(corners):
+        expected = sv.polygon_to_mask(polygon, resolution_wh=(width, height))
+        assert np.array_equal(masks[index], expected.astype(bool)), index
+
+
+def test_mask_of_a_hand_computed_box() -> None:
+    upright = np.array([[[2.0, 1.0], [6.0, 1.0], [6.0, 3.0], [2.0, 3.0]]])
+
+    masks = corners_to_masks(upright, (6, 10))
+
+    expected = np.zeros((6, 10), dtype=bool)
+    expected[1:4, 2:7] = True  # outline pixels are part of the mask
+    assert np.array_equal(masks[0], expected)
+    assert masks.area.tolist() == [15]
+    assert masks.offsets.tolist() == [[2, 1]]
+    assert masks.crop(0).shape == (3, 5)
+
+
+def test_mask_of_a_box_partly_or_fully_outside_the_image() -> None:
+    corners = np.array(
+        [
+            [[-3.0, -2.0], [2.0, -2.0], [2.0, 1.0], [-3.0, 1.0]],
+            [[8.0, 4.0], [14.0, 4.0], [14.0, 9.0], [8.0, 9.0]],
+            [[20.0, 20.0], [25.0, 20.0], [25.0, 25.0], [20.0, 25.0]],
+            [[-9.0, -9.0], [-5.0, -9.0], [-5.0, -5.0], [-9.0, -5.0]],
+        ]
+    )
+
+    masks = corners_to_masks(corners, (6, 10))
+
+    assert masks.area.tolist() == [6, 4, 0, 0]
+    assert np.array_equal(np.argwhere(masks[0]).max(axis=0), [1, 2])
+    assert np.array_equal(np.argwhere(masks[1]).min(axis=0), [4, 8])
+    assert not masks[2].any() and not masks[3].any()
+
+
+def test_masks_store_only_the_box_region() -> None:
+    height, width = 2_000, 3_000
+    corners = np.array(
+        [box(100 + 20 * i, 100 + 10 * i, 30, 12, 7 * i) for i in range(50)]
+    )
+
+    masks = corners_to_masks(corners, (height, width))
+
+    # 50 full frames would be 300 MB; the stored crops cover a few thousand pixels.
+    stored_pixels = sum(masks.crop(i).size for i in range(len(masks)))
+    assert stored_pixels < 50 * 40 * 40
+    assert masks.shape == (50, height, width)
+    assert masks.area.sum() == sum(int(masks.crop(i).sum()) for i in range(50))
+
+
+def test_masks_work_as_detections_mask_for_the_repo_annotators() -> None:
+    height, width = 120, 160
+    corners = np.array([box(80, 60, 70, 24, 30), box(40, 30, 30, 12, -20)])
+    scene = np.random.default_rng(3).integers(0, 255, (height, width, 3), np.uint8)
+    masks = corners_to_masks(corners, (height, width))
+    detections = sv.Detections(
+        xyxy=corners_to_xyxy(corners),
+        class_id=np.array([0, 1]),
+        mask=masks,
+        data={CORNERS: corners},
+    )
+    inside = masks[0] | masks[1]
+    bounds = np.zeros((height, width), dtype=bool)
+    for x1, y1, x2, y2 in corners_to_xyxy(corners).astype(int):
+        bounds[y1:y2, x1:x2] = True
+    assert (bounds & ~inside).sum() > 500  # the bounds are far larger than the boxes
+
+    blurred = MaskAwareBlurAnnotator(kernel_size=9).annotate(scene.copy(), detections)
+    background = BackgroundColorAnnotator(color=sv.Color.BLACK, opacity=1.0).annotate(
+        scene.copy(), detections
+    )
+    compared = ModelComparisonAnnotator(opacity=1.0).annotate(
+        scene.copy(), detections[:1], detections[1:]
+    )
+    colored = sv.MaskAnnotator(opacity=1.0).annotate(scene.copy(), detections)
+
+    # Each annotator touched pixels of the oriented boxes only.
+    assert np.array_equal(blurred[~inside], scene[~inside])
+    assert not np.array_equal(blurred[inside], scene[inside])
+    assert np.array_equal(background[inside], scene[inside])
+    assert not background[~inside].any()
+    assert np.array_equal(colored[~inside], scene[~inside])
+    assert not np.array_equal(colored[inside], scene[inside])
+    changed = (compared != scene).any(axis=2)
+    assert changed[inside].all()
+    assert len(detections[np.array([1])].mask) == 1  # filtering keeps the masks
+
+
+def test_masks_reject_a_non_positive_image_size() -> None:
+    with pytest.raises(ValueError, match="positive"):
+        corners_to_masks(TILTED, (0, 10))
+
+
+# ---------------------------------------------------------------- grow, move
+
+
+def test_grow_obb_keeps_centre_angle_and_corner_order() -> None:
+    grown = grow_obb(TILTED, 20, 10)
+
+    assert grown == pytest.approx(np.array([box(200, 150, 140, 50, 30)]), abs=1e-9)
+    assert corners_to_xyxy(
+        grow_obb(np.array([box(50, 40, 20, 10, 0)]), 4, 6)
+    ).tolist() == [[38.0, 32.0, 62.0, 48.0]]
+
+
+def test_grow_obb_accepts_one_value_per_box_and_negative_values() -> None:
+    boxes = np.array([box(200, 150, 120, 40, 30), box(60, 60, 30, 10, -45)])
+
+    grown = grow_obb(boxes, [20, -10], [0, 4])
+
+    assert grown == pytest.approx(
+        np.array([box(200, 150, 140, 40, 30), box(60, 60, 20, 14, -45)]), abs=1e-9
+    )
+    with pytest.raises(ValueError, match="one number per box"):
+        grow_obb(boxes, [1, 2, 3], 0)
+
+
+def test_grow_obb_never_turns_a_box_inside_out() -> None:
+    collapsed = grow_obb(TILTED, -500, 0)
+
+    assert obb_side_lengths(collapsed) == pytest.approx(
+        np.array([[0.0, 40.0]]), abs=1e-9
+    )
+    assert collapsed.mean(axis=1) == pytest.approx(np.array([[200.0, 150.0]]))
+
+
+def test_grow_obb_scales_a_quadrilateral_about_its_centroid() -> None:
+    # Between the midpoints of opposite edges: width 8 along x, height 4 along y.
+    # The centroid is (5, 2). Doubling a size doubles the offsets along its axis.
+    wider = grow_obb(np.array([TRAPEZOID]), 8, 0)
+    taller = grow_obb(np.array([TRAPEZOID]), 0, 4)
+
+    assert wider.tolist() == [[[-5.0, 0.0], [15.0, 0.0], [11.0, 4.0], [-1.0, 4.0]]]
+    assert taller == pytest.approx(
+        np.array([[[0.0, -2.0], [10.0, -2.0], [8.0, 6.0], [2.0, 6.0]]])
+    )
+
+
+def test_grow_obb_adds_exact_lengths_to_a_parallelogram() -> None:
+    parallelogram = np.array([[[0.0, 0.0], [10.0, 0.0], [13.0, 4.0], [3.0, 4.0]]])
+
+    grown = grow_obb(parallelogram, 4, 5)
+
+    assert obb_side_lengths(grown) == pytest.approx(np.array([[14.0, 10.0]]))
+    assert grown.mean(axis=1) == pytest.approx(parallelogram.mean(axis=1))
+    assert obb_angle(grown) == pytest.approx(obb_angle(parallelogram))
+
+
+def test_translate_obb() -> None:
+    boxes = np.array([box(200, 150, 120, 40, 30), TRAPEZOID])
+
+    moved = translate_obb(boxes, 5, -3)
+    moved_per_box = translate_obb(boxes, [1, 2], [10, 20])
+
+    assert moved == pytest.approx(boxes + np.array([5.0, -3.0]))
+    assert moved_per_box[1].tolist() == [[2, 20], [12, 20], [10, 24], [4, 24]]
+    assert obb_side_lengths(moved) == pytest.approx(obb_side_lengths(boxes))
+
+
+# ---------------------------------------------------------------- min area
+
+
+def assert_corner_order(rectangle: np.ndarray) -> None:
+    width, height = obb_side_lengths(rectangle[None])[0]
+    angle = obb_angle(rectangle[None])[0]
+    assert width >= height - 1e-6
+    assert -math.pi / 2 < angle <= math.pi / 2 + 1e-12
+    # corner1 -> corner2 is the front direction turned clockwise on screen
+    front, side = rectangle[1] - rectangle[0], rectangle[2] - rectangle[1]
+    assert front[0] * side[1] - front[1] * side[0] >= 0
+    assert rectangle[0] + rectangle[2] == pytest.approx(rectangle[1] + rectangle[3])
+    assert abs(front @ side) <= 1e-6 * max(width * height, 1.0)
+
+
+def test_min_area_obb_of_one_box_is_that_box() -> None:
+    rectangle = min_area_obb(TILTED)
+
+    assert rectangle.shape == (4, 2)
+    assert rectangle == pytest.approx(TILTED[0], abs=1e-4)
+    assert_corner_order(rectangle)
+
+
+def test_min_area_obb_around_two_boxes_in_a_row() -> None:
+    step = np.array([math.cos(math.radians(30)), math.sin(math.radians(30))]) * 100
+    members = np.array(
+        [box(100, 100, 40, 20, 30), box(100 + step[0], 100 + step[1], 40, 20, 30)]
+    )
+
+    rectangle = min_area_obb(members)
+
+    # 100 px between the centres, plus half a box at each end.
+    assert rectangle == pytest.approx(
+        np.array(box(100 + step[0] / 2, 100 + step[1] / 2, 140, 20, 30)), abs=1e-3
+    )
+    assert_corner_order(rectangle)
+
+
+@pytest.mark.parametrize(
+    "members,expected",
+    [
+        # the longer side becomes the width, pointing right
+        ([box(50, 50, 10, 40, 30)], box(50, 50, 40, 10, -60)),
+        ([box(50, 50, 40, 10, 150)], box(50, 50, 40, 10, -30)),
+        ([box(50, 50, 40, 10, -170)], box(50, 50, 40, 10, 10)),
+        # a vertical box points straight down
+        ([box(50, 50, 10, 40, 0)], box(50, 50, 40, 10, 90)),
+        ([box(50, 50, 40, 10, -90)], box(50, 50, 40, 10, 90)),
+        # a square takes the direction closer to the x axis
+        ([box(50, 50, 20, 20, 100)], box(50, 50, 20, 20, 10)),
+        ([box(50, 50, 20, 20, 0)], box(50, 50, 20, 20, 0)),
+        # a square at 45 degrees points down-right
+        ([box(50, 50, 20, 20, 45)], box(50, 50, 20, 20, 45)),
+        ([box(50, 50, 20, 20, -45)], box(50, 50, 20, 20, 45)),
+    ],
+)
+def test_min_area_obb_corner_order_is_fixed(members, expected) -> None:
+    rectangle = min_area_obb(np.array(members))
+
+    assert rectangle == pytest.approx(np.array(expected), abs=1e-3)
+    assert_corner_order(rectangle)
+
+
+def test_min_area_obb_contains_every_member_and_is_not_larger_than_needed() -> None:
+    for seed in range(40):
+        members = random_boxes(5, seed=100 + seed, span=300)
+
+        rectangle = min_area_obb(members)
+
+        assert_corner_order(rectangle)
+        hull = Polygon(members.reshape(-1, 2)).convex_hull
+        fitted = Polygon(rectangle)
+        assert fitted.buffer(1e-6).contains(hull)
+        reference = hull.minimum_rotated_rectangle.area
+        assert fitted.area == pytest.approx(reference, rel=1e-4)
+
+
+def test_min_area_obb_accepts_points_and_tensors() -> None:
+    points = TILTED.reshape(-1, 2)
+
+    assert min_area_obb(points) == pytest.approx(min_area_obb(TILTED))
+    assert min_area_obb(torch.tensor(TILTED)) == pytest.approx(min_area_obb(TILTED))
+
+
+def test_min_area_obb_of_a_point_and_of_a_line() -> None:
+    point = min_area_obb(np.array([POINT]))
+    line = min_area_obb(np.array([[0.0, 0.0], [5.0, 5.0], [10.0, 10.0]]))
+
+    assert point.tolist() == [[3.0, 3.0]] * 4
+    assert quad_area(line[None])[0] == pytest.approx(0.0, abs=1e-9)
+    assert obb_side_lengths(line[None])[0] == pytest.approx(
+        [math.hypot(10, 10), 0.0], abs=1e-6
+    )
+    assert obb_angle(line[None])[0] == pytest.approx(math.radians(45), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        EMPTY,
+        [],
+        np.array([WITH_NAN]),
+        np.array([WITH_INF]),
+        np.zeros((3, 5, 2)),
+        np.zeros((4, 3)),
+    ],
+)
+def test_min_area_obb_rejects_no_points_and_non_finite_points(broken) -> None:
+    with pytest.raises(ValueError):
+        min_area_obb(broken)
