@@ -141,7 +141,7 @@ async def validate_api_key(
 
     Raises:
         AuthBackendUnavailable: Roboflow API unreachable (transport failure)
-            or answering 5xx/429. NOT cached — a brief outage must not
+            or answering anything but 200 or a key refusal. NOT cached — a brief outage must not
             hard-fail keys for the negative-cache TTL, and must surface as
             503, never 403.
 
@@ -164,6 +164,12 @@ async def validate_api_key(
     return await asyncio.shield(task)
 
 
+# Statuses with which the Roboflow API refuses a key or its workspace: the
+# legacy server has a handler of its own for each (roboflow_api.py,
+# DEFAULT_ERROR_HANDLERS) and never retries them.
+KEY_REFUSAL_STATUSES = frozenset({401, 402, 403, 404, 423})
+
+
 async def _validate_uncached(
     url: Any,
     request_kwargs: dict[str, Any],
@@ -172,19 +178,20 @@ async def _validate_uncached(
     try:
         session = _get_session()
         async with session.get(url, **request_kwargs) as resp:
-            if resp.status >= 500 or resp.status == 429:
-                raise AuthBackendUnavailable(
-                    f"auth backend returned status {resp.status}"
-                )
-            redirects_off = request_kwargs.get("allow_redirects") is False
-            if redirects_off and 300 <= resp.status < 400:
-                # A 3xx is a backend problem, not a rejected key.
-                logger.warning("Auth validation got redirect status %s", resp.status)
-                raise AuthBackendUnavailable(
-                    f"auth backend returned status {resp.status}"
-                )
-            if resp.status != 200:
+            # Only a refusal of the key is cached as an invalid key. Any other
+            # answer than 200 (a 204 or 304, a 3xx that was not followed, a 4xx
+            # such as 400/408/409/429, a 5xx) is a fault of this call to the
+            # API, answered 502 like the legacy server does.
+            if resp.status in KEY_REFUSAL_STATUSES:
                 return _store(key_hash, valid=False)
+            if resp.status != 200:
+                if 300 <= resp.status < 400:
+                    logger.warning(
+                        "Auth validation got redirect status %s", resp.status
+                    )
+                raise AuthBackendUnavailable(
+                    f"auth backend returned status {resp.status}", status_code=502
+                )
 
             data = await resp.json()
             workspace_id = data.get("workspace")
@@ -196,7 +203,26 @@ async def _validate_uncached(
         raise
     except Exception as exc:
         logger.warning("Auth validation failed (network error): %s", type(exc).__name__)
-        raise AuthBackendUnavailable(type(exc).__name__) from None
+        raise AuthBackendUnavailable(
+            type(exc).__name__, status_code=_unavailable_status(exc)
+        ) from None
+
+
+def _unavailable_status(error: Exception) -> int:
+    """Map a failed key lookup to the status the legacy server answers with.
+
+    Args:
+        error: Exception raised while calling the Roboflow API.
+
+    Returns:
+        504 on a timeout, 503 when the API cannot be reached, else 502.
+    """
+    # aiohttp.ServerTimeoutError is also a ClientConnectionError: check it first.
+    if isinstance(error, asyncio.TimeoutError):
+        return 504
+    if isinstance(error, (aiohttp.ClientConnectionError, ConnectionError)):
+        return 503
+    return 502
 
 
 def _store(
