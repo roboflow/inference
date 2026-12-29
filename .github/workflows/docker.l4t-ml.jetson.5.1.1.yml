@@ -33,6 +33,9 @@ concurrency:
 env:
   IMAGE_REPOSITORY: "roboflow/l4t-ml"
   IMAGE_TAG_PREFIX: "r35.2.1-py3.12-cu118-trt-10-"
+  # A tag known to exist (the one the JP5 Dockerfiles use). The overwrite guard
+  # trusts a 404 for the new tag only after this tag answers 200.
+  CONTROL_TAG: "r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental"
 
 jobs:
   verify-patches:
@@ -72,9 +75,10 @@ jobs:
             echo "Invalid tag postfix: use letters, digits, '.', '_' or '-', starting with a letter or digit." >&2
             exit 1
           fi
-          image="${IMAGE_REPOSITORY}:${IMAGE_TAG_PREFIX}${TAG_POSTFIX}"
-          echo "Image: $image"
-          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+          tag="${IMAGE_TAG_PREFIX}${TAG_POSTFIX}"
+          echo "Image: ${IMAGE_REPOSITORY}:${tag}"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\n' "${IMAGE_REPOSITORY}:${tag}" >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Login to Docker Hub
@@ -85,13 +89,21 @@ jobs:
       - name: Refuse to overwrite an existing tag
         if: ${{ inputs.force_push && !inputs.allow_overwrite }}
         env:
-          IMAGE: ${{ steps.tag.outputs.image }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          set -euo pipefail
-          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
-            echo "$IMAGE already exists. Choose a new tag_postfix, or set allow_overwrite." >&2
-            exit 1
+          set -uo pipefail
+          # Push only when the registry confirms the tag is absent. Exit 1 = the tag
+          # exists, 2 = unknown (auth, rate limit, network): both stop the build.
+          python3 .github/scripts/docker_hub_tag_state.py "$IMAGE_REPOSITORY" "$TAG" "$CONTROL_TAG"
+          state=$?
+          if [ "$state" -eq 1 ]; then
+            echo "${IMAGE_REPOSITORY}:${TAG} already exists. Choose a new tag_postfix, or set allow_overwrite." >&2
+          elif [ "$state" -ne 0 ]; then
+            echo "Could not confirm that ${IMAGE_REPOSITORY}:${TAG} is absent; not pushing." >&2
           fi
+          exit "$state"
       - name: Set up Depot CLI
         uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
       - name: Build and push

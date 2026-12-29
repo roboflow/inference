@@ -72,6 +72,8 @@ jobs:
           uv pip install --system --require-hashes --requirements "$RUNNER_TEMP/handoff-requirements.txt"
       - name: Test maintainer review handoff
         run: python -m unittest discover -s .github/scripts -p 'test_maintainer_review*.py'
+      - name: Test Docker Hub tag guard without network or credentials
+        run: python -m unittest discover -s .github/scripts -p 'test_docker_hub_tag_state.py'
       - name: Test CI image reuse without network or credentials
         run: |
           python -m unittest discover -s .github/scripts -p 'test_ci_image.py'
