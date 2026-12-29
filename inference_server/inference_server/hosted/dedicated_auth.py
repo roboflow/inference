@@ -1,9 +1,13 @@
 """Workspace allow-list middleware of dedicated and whitelisted deployments."""
 
+import logging
 from typing import Set
+
+from fastapi.responses import JSONResponse
 
 from inference_server import configuration
 from inference_server.auth import validate_api_key
+from inference_server.errors import AuthBackendUnavailable
 from inference_server.hosted.common import (
     AUTHENTICATED_METHODS,
     STATIC_PREFIXES,
@@ -16,6 +20,17 @@ from inference_server.hosted.common import (
     resolve_api_key,
     send_with_workspace_header,
 )
+
+logger = logging.getLogger(__name__)
+
+# The key check failed on a fault of the Roboflow API, not of the request.
+# Status and message match what the legacy server answers for the same cause.
+KEY_CHECK_FAILED_MESSAGES = {
+    502: "Internal error. Request to Roboflow API failed.",
+    503: "Internal error. Could not connect to Roboflow API.",
+    504: "Timeout when attempting to connect to Roboflow API.",
+}
+KEY_CHECK_RETRY_AFTER_SECONDS = 5
 
 SKIP_PATHS = frozenset(
     {
@@ -57,6 +72,26 @@ def _skip_check(request: HostedRequest) -> bool:
     return request.path in SKIP_PATHS or request.path.startswith(STATIC_PREFIXES)
 
 
+def key_check_failed_response(error: AuthBackendUnavailable) -> JSONResponse:
+    """Answer a request whose API key could not be checked.
+
+    Args:
+        error: The failed lookup; its ``status_code`` tells the cause.
+
+    Returns:
+        502, 503 or 504 with the legacy ``{"message": ...}`` body and
+        ``Retry-After``.
+    """
+    status_code = error.status_code
+    if status_code not in KEY_CHECK_FAILED_MESSAGES:
+        status_code = 503
+    return JSONResponse(
+        status_code=status_code,
+        content={"message": KEY_CHECK_FAILED_MESSAGES[status_code]},
+        headers={"Retry-After": str(KEY_CHECK_RETRY_AFTER_SECONDS)},
+    )
+
+
 class DedicatedAuthMiddleware:
     """Raw ASGI middleware admitting only keys of allow-listed workspaces.
 
@@ -91,9 +126,18 @@ class DedicatedAuthMiddleware:
             await response(scope, request.receive, send)
             return
 
-        valid, workspace_id = await validate_api_key(
-            api_key, through_secure_gateway=not _is_v2_request(request)
-        )
+        try:
+            valid, workspace_id = await validate_api_key(
+                api_key, through_secure_gateway=not _is_v2_request(request)
+            )
+        except AuthBackendUnavailable as error:
+            # Fail closed: no route runs and nothing is cached, so the next
+            # request checks the key again. The message holds only a status
+            # code or an exception type name, never the key or the URL.
+            logger.warning("API key check failed: %s", error)
+            response = key_check_failed_response(error)
+            await response(scope, request.receive, send)
+            return
         if not valid or workspace_id not in allowed_workspaces():
             response = error_response(401, UNAUTHORIZED_MESSAGE)
             await response(scope, request.receive, send)

@@ -1,6 +1,9 @@
+import asyncio
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import numpy as np
 import pytest
 from pydantic import BaseModel
@@ -14,7 +17,20 @@ from inference.core.constants import (
     WORKSPACE_ID_HEADER,
 )
 from inference.core.env import CORRELATION_ID_HEADER
-from inference.core.exceptions import RoboflowAPINotAuthorizedError
+from inference.core.exceptions import (
+    MalformedRoboflowAPIResponseError,
+    PaymentRequiredError,
+    RoboflowAPIConnectionError,
+    RoboflowAPIForbiddenError,
+    RoboflowAPINotAuthorizedError,
+    RoboflowAPINotNotFoundError,
+    RoboflowAPIRateLimitedError,
+    RoboflowAPITimeoutError,
+    RoboflowAPIUnsuccessfulRequestError,
+    RoboflowAPIUsagePausedError,
+    WorkspaceLoadError,
+)
+from inference.core.interfaces.http.error_handlers import with_route_exceptions_async
 from inference.core.roboflow_api import ServerlessUsageCheckResponse
 from inference.core.utils.depth_encoding import decode_png_normalized_depth
 
@@ -2765,3 +2781,118 @@ def test_preload_errors_redact_credentials_from_logs_and_state(
     assert states[0].initialization_errors == [
         ("florence-2-base", reason_template.format(key="[REDACTED]"))
     ]
+
+
+def _caused_by_status(error: Exception, status: int) -> Exception:
+    error.__cause__ = aiohttp.ClientResponseError(
+        request_info=MagicMock(), history=(), status=status
+    )
+    return error
+
+
+_KEY_CHECK_FAILURES = {
+    "connect_error": RoboflowAPIConnectionError("Could not connect to Roboflow API."),
+    "timeout": RoboflowAPITimeoutError("Timeout when attempting to connect."),
+    "upstream_503": _caused_by_status(
+        RoboflowAPIUnsuccessfulRequestError("response code: 503"), 503
+    ),
+    "upstream_429": _caused_by_status(RoboflowAPIRateLimitedError("Rate limit."), 429),
+    "malformed_answer": MalformedRoboflowAPIResponseError("Could not decode JSON."),
+}
+
+
+@pytest.mark.parametrize(
+    "error", _KEY_CHECK_FAILURES.values(), ids=_KEY_CHECK_FAILURES.keys()
+)
+def test_dedicated_middleware_answers_a_failed_key_check_as_a_route_does(
+    monkeypatch, error
+) -> None:
+    interface, model_manager, workspace_lookup_mock = (
+        _build_dedicated_deployment_interface(
+            monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+        )
+    )
+
+    async def failing_route():
+        raise error
+
+    route_response = asyncio.run(with_route_exceptions_async(failing_route)())
+
+    with TestClient(interface.app) as client:
+        responses = [
+            client.post(
+                "/infer/object_detection",
+                params={"api_key": "my-key"},
+                json=_make_inference_request(),
+            )
+            for _ in range(2)
+        ]
+
+    for response in responses:
+        assert response.status_code == route_response.status_code
+        assert response.json() == json.loads(route_response.body)
+        assert response.headers["Retry-After"] == "5"
+    model_manager.infer_from_request_sync.assert_not_called()
+    # Nothing is cached: the second request checks the key again.
+    assert workspace_lookup_mock.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RoboflowAPINotAuthorizedError("Unauthorized."), WorkspaceLoadError("Empty.")],
+)
+def test_dedicated_middleware_still_refuses_a_bad_key_with_401(
+    monkeypatch, error
+) -> None:
+    interface, _, _ = _build_dedicated_deployment_interface(
+        monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.get("/device/stats", params={"api_key": "my-key"})
+
+    assert response.status_code == 401
+    assert response.content == b'{"status":401,"message":"Unauthorized api_key"}'
+    assert "Retry-After" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PaymentRequiredError("402"),
+        RoboflowAPIForbiddenError("403"),
+        RoboflowAPINotNotFoundError("404"),
+        RoboflowAPIUsagePausedError("423"),
+    ],
+)
+def test_dedicated_middleware_leaves_other_key_refusals_unchanged(
+    monkeypatch, error
+) -> None:
+    interface, model_manager, _ = _build_dedicated_deployment_interface(
+        monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+    )
+
+    with TestClient(interface.app) as client:
+        with pytest.raises(type(error)):
+            client.get("/device/stats", params={"api_key": "my-key"})
+
+    model_manager.infer_from_request_sync.assert_not_called()
+
+
+def test_failed_key_check_log_names_the_error_and_status_only(monkeypatch) -> None:
+    import inference.core.interfaces.http.error_handlers as error_handlers
+
+    log = MagicMock()
+    monkeypatch.setattr(error_handlers.logger, "warning", log)
+    error = _caused_by_status(
+        RoboflowAPIUnsuccessfulRequestError("GET /?api_key=my-key: 503 upstream body"),
+        503,
+    )
+
+    response = error_handlers.api_key_check_failed_response(error)
+
+    assert response.status_code == 502
+    assert log.call_count == 1
+    assert log.call_args.args[1:] == ("RoboflowAPIUnsuccessfulRequestError", 503)
+    assert "my-key" not in str(log.call_args_list)
+    assert "upstream body" not in str(log.call_args_list)

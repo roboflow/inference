@@ -37,6 +37,12 @@ from inference.core.workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from inference_models.models.base.object_detection import Detections
+from inference_models.models.base.types import InstancesRLEMasks
+from inference_models.models.common.rle_utils import coco_rle_masks_to_numpy_mask
+from inference_models.models.sam3_tracker_video.sam3_tracker_video_hf import (
+    SAM3TrackerVideo,
+)
+from inference_models.models.sam3_video.sam3_video_hf import SAM3Video
 from tests.workflows.unit_tests.prototypes.platform_client_double import (
     RecordingPlatformClient,
 )
@@ -1019,6 +1025,107 @@ def test_tensor_visual_boxes_and_points_keep_class_zero_distinct_from_point_prom
         0: "vehicle",
         -1: "foreground",
     }
+
+
+# ---------------------------------------------------------------------------
+# Specks beside the object
+# ---------------------------------------------------------------------------
+
+
+class _FakeTransformersModel:
+    config = SimpleNamespace(num_maskmem=1, max_object_pointers_in_encoder=1)
+
+    def __call__(self, **_kwargs):
+        return None
+
+
+class _FakeTransformersProcessor:
+    """What the model wrappers call on a processor, with the same mask every frame."""
+
+    def __init__(self, mask: np.ndarray):
+        self._mask = torch.from_numpy(mask)
+
+    def __call__(self, images, device=None, return_tensors="pt"):
+        return SimpleNamespace(pixel_values=[None], original_sizes=[images.shape[:2]])
+
+    def init_video_session(self, **_kwargs):
+        return SimpleNamespace(
+            num_frames=1,
+            processed_frames={},
+            output_dict_per_obj={},
+            frames_tracked_per_obj={},
+        )
+
+    def add_text_prompt(self, inference_session, text):
+        return inference_session
+
+    def add_inputs_to_inference_session(self, **_kwargs):
+        pass
+
+    def postprocess_outputs(self, session, model_outputs, original_sizes=None):
+        return {
+            "object_ids": torch.tensor([3]),
+            "scores": torch.tensor([0.9]),
+            "boxes": torch.tensor([[0.0, 2.0, 129.0, 79.0]]),
+            "masks": self._mask[None],
+            "prompt_to_obj_ids": {"player": [3]},
+        }
+
+
+@pytest.mark.parametrize(
+    "block_type",
+    [SegmentAnything3VideoBlockV1, TensorSegmentAnything3VideoBlockV1],
+    ids=["numpy", "tensor"],
+)
+@pytest.mark.parametrize(
+    ("tracking_mode", "model_type", "prompts"),
+    [
+        ("concept", SAM3Video, {"class_names": ["player"]}),
+        (
+            "visual",
+            SAM3TrackerVideo,
+            {"class_names": None, "points": [{"x": 110, "y": 50, "positive": True}]},
+        ),
+    ],
+    ids=["concept", "visual"],
+)
+def test_specks_do_not_stretch_the_box(block_type, tracking_mode, model_type, prompts):
+    player = np.zeros((120, 160), dtype=bool)
+    player[40:80, 100:130] = True
+    with_specks = player.copy()
+    with_specks[2, 0:3] = True
+    block = block_type(
+        model_manager=MagicMock(),
+        api_key=None,
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+    block._model = model_type(
+        model=_FakeTransformersModel(),
+        processor=_FakeTransformersProcessor(mask=with_specks),
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    block._current_model_id = (
+        "sam3video" if tracking_mode == "concept" else "sam3trackervideo"
+    )
+
+    # The first frame is prompted and the second one is tracked.
+    for frame_number in range(2):
+        result = block.run(
+            images=[_make_frame(frame_number=frame_number)],
+            model_id="sam3video",
+            visual_model_id="sam3trackervideo",
+            threshold=0.0,
+            tracking_mode=tracking_mode,
+            **prompts,
+        )
+
+        predictions = result[0]["predictions"]
+        masks = predictions.mask
+        if isinstance(masks, InstancesRLEMasks):
+            masks = coco_rle_masks_to_numpy_mask(masks)
+        assert predictions.xyxy.tolist() == [[100.0, 40.0, 129.0, 79.0]]
+        assert np.array_equal(np.asarray(masks), player[None])
 
 
 def _recorded_model_rows(run_block):
