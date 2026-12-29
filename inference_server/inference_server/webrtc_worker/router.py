@@ -22,7 +22,9 @@ from inference_server import configuration
 from inference_server.auth import extract_bearer
 from inference_server.legacy.bridge import MISSING_API_KEY_MESSAGE
 from inference_server.legacy.errors import (
+    MIN_REDACTED_VALUE_LENGTH,
     NOT_FOUND_MESSAGE,
+    REDACTED_VALUE,
     UNAUTHORIZED_MESSAGE,
     LegacyHTTPError,
     redact_text,
@@ -85,12 +87,42 @@ def _request_secrets(payload: WebRTCWorkerRequest) -> List[Optional[str]]:
     return secrets
 
 
+def _address_secrets(address: Optional[str]) -> List[str]:
+    if not address:
+        return []
+
+    secrets = [address, redact_text(address)]
+    after_scheme = address.partition("://")[2] or address
+    if "@" in after_scheme:
+        for user_info in (
+            after_scheme.partition("@")[0],
+            after_scheme.rpartition("@")[0],
+        ):
+            secrets.extend([user_info, user_info.partition(":")[2]])
+
+    return secrets
+
+
+def _redacted(text: str, *, payload: WebRTCWorkerRequest) -> str:
+    redacted = redact_text(text, values=_request_secrets(payload))
+    # After the patterns: replacing part of an address first would unmask its path.
+    address_secrets = [
+        secret
+        for address in (payload.rtsp_url, payload.mjpeg_url)
+        for secret in _address_secrets(address)
+        if len(secret) >= MIN_REDACTED_VALUE_LENGTH
+    ]
+    for secret in sorted(address_secrets, key=len, reverse=True):
+        redacted = redacted.replace(secret, REDACTED_VALUE)
+
+    return redacted
+
+
 def _loggable_failure(
     result: WebRTCWorkerResult, *, payload: WebRTCWorkerRequest
 ) -> str:
-    redacted_failure = redact_text(
-        f"{result.exception_type}: {result.error_message}",
-        values=_request_secrets(payload),
+    redacted_failure = _redacted(
+        f"{result.exception_type}: {result.error_message}", payload=payload
     )
     loggable_failure = redacted_failure[:MAX_LOGGED_FAILURE_LENGTH]
 
@@ -104,9 +136,7 @@ def _reported_message(
         return fallback
 
     # Cutting first would leave a readable prefix of a credential lying across the cut.
-    redacted_message = redact_text(
-        result.error_message, values=_request_secrets(payload)
-    )
+    redacted_message = _redacted(result.error_message, payload=payload)
     reported_message = redacted_message[:MAX_REPORTED_MESSAGE_LENGTH]
 
     return reported_message

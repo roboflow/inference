@@ -62,6 +62,19 @@ DISCLOSED_FAILURES = (
     "WorkflowError",
 )
 
+STREAM_URLS = [
+    ("rtsp://admin:pa/ss-word@10.0.0.5/stream", "admin:pa/ss-word", "pa/ss-word"),
+    ("rtsp://admin:pa#ss-word@10.0.0.5/stream", "admin:pa#ss-word", "pa#ss-word"),
+    ('rtsp://admin:se"cret-word@10.0.0.5/stream', 'admin:se"cret-word', 'se"cret-word'),
+    ("rtsp://admin:pa ss word@10.0.0.5/stream", "admin:pa ss word", "pa ss word"),
+    ("rtsp://user:pa@ss/word@10.0.0.5/path", "user:pa@ss/word", "pa@ss/word"),
+    (
+        "http://admin:plain-password@10.0.0.5/video",
+        "admin:plain-password",
+        "plain-password",
+    ),
+]
+
 REQUEST_VALUE: ContextVar[str] = ContextVar("request_value", default="unset")
 
 
@@ -438,6 +451,113 @@ def test_disclosed_message_hides_the_request_credentials(
     }
     assert "Refused ***" in caplog.text
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "template, expected",
+    [
+        ("Could not open {url} now", "Could not open *** now"),
+        ("Refused {user_info} of the stream", "Refused *** of the stream"),
+        ("Password {password} was refused", "Password *** was refused"),
+    ],
+    ids=["url", "user-info", "password"],
+)
+@pytest.mark.parametrize("url, user_info, password", STREAM_URLS)
+@pytest.mark.parametrize("field", ["rtsp_url", "mjpeg_url"])
+@pytest.mark.parametrize("exception_type", DISCLOSED_FAILURES)
+def test_disclosed_message_hides_the_stream_url_of_the_request(
+    client,
+    platform,
+    caplog,
+    exception_type,
+    field,
+    url,
+    user_info,
+    password,
+    template,
+    expected,
+):
+    assert len(password) >= MIN_REDACTED_VALUE_LENGTH
+    platform.modal.answer = {
+        "exception_type": exception_type,
+        "error_message": template.format(
+            url=url, user_info=user_info, password=password
+        ),
+    }
+
+    with caplog.at_level("DEBUG", logger="inference_server"):
+        response = client.post(PATH, json=request_payload(**{field: url}))
+
+    assert response.json() == {"message": expected, "error_type": exception_type}
+    assert password not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "address, message, expected",
+    [
+        (
+            "http://camera.local/live/@main",
+            "Could not open http://camera.local/live/session-token now",
+            "Could not open *** now",
+        ),
+        (
+            "http://camera.local:8080/live/@main",
+            "Could not open x://camera.local:8080/live/session-token now",
+            "Could not open x://camera.local/*** now",
+        ),
+        (
+            "rtsp://10.0.0.5:554/stream",
+            "Could not open rtsp://10.0.0.5:554/stream,session-token now",
+            "Could not open *** now",
+        ),
+        (
+            "rtsp://x:api_key=@camera.local/live",
+            "Upstream refused api_key=session-token",
+            "Upstream refused ******",
+        ),
+        (
+            "admin:pa ss word@camera.local/live",
+            "Password pa ss word was refused",
+            "Password *** was refused",
+        ),
+        (
+            "rtsp://admin:pa ss word@camera.local/live/@main",
+            "Password pa ss word was refused",
+            "Password *** was refused",
+        ),
+        (
+            "rtsp://admin:pa ss word@10.0.0.5/stream",
+            "Could not open rtsp://admin:pa ss word@10.0.0.5:554/stream now",
+            "Could not open rtsp://***@10.0.0.5:554/stream now",
+        ),
+        ("rtsp://a:b@cam/stream", "Camera b refused a:b", "Camera b refused a:b"),
+    ],
+    ids=[
+        "path-token",
+        "path-token-other-scheme",
+        "glued-token",
+        "label",
+        "no-scheme",
+        "at-sign-in-path",
+        "rendered-with-port",
+        "short-values",
+    ],
+)
+@pytest.mark.parametrize("field", ["rtsp_url", "mjpeg_url"])
+def test_stream_url_of_the_request_never_unmasks_the_message(
+    client, platform, caplog, field, address, message, expected
+):
+    platform.modal.answer = {
+        "exception_type": "WorkflowError",
+        "error_message": message,
+    }
+
+    with caplog.at_level("DEBUG", logger="inference_server"):
+        response = client.post(PATH, json=request_payload(**{field: address}))
+
+    assert response.json() == {"message": expected, "error_type": "WorkflowError"}
+    for hidden in ("session-token", "pa ss word"):
+        assert hidden not in caplog.text
 
 
 @pytest.mark.parametrize(
