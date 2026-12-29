@@ -31,6 +31,8 @@ from roboflow_workflows.core_steps.common.oriented import (
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     corners_to_xyxy,
+    grow_obb,
+    quad_area,
     translate_obb,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
@@ -38,9 +40,13 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_CONFIDENCE_KEY,
     HOST_MIRROR_KEYS,
     HOST_XYXY_KEY,
+    take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
+)
+from roboflow_workflows.core_steps.transformations.detections_combine import (
+    v1_tensor as detections_combine_tensor,
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
@@ -141,9 +147,65 @@ def rows(detections) -> list:
 
 
 def test_public_names_are_the_existing_private_functions() -> None:
-    assert native_obb_to_sv is oriented._native_obb_to_sv
     assert native_obb_in_frame is oriented._native_obb_in_frame
     assert combined_native_header is oriented._combined_native_header
+
+
+def test_native_obb_to_sv_gives_the_values_of_the_private_function(kind: str) -> None:
+    for detections in (build(kind, FORKLIFT, PALLET), build(kind)):
+        public = native_obb_to_sv(detections)
+        private = oriented._native_obb_to_sv(detections)
+
+        assert type(public) is sv.Detections
+        assert public == private
+        assert public.xyxy.dtype == private.xyxy.dtype
+        assert public.class_id.dtype == private.class_id.dtype
+        assert public.confidence.dtype == private.confidence.dtype
+        assert serialise_native_obb(public) == serialise_native_obb(detections)
+
+
+def test_native_obb_to_sv_result_shares_no_memory_with_the_source(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "tensor":
+        detections = with_host_mirror(detections)
+    before = deepcopy(detections)
+
+    result = native_obb_to_sv(detections)
+    result.xyxy[:, [0, 2]] += 50.0
+    result.confidence[:] = 0.1
+    result.class_id[:] = 7
+    result.data[CORNERS] += 50.0
+    result.data["image_dimensions"] += 1
+    result.metadata["class_heading"]["crate"] = True
+    result.metadata["image_dimensions"][0] += 1
+
+    assert xyxy(detections).tolist() == xyxy(before).tolist()
+    assert class_ids(detections) == class_ids(before) == [0, 1]
+    assert np.asarray(detections.confidence).tolist() == (
+        np.asarray(before.confidence).tolist()
+    )
+    assert np.array_equal(native_corners(detections), native_corners(before))
+    assert header(detections) == header(before)
+    assert serialise_native_obb(detections) == serialise_native_obb(before)
+    assert_native_invariants(detections)
+
+
+def test_private_conversion_shares_host_tensors_and_the_public_one_does_not() -> None:
+    # The reason `native_obb_to_sv` is a function of its own: on the host,
+    # `.numpy()` gives views of the source tensors.
+    detections = build("tensor", FORKLIFT, PALLET)
+    sources = {
+        "xyxy": detections.xyxy.numpy(),
+        "confidence": detections.confidence.numpy(),
+        "class_id": detections.class_id.numpy(),
+    }
+
+    private = oriented._native_obb_to_sv(detections)
+    public = native_obb_to_sv(detections)
+
+    for name, source in sources.items():
+        assert np.shares_memory(getattr(private, name), source), name
+        assert not np.shares_memory(getattr(public, name), source), name
 
 
 # ---------------------------------------------------------------- corners
@@ -297,17 +359,115 @@ def test_replace_native_corners_shares_only_tensors_in_tensor_mode() -> None:
             assert not np.shares_memory(result.bboxes_metadata[0][key], value), key
 
 
-def test_replace_native_corners_keeps_the_dtype_of_xyxy(kind: str) -> None:
-    detections = build(kind, FORKLIFT)
-    if kind == "numpy":
-        detections.xyxy = detections.xyxy.astype(np.float32)
+def with_xyxy_dtype(detections, dtype: str):
+    """Store the bounds of a carrier in another dtype, as a block could."""
+    if isinstance(detections, sv.Detections):
+        detections.xyxy = detections.xyxy.astype(getattr(np, dtype))
     else:
-        detections.xyxy = detections.xyxy.to(torch.float32)
+        detections.xyxy = detections.xyxy.to(getattr(torch, dtype))
+    return detections
+
+
+# An upright 12x10 box far from the origin; its bounds are whole numbers.
+FAR_UPRIGHT = (3040.0, 2040.0, 12.0, 10.0, 0.0, 0, True, "forklift")
+FAR_BOUNDS = [3034.0, 2035.0, 3046.0, 2045.0]
+FAR_TILTED = (3000.0, 2000.0, 120.0, 40.0, 30.0, 0, True, "forklift")
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_replace_native_corners_keeps_a_float32_or_float64_xyxy_dtype(
+    kind: str, dtype: str
+) -> None:
+    detections = with_xyxy_dtype(build(kind, FORKLIFT), dtype)
+
+    result = replace_native_corners(detections, native_corners(detections))
+    synced = sync_xyxy_from_corners(detections)
+
+    assert result.xyxy.dtype == detections.xyxy.dtype
+    assert synced.xyxy.dtype == detections.xyxy.dtype
+    assert_native_invariants(result)
+    assert_native_invariants(synced)
+
+
+@pytest.mark.parametrize(
+    "dtype,numpy_result,tensor_result",
+    [
+        ("int64", "float64", "float32"),
+        ("int32", "float64", "float32"),
+        ("uint8", "float32", "float32"),
+        ("float16", "float32", "float32"),
+    ],
+)
+def test_replace_native_corners_promotes_other_xyxy_dtypes_to_floating_point(
+    kind: str, dtype: str, numpy_result: str, tensor_result: str
+) -> None:
+    detections = with_xyxy_dtype(build(kind, FORKLIFT), dtype)
 
     result = replace_native_corners(detections, native_corners(detections))
 
-    assert result.xyxy.dtype == detections.xyxy.dtype
+    expected = numpy_result if kind == "numpy" else tensor_result
+    assert str(result.xyxy.dtype).replace("torch.", "") == expected
     assert_native_invariants(result)
+    if kind == "tensor":
+        assert result.xyxy.device == detections.xyxy.device
+
+
+def test_replace_native_corners_promotes_bfloat16_bounds_of_a_tensor_carrier() -> None:
+    detections = with_xyxy_dtype(build("tensor", FORKLIFT), "bfloat16")
+
+    result = replace_native_corners(detections, native_corners(detections))
+
+    assert result.xyxy.dtype == torch.float32
+    assert_native_invariants(result)
+
+
+@pytest.mark.parametrize("helper", ["replace", "sync"])
+def test_integer_bounds_are_not_truncated_after_a_half_pixel_move(
+    kind: str, helper: str
+) -> None:
+    detections = with_xyxy_dtype(build(kind, FAR_UPRIGHT), "int64")
+    assert xyxy(detections).tolist() == [FAR_BOUNDS]
+    moved = translate_obb(native_corners(detections), 0.5, 0.5)
+
+    if helper == "replace":
+        result = replace_native_corners(detections, moved)
+    else:
+        # A block moved the corners and left the bounds alone.
+        if kind == "numpy":
+            detections.data[CORNERS] = moved
+        else:
+            detections.bboxes_metadata[0][CORNERS] = moved[0]
+        result = sync_xyxy_from_corners(detections)
+
+    # Casting back to int64 gave [3034, 2035, 3046, 2045] in tensor mode.
+    assert xyxy(result).tolist() == [[3034.5, 2035.5, 3046.5, 2045.5]]
+    assert_native_invariants(result)
+
+
+@pytest.mark.parametrize("dtype", ["int64", "float16", "float32", "float64"])
+def test_bounds_follow_a_half_pixel_move_far_from_the_origin(
+    kind: str, dtype: str
+) -> None:
+    # float16 holds only even numbers near 3000, so the old bounds are coarse.
+    detections = with_xyxy_dtype(build(kind, FAR_TILTED, FAR_UPRIGHT), dtype)
+    moved = translate_obb(native_corners(detections), 0.5, 0.5)
+
+    replaced = replace_native_corners(detections, moved)
+    synced = sync_xyxy_from_corners(replaced)
+
+    for result in (replaced, synced):
+        assert xyxy(result) == pytest.approx(corners_to_xyxy(moved), abs=1e-3)
+        assert_native_invariants(result)
+
+
+def test_integer_bounds_give_equal_values_on_both_carriers() -> None:
+    def moved_bounds(kind: str) -> list:
+        detections = with_xyxy_dtype(build(kind, FAR_UPRIGHT), "int64")
+        moved = translate_obb(native_corners(detections), 0.5, 0.25)
+        return xyxy(replace_native_corners(detections, moved)).tolist()
+
+    assert moved_bounds("numpy") == moved_bounds("tensor")
+    assert moved_bounds("tensor") == [[3034.5, 2035.25, 3046.5, 2045.25]]
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 2), (2, 3, 2), (2, 8), (0, 4, 2)])
@@ -595,10 +755,141 @@ def test_relabel_native_keeps_names_that_already_shared_a_class_id(kind: str) ->
     assert header(renamed)["class_heading"] == {"truck": True, "rock": False}
     assert_native_invariants(renamed)
     if kind == "tensor":
-        # One id cannot hold two names in the header: the last row wins, as it
-        # did before the call. The rows keep their own names.
+        # One id cannot hold two names in the header. `native_obb_to_tensor`
+        # selected "stone" (its last row wins); the entry follows that class.
+        # The rows keep their own names.
         assert detections.image_metadata["class_names"] == {0: "stone"}
+        assert unchanged.image_metadata["class_names"] == {0: "stone"}
         assert renamed.image_metadata["class_names"] == {0: "rock"}
+
+
+STONE = (90.0, 60.0, 60.0, 30.0, -20.0, 0, False, "stone")
+
+
+def combined_models():
+    """The real output of tensor Detections Combine for two classes on one id."""
+    forklift = build("tensor", FORKLIFT, class_heading={"forklift": True})
+    stone = build("tensor", STONE, class_heading={"stone": False})
+    combined = detections_combine_tensor.DetectionsCombineBlockV1().run(
+        forklift, stone
+    )["predictions"]
+    # The first input owns the id; both rows keep their own names.
+    assert combined.image_metadata["class_names"] == {0: "forklift"}
+    assert [str(row["class_name"]) for row in combined.bboxes_metadata] == [
+        "forklift",
+        "stone",
+    ]
+    return combined
+
+
+def names_through_the_header(detections) -> list:
+    """Resolve each row's class name the way Vision Events v1_tensor does."""
+    names = detections.image_metadata["class_names"]
+    return [names[class_id] for class_id in class_ids(detections)]
+
+
+def test_relabel_native_with_unchanged_names_keeps_the_class_names_map() -> None:
+    combined = combined_models()
+    before = deepcopy(combined.image_metadata["class_names"])
+
+    result = relabel_native(combined, ["forklift", "stone"])
+
+    # Rebuilding the map from the rows gave {0: "stone"}: the last row won.
+    assert result.image_metadata["class_names"] == before == {0: "forklift"}
+    assert names_through_the_header(result) == names_through_the_header(combined)
+    assert rows(result) == rows(combined)
+    assert combined.image_metadata["class_names"] == before
+
+
+def test_relabel_native_renames_the_class_the_header_selected() -> None:
+    combined = combined_models()
+
+    result = relabel_native(combined, ["truck", "stone"])
+
+    assert result.image_metadata["class_names"] == {0: "truck"}
+    assert [row[0] for row in rows(result)] == ["truck", "stone"]
+    assert combined.image_metadata["class_names"] == {0: "forklift"}
+
+
+def test_relabel_native_of_the_other_class_keeps_the_class_names_map() -> None:
+    combined = combined_models()
+
+    result = relabel_native(combined, ["forklift", "rock"])
+
+    assert result.image_metadata["class_names"] == {0: "forklift"}
+    assert [row[0] for row in rows(result)] == ["forklift", "rock"]
+    assert names_through_the_header(result) == names_through_the_header(combined)
+
+
+def test_relabel_native_follows_the_first_row_the_header_selected() -> None:
+    # Two forklifts and a stone on one id; the header selects "forklift".
+    second = (40.0, 200.0, 30.0, 20.0, 5.0, 0, True, "forklift")
+    forklifts = build("tensor", FORKLIFT, second, class_heading={"forklift": True})
+    stone = build("tensor", STONE, class_heading={"stone": False})
+    combined = detections_combine_tensor.DetectionsCombineBlockV1().run(
+        stone, forklifts
+    )["predictions"]
+    assert combined.image_metadata["class_names"] == {0: "stone"}
+
+    result = relabel_native(combined, ["rock", "forklift", "forklift"])
+
+    assert result.image_metadata["class_names"] == {0: "rock"}
+
+
+def test_relabel_native_keeps_class_names_of_ids_without_rows() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    filtered = take_detections_by_indices(detections, [0])
+    assert filtered.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+
+    unchanged = relabel_native(filtered, ["forklift"])
+    renamed = relabel_native(filtered, ["truck"])
+    emptied = relabel_native(take_detections_by_indices(detections, []), [])
+
+    assert unchanged.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+    assert renamed.image_metadata["class_names"] == {0: "truck", 1: "pallet"}
+    assert emptied.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+    assert filtered.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+
+
+def test_relabel_native_of_rows_that_never_had_the_selected_name() -> None:
+    # Only the stone is left; the header still selects "forklift" for id 0.
+    filtered = take_detections_by_indices(combined_models(), [1])
+    assert filtered.image_metadata["class_names"] == {0: "forklift"}
+
+    unchanged = relabel_native(filtered, ["stone"])
+    renamed = relabel_native(filtered, ["rock"])
+
+    # Nothing changed for id 0, so its entry stays as it is.
+    assert unchanged.image_metadata["class_names"] == {0: "forklift"}
+    # The only row of id 0 has a new name; the entry takes it.
+    assert renamed.image_metadata["class_names"] == {0: "rock"}
+
+
+def test_relabel_native_with_new_class_ids_drops_the_vacated_ids() -> None:
+    combined = combined_models()
+    filtered = take_detections_by_indices(build("tensor", FORKLIFT, PALLET), [0])
+
+    split = relabel_native(combined, ["truck", "rock"], new_class_ids=[3, 4])
+    moved = relabel_native(filtered, ["truck"], new_class_ids=[5])
+    kept = relabel_native(combined, ["forklift", "stone"], new_class_ids=[0, 4])
+
+    assert split.image_metadata["class_names"] == {3: "truck", 4: "rock"}
+    assert names_through_the_header(split) == ["truck", "rock"]
+    # Id 0 lost its only row; id 1 never had one here and keeps its entry.
+    assert moved.image_metadata["class_names"] == {5: "truck", 1: "pallet"}
+    # Supplied ids take the name of their first row.
+    assert kept.image_metadata["class_names"] == {0: "forklift", 4: "stone"}
+    assert combined.image_metadata["class_names"] == {0: "forklift"}
+
+
+def test_relabel_native_builds_class_names_when_the_header_has_none() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    del detections.image_metadata["class_names"]
+
+    result = relabel_native(detections, ["truck", "pallet"])
+
+    assert result.image_metadata["class_names"] == {0: "truck", 1: "pallet"}
+    assert "class_names" not in detections.image_metadata
 
 
 def test_relabel_native_rejects_new_ids_for_names_that_shared_a_class_id(
@@ -888,6 +1179,141 @@ def test_assert_native_invariants_rejects_a_dropped_header() -> None:
     detections.metadata = {}
 
     with pytest.raises(AssertionError, match="header `native_obb` is not True"):
+        assert_native_invariants(detections)
+
+
+UPRIGHT = (200.0, 150.0, 120.0, 40.0, 0.0, 0, True, "forklift")
+
+
+def test_assert_native_invariants_rejects_a_collapsed_footprint(kind: str) -> None:
+    detections = build(kind, UPRIGHT, PALLET)
+    corners = native_corners(detections)
+    collapsed = grow_obb(corners, [-120.0, 0.0], 0.0)
+    assert quad_area(collapsed).tolist() == [0.0, pytest.approx(1800.0)]
+
+    result = replace_native_corners(detections, collapsed)
+
+    # Finite corners of shape (4, 2), matching bounds, same header and rows:
+    # only the serializer rejects the box.
+    with pytest.raises(ValueError, match="nondegenerate convex footprint"):
+        serialise_native_obb(result)
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(result)
+    message = str(error.value)
+    assert (
+        "the carrier does not serialize: ValueError: Native OBB corners must "
+        "form a nondegenerate convex footprint"
+    ) in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_rejects_a_key_that_only_some_rows_have() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    detections.bboxes_metadata[0]["tracker_id"] = 7
+    with pytest.raises(KeyError, match="tracker_id"):
+        serialise_native_obb(detections)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "the carrier does not serialize: KeyError: 'tracker_id'" in message
+    assert message.count("\n- ") == 1
+    # The same key on every row is an ordinary column.
+    detections.bboxes_metadata[1]["tracker_id"] = 8
+    assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_image_dimensions_that_are_no_pair(
+    kind: str,
+) -> None:
+    for broken in (300, "ab", [300], [300, 400, 3], {"height": 300}):
+        detections = build(kind, FORKLIFT)
+        header(detections)["image_dimensions"] = broken
+
+        # `len(300)` used to raise TypeError before any rule was reported.
+        with pytest.raises(AssertionError) as error:
+            assert_native_invariants(detections)
+
+        assert (
+            "header `image_dimensions` is not a sequence of two numbers: " f"{broken!r}"
+        ) in str(error.value)
+
+
+@pytest.mark.parametrize("dimensions", [(300, 400), np.array([300, 400])])
+def test_assert_native_invariants_accepts_image_dimensions_of_other_types(
+    kind: str, dimensions
+) -> None:
+    detections = build(kind, FORKLIFT)
+    header(detections)["image_dimensions"] = dimensions
+
+    assert_native_invariants(detections)
+
+
+@pytest.mark.parametrize("entry", [None, 5, "row", ["a"]])
+def test_assert_native_invariants_rejects_a_row_entry_that_is_not_a_dict(
+    entry,
+) -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    detections.bboxes_metadata[1] = entry
+
+    # `CORNERS not in None` used to raise TypeError.
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert (
+        f"row 1: the per-row entry is a {type(entry).__name__}, not a dict" in message
+    )
+    assert "the carrier does not serialize" in message
+
+
+def test_assert_native_invariants_rejects_row_entries_that_are_not_a_list() -> None:
+    detections = build("tensor", FORKLIFT)
+    detections.bboxes_metadata = {"row": detections.bboxes_metadata[0]}
+
+    with pytest.raises(AssertionError, match="per-row entries are a dict, not a list"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_reads_bfloat16_bounds() -> None:
+    # Bounds that bfloat16 holds exactly: [20, 10, 60, 30].
+    upright = (40.0, 20.0, 40.0, 20.0, 0.0, 0, True, "forklift")
+    detections = build("tensor", upright)
+    detections.xyxy = detections.xyxy.to(torch.bfloat16)
+    with pytest.raises(TypeError, match="BFloat16"):
+        serialise_native_obb(detections)
+
+    # `.numpy()` used to raise TypeError before any rule was reported.
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "the carrier does not serialize: TypeError: " in message
+    assert "BFloat16" in message
+    # The bounds themselves were read and are right.
+    assert "`xyxy`" not in message
+    detections.xyxy = detections.xyxy + 8.0
+    with pytest.raises(AssertionError, match="`xyxy` differs from the upright bounds"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_a_malformed_carrier_without_the_flag() -> (
+    None
+):
+    detections = build("tensor", FORKLIFT, PALLET)
+    del detections.image_metadata["native_obb"]
+    detections.bboxes_metadata[0] = 5
+
+    with pytest.raises(AssertionError, match="not a native oriented"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_reports_unreadable_bounds(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    detections.xyxy = detections.xyxy[:, :3]
+
+    with pytest.raises(AssertionError, match="`xyxy`"):
         assert_native_invariants(detections)
 
 
