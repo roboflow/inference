@@ -1,0 +1,44 @@
+{
+  "version": "1.0",
+  "inputs": [{"type": "WorkflowImage", "name": "image"}],
+  "steps": [
+    {
+      "type": "roboflow_core/roboflow_action_recognition_model@v3",
+      "name": "ar",
+      "images": "$inputs.image",
+      "model_id": "horse-actions/1"
+    },
+    {
+      "type": "roboflow_core/data_aggregator@v2",
+      "name": "summary",
+      "video_reference_image": "$inputs.image",
+      "interval_unit": "end_of_video",
+      "data": {
+        "seconds": "$steps.ar.completed_actions",
+        "events": "$steps.ar.completed_actions",
+        "through": "$steps.ar.predictions",
+        "issues": "$steps.ar.predictions"
+      },
+      "group_by": {"seconds": "class"},
+      "value_field": {
+        "seconds": "duration_s",
+        "through": "analyzed_until_frame",
+        "issues": "has_error"
+      },
+      "aggregation_mode": {
+        "seconds": ["count", "sum", "avg"],
+        "events": ["collect"],
+        "through": ["last"],
+        "issues": ["sum"]
+      }
+    }
+  ],
+  "outputs": [
+    {"type": "JsonField", "name": "count", "selector": "$steps.summary.seconds_count"},
+    {"type": "JsonField", "name": "total_s", "selector": "$steps.summary.seconds_sum"},
+    {"type": "JsonField", "name": "mean_s", "selector": "$steps.summary.seconds_avg"},
+    {"type": "JsonField", "name": "highlights", "selector": "$steps.summary.events_collect"},
+    {"type": "JsonField", "name": "analyzed_until_frame", "selector": "$steps.summary.through_last"},
+    {"type": "JsonField", "name": "frames_with_errors", "selector": "$steps.summary.issues_sum"}
+  ]
+}

@@ -23,7 +23,29 @@ def run_video_processing_with_workflows(
     max_fps: Optional[float] = None,
     save_image_outputs_as_video: bool = True,
     api_key: Optional[str] = None,
+    *,
+    skip_empty_rows: bool = False,
 ) -> None:
+    """Run a local video workflow and report pipeline errors.
+
+    Args:
+        input_video_path (str): Source file.
+        output_directory (str): Destination for artifacts.
+        output_file_type (OutputFileType): Structured result format.
+        workflow_specification (dict, optional): Inline definition.
+        workspace_name (str, optional): Owner of a saved workflow.
+        workflow_id (str, optional): Saved workflow identifier.
+        workflow_version_id (str, optional): Saved workflow version.
+        workflow_parameters (dict, optional): Additional inputs.
+        image_input_name (str): Input receiving each video frame.
+        max_fps (float, optional): Frame sampling cap.
+        save_image_outputs_as_video (bool): Write image outputs to video files.
+        api_key (str, optional): Roboflow credential.
+        skip_empty_rows (bool): Omit JSONL rows with only nulls and images.
+
+    Raises:
+        RuntimeError: If the pipeline reports processing errors.
+    """
     # enabling new behaviour ensuring frame rate will be subsample (needed until
     # this becomes default)
     os.environ["ENABLE_FRAME_DROP_ON_VIDEO_FILE_RATE_LIMITING"] = "True"
@@ -44,6 +66,7 @@ def run_video_processing_with_workflows(
         image_input_name=image_input_name,
         max_fps=max_fps,
         save_image_outputs_as_video=save_image_outputs_as_video,
+        skip_empty_rows=skip_empty_rows,
         api_key=api_key,
     )
 

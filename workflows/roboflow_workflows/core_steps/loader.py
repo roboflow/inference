@@ -5,6 +5,9 @@ from roboflow_workflows.configuration import get_configuration
 from roboflow_workflows.core_steps.analytics.data_aggregator.v1 import (
     DataAggregatorBlockV1,
 )
+from roboflow_workflows.core_steps.analytics.data_aggregator.v2 import (
+    DataAggregatorBlockV2,
+)
 from roboflow_workflows.core_steps.common.oriented import (
     deserialize_native_obb,
     serialise_native_obb,
@@ -1013,12 +1016,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2 import (
         ActionRecognitionModelBlockV2,
     )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3 import (
+        ActionRecognitionModelBlockV3,
+    )
 else:
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v1_tensor import (
         ActionRecognitionModelBlockV1,
     )
     from roboflow_workflows.core_steps.models.roboflow.action_recognition.v2_tensor import (
         ActionRecognitionModelBlockV2,
+    )
+    from roboflow_workflows.core_steps.models.roboflow.action_recognition.v3_tensor import (
+        ActionRecognitionModelBlockV3,
     )
 if ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.models.roboflow.object_detection.v1_tensor import (
@@ -2108,6 +2117,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         OwlV2ModelBlockV1,
         KeypointVisualizationBlockV1,
         DataAggregatorBlockV1,
+        DataAggregatorBlockV2,
         DetectionEventLogBlockV1,
         CSVFormatterBlockV1,
         EmailNotificationBlockV1,
@@ -2137,6 +2147,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         RoboflowMultiLabelClassificationModelBlockV3,
         ActionRecognitionModelBlockV1,
         ActionRecognitionModelBlockV2,
+        ActionRecognitionModelBlockV3,
         RoboflowObjectDetectionModelBlockV2,
         RoboflowObjectDetectionModelBlockV3,
         VLMAsClassifierBlockV2,
