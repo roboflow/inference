@@ -253,6 +253,39 @@ def test_combine_uses_crop_source_dimensions(explicit_first, conflict):
     )
 
 
+@pytest.mark.parametrize("scale", [1e-13, -1e-13])
+def test_combine_matches_rescaled_flip_but_rejects_shifted_boxes(scale):
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.errors import RuntimeInputError
+
+    def upload(name, factor, width):
+        payload = response()
+        flip = np.array([-1, 0, width, 0, 1, 0, 0, 0, 1])
+        payload["perspective_transform"] = (flip * factor).tolist()
+        return deserialize_native_obb(name, payload)
+
+    block = (
+        v1_tensor if ENABLE_TENSOR_DATA_REPRESENTATION else v1
+    ).DetectionsCombineBlockV1()
+    direct = upload("direct", 1, 101)
+    replay = upload("replay", scale, 101)
+    for first, second in ((direct, replay), (replay, direct)):
+        result = serialise_native_obb(block.run(first, second)["predictions"])
+        assert len(result["predictions"]) == 4
+        matrix = np.asarray(result["perspective_transform"]).reshape(3, 3)
+        x, y, w = matrix @ [20, 30, 1]
+        assert (x / w, y / w) == pytest.approx((81, 30))
+
+    shifted = upload("shifted", scale, 102)
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
+        block.run(direct, shifted)
+
+
 def test_combine_accepts_equivalent_projections_after_two_flips():
     from roboflow_workflows.core_steps.classical_cv.image_preprocessing.v1 import (
         _flip_transform,

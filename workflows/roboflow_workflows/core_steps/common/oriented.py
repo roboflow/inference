@@ -515,6 +515,18 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
 
 
 def _same_projection(a, b) -> bool:
+    # A scaled upload can trigger the near-zero pivot fallback for only one
+    # matrix. Scale the smaller one up so the absolute tolerance stays strict.
+    if a[-1] != b[-1]:
+        scale_a, scale_b = np.max(np.abs(a)), np.max(np.abs(b))
+        if scale_a == 0 or scale_b == 0:
+            return False
+
+        if scale_a < scale_b:
+            a = np.multiply(a, scale_b / scale_a)
+        elif scale_b < scale_a:
+            b = np.multiply(b, scale_a / scale_b)
+
     # A tie in the largest coefficient can make equivalent normalized
     # homographies differ by a global sign after floating-point rounding.
     return np.allclose(a, b, rtol=1e-9, atol=1e-12) or np.allclose(
