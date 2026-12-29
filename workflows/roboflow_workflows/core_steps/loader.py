@@ -583,6 +583,9 @@ else:
         Florence2BlockV2,
     )
 
+from roboflow_workflows.core_steps.models.foundation.decision_model.v1 import (
+    DecisionModelBlockV1,
+)
 from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
     FastPlateOCRBlockV1,
 )
@@ -668,6 +671,9 @@ from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v1 import (
 )
 from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v2 import (
     MistralVlmBlockV2,
+)
+from roboflow_workflows.core_steps.models.foundation.mistral_vlm.v3 import (
+    MistralVlmBlockV3,
 )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -2000,6 +2006,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ContrastEqualizationBlockV1,
         CornerVisualizationBlockV1,
         CropVisualizationBlockV1,
+        DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
@@ -2160,6 +2167,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MetaVlmBlockV4,
         MistralVlmBlockV1,
         MistralVlmBlockV2,
+        MistralVlmBlockV3,
         GoogleGemmaBlockV1,
         GoogleGemmaBlockV2,
         GoogleGemmaBlockV3,

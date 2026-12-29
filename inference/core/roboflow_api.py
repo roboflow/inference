@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -308,6 +309,14 @@ def wrap_roboflow_api_errors(
                     )
                     record_error(safe_error)
                     raise safe_error from None
+                except requests.exceptions.InvalidHeader:
+                    # requests puts the header value, which can be the internal
+                    # service secret, in the text of this error.
+                    safe_error = requests.exceptions.InvalidHeader(
+                        "Could not build valid Roboflow API request headers."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 finally:
                     record_api_call(function.__name__, time.perf_counter() - t_start)
 
@@ -387,10 +396,30 @@ def get_roboflow_workspace(api_key: str) -> WorkspaceID:
         params=[("api_key", api_key), ("nocache", "true")],
     )
     api_key_info = _get_from_url(url=api_url)
-    workspace_id = api_key_info.get("workspace")
+    workspace_id = _workspace_from_api_key_info(api_key_info)
     if not workspace_id_is_valid(workspace_id):
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
     return workspace_id
+
+
+def _workspace_from_api_key_info(api_key_info: Any) -> Any:
+    """Read the workspace from the Roboflow API answer to an API key lookup.
+
+    Args:
+        api_key_info: Decoded JSON body of the answer.
+
+    Returns:
+        The ``workspace`` value, or None when the body has none.
+
+    Raises:
+        MalformedRoboflowAPIResponseError: The body is not a JSON object.
+    """
+    if not isinstance(api_key_info, dict):
+        raise MalformedRoboflowAPIResponseError(
+            "Roboflow API answered the API key lookup with something other "
+            "than a JSON object."
+        )
+    return api_key_info.get("workspace")
 
 
 @wrap_roboflow_api_errors_async()
@@ -431,8 +460,15 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                             message=str(error), inner_error=error
                         ) from error
                     raise error
-                response_payload = await response.json()
-                workspace_id = response_payload.get("workspace")
+                try:
+                    response_payload = await response.json()
+                except UnicodeDecodeError:
+                    # A body that is not valid text is a malformed answer,
+                    # like a body that is not valid JSON.
+                    raise MalformedRoboflowAPIResponseError(
+                        "Could not decode JSON response from Roboflow API."
+                    ) from None
+                workspace_id = _workspace_from_api_key_info(response_payload)
                 if not workspace_id_is_valid(workspace_id):
                     raise WorkspaceLoadError(
                         "Empty workspace encountered, check your API key."
@@ -2216,6 +2252,28 @@ def send_inference_results_to_model_monitoring(
     api_key_safe_raise_for_status(response=response)
 
 
+@functools.lru_cache(maxsize=1)
+def sendable_service_secret(raw_secret: str) -> Optional[str]:
+    """Return the secret without surrounding whitespace, or None if not sendable.
+
+    ``requests`` puts a header value it rejects in the text of its error, and
+    ``inference_models`` chains that error, so the value would reach the logs.
+    """
+    secret = raw_secret.strip()
+    if not secret:
+        return None
+    try:
+        requests.utils.check_header_validity((INTERNAL_SERVICE_SECRET_HEADER, secret))
+        secret.encode("latin-1")
+    except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
+        logger.warning(
+            "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
+            "left out of usage and model weights requests"
+        )
+        return None
+    return secret
+
+
 def get_extra_weights_provider_headers(
     countinference: Optional[bool] = None,
     service_secret: Optional[str] = None,
@@ -2227,8 +2285,9 @@ def get_extra_weights_provider_headers(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
+    internal_secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if internal_secret:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = internal_secret
     return build_roboflow_api_headers(explicit_headers=headers)
 
 
