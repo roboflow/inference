@@ -1,0 +1,1 @@
+"""Action recognition event consumers."""
