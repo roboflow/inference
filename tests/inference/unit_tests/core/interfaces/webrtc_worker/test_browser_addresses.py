@@ -1,6 +1,7 @@
 """Offers that hide the browser's address behind a name, in the local worker."""
 
 import asyncio
+import errno
 import socket
 import threading
 from unittest.mock import AsyncMock, MagicMock
@@ -51,6 +52,13 @@ def test_addresses_the_system_knows_are_added(monkeypatch, addresses, added):
 
     candidates = [CANDIDATE.format(host) for host in (BROWSER_NAME, *added)]
     assert offer == OFFER.format("".join(candidates))
+
+
+def test_failed_lookup_keeps_the_offer(monkeypatch):
+    failure = OSError(errno.EBUSY, "Device or resource busy")
+    monkeypatch.setattr(socket, "getaddrinfo", MagicMock(side_effect=failure))
+
+    assert asyncio.run(cpu._add_browser_addresses(NAMED_OFFER)) == NAMED_OFFER
 
 
 def test_slow_lookup_does_not_hold_the_session(monkeypatch):

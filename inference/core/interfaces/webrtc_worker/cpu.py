@@ -31,7 +31,7 @@ async def _look_up_address(name: str) -> Optional[str]:
     lookup = asyncio.get_running_loop().getaddrinfo(name, None, family=socket.AF_INET)
     try:
         results = await asyncio.wait_for(lookup, timeout=ADDRESS_LOOKUP_TIMEOUT_SECONDS)
-    except (socket.gaierror, asyncio.TimeoutError):
+    except OSError:  # includes an unknown name and the timeout
         return None
 
     address = results[0][4][0]
