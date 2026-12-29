@@ -13,6 +13,7 @@ RUN apt update -y && apt install -y \
     libvips-dev \
     cmake \
     rustc \
+    && apt-get purge -y openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements files
@@ -48,7 +49,6 @@ RUN pip3 install \
     -r requirements.transformers.txt \
     -r requirements.easyocr.txt \
     -r requirements.modal.txt \
-    jupyterlab \
     "setuptools~=84.2.1" \
     --upgrade \
     && rm -rf ~/.cache/pip
@@ -98,5 +98,11 @@ ENV CORE_MODEL_SAM3_ENABLED=False
 # orjson has unpatched vulnerabilities (meteorjson replaces it); fail the build if anything installed it.
 RUN --mount=type=bind,source=docker/scripts/verify_no_orjson.py,target=/tmp/verify_no_orjson.py,ro \
     python3 /tmp/verify_no_orjson.py
+
+# The appliance does not start the notebook server (NOTEBOOK_ENABLED is off) and runs no SSH client.
+# Fail the build if either is in the image. git stays: GitPython needs it.
+RUN if command -v ssh || command -v scp || command -v sftp; then echo "an SSH client is in the image" >&2; exit 1; fi \
+    && if pip3 show jupyterlab > /dev/null 2>&1; then echo "jupyterlab is in the image" >&2; exit 1; fi \
+    && git --version
 
 ENTRYPOINT ["/usr/local/bin/run_uvicorn.sh", "cpu_http:app"]
