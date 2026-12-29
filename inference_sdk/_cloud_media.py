@@ -4,10 +4,7 @@ import asyncio
 from urllib.parse import urlsplit
 
 import aiohttp
-from aiortc import (
-    RTCConfiguration,
-    RTCRtpSender,
-)
+from aiortc import RTCConfiguration, RTCRtpSender
 from yarl import URL
 
 from inference_sdk._cloud_ice import _MediaPeer

@@ -112,9 +112,9 @@ class _MediaPeer(RTCPeerConnection):
             port = transport.get_extra_info("sockname")[1]
             # The SDK creates one video-only, RTCP-multiplexed media section.
             lines = [
-                l
-                for l in sdp.splitlines()
-                if not l.startswith(("a=candidate:", "a=end-of-candidates"))
+                line
+                for line in sdp.splitlines()
+                if not line.startswith(("a=candidate:", "a=end-of-candidates"))
             ]
             lines.extend(
                 [
