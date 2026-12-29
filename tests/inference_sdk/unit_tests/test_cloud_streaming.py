@@ -1,7 +1,11 @@
 """Cloud Streaming v1 contract from roboflow/docs a784deb8 and feed behavior."""
 
-from unittest.mock import Mock, patch
+import asyncio
+import inspect
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from urllib.parse import urlsplit
 
+import aiohttp
 import pytest
 import requests
 
@@ -247,8 +251,9 @@ def client(monkeypatch):
         ),
     ],
 )
-def test_v1_operation(client, operation, method, path, args, kwargs, query):
-    with patch("inference_sdk.cloud_streaming.requests.request") as send:
+@pytest.mark.asyncio
+async def test_v1_operation(client, operation, method, path, args, kwargs, query):
+    with patch("requests.Session.request") as send:
         send.return_value.status_code = 200
         send.return_value.json.return_value = {"ok": True}
         assert getattr(client, operation)(*args, **kwargs) == {"ok": True}
@@ -266,6 +271,26 @@ def test_v1_operation(client, operation, method, path, args, kwargs, query):
         allow_redirects=False,
     )
 
+    async_method = getattr(client, operation + "_async")
+    assert inspect.iscoroutinefunction(async_method)
+    assert inspect.signature(async_method) == inspect.signature(
+        getattr(client, operation)
+    )
+    with patch(
+        "aiohttp.request", return_value=_async_response({"ok": True})
+    ) as send_async:
+        assert await async_method(*args, **kwargs) == {"ok": True}
+    expected = {**send.call_args.kwargs, "timeout": aiohttp.ClientTimeout(total=30)}
+    send_async.assert_called_once_with(*send.call_args.args, **expected)
+
+
+def _async_response(payload, status=200):
+    context = MagicMock()
+    context.__aenter__.return_value = Mock(
+        status=status, json=AsyncMock(return_value=payload)
+    )
+    return context
+
 
 def _response(payload, status=200):
     response = Mock(status_code=status)
@@ -274,9 +299,7 @@ def _response(payload, status=200):
 
 
 def test_idempotency_key_and_false_query(client):
-    with patch(
-        "inference_sdk.cloud_streaming.requests.request", return_value=_response({})
-    ) as send:
+    with patch("requests.Session.request", return_value=_response({})) as send:
         client.create_cloud_temporary_source()
         first = send.call_args.kwargs["headers"]["Idempotency-Key"]
         client.create_cloud_video_job("camera", {"modelId": "detector/1"})
@@ -289,7 +312,7 @@ def test_idempotency_key_and_false_query(client):
     "value", ["", ".", "..", "camera/../../elsewhere", "camera\\path"]
 )
 def test_reject_invalid_id(client, value):
-    with patch("inference_sdk.cloud_streaming.requests.request") as send:
+    with patch("requests.Session.request") as send:
         with pytest.raises(ValueError):
             client.get_cloud_video_job(value)
         send.assert_not_called()
@@ -298,7 +321,7 @@ def test_reject_invalid_id(client, value):
 @pytest.mark.parametrize("status", [302, 400, 401, 429, 503])
 def test_error_does_not_include_credentials(client, status):
     with patch(
-        "inference_sdk.cloud_streaming.requests.request",
+        "requests.Session.request",
         return_value=_response({"message": "private-key"}, status),
     ):
         with pytest.raises(CloudStreamingError) as error:
@@ -309,7 +332,7 @@ def test_error_does_not_include_credentials(client, status):
 
 def test_no_automatic_replay_on_timeout(client):
     with patch(
-        "inference_sdk.cloud_streaming.requests.request",
+        "requests.Session.request",
         side_effect=requests.Timeout("private-key"),
     ) as send:
         with pytest.raises(CloudStreamingError) as error:
@@ -325,7 +348,7 @@ def test_feed_cursors_renewal_and_grant_isolation(client):
         "executionGeneration": 2,
     }
     with patch("inference_sdk.cloud_streaming.time.sleep") as sleep, patch(
-        "inference_sdk.cloud_streaming.requests.request",
+        "requests.Session.request",
         side_effect=[
             _response({"retryAfterSeconds": 3}),
             _response(grant),
@@ -343,9 +366,27 @@ def test_feed_cursors_renewal_and_grant_isolation(client):
         events = list(client.iter_live_results("test", after=3))
 
     assert events == [
-        {"type": "gap", "fromSeq": 4, "toSeq": 5},
-        {"type": "result", "seq": 6, "result": {"count": 2}},
-        {"type": "result", "seq": 0, "result": {"count": 0}},
+        {
+            "jobId": "test",
+            "executionGeneration": 2,
+            "type": "gap",
+            "fromSeq": 4,
+            "toSeq": 5,
+        },
+        {
+            "jobId": "test",
+            "executionGeneration": 2,
+            "type": "result",
+            "seq": 6,
+            "result": {"count": 2},
+        },
+        {
+            "jobId": "test",
+            "executionGeneration": 3,
+            "type": "result",
+            "seq": 0,
+            "result": {"count": 0},
+        },
     ]
     sleep.assert_any_call(3)
     calls = send.call_args_list
@@ -354,14 +395,14 @@ def test_feed_cursors_renewal_and_grant_isolation(client):
     assert calls[7].kwargs["params"] is None
     assert calls[-1].args[1].endswith("/next/results/subscribe")
     for call in calls:
-        is_feed = call.args[1].startswith("https://processor.example")
+        is_feed = urlsplit(call.args[1]).hostname == "processor.example"
         token = "feed-only" if is_feed else "private-key"
         assert call.kwargs["headers"] == {"Authorization": f"Bearer {token}"}
 
 
 def test_refuse_plaintext_feed(client):
     with patch(
-        "inference_sdk.cloud_streaming.requests.request",
+        "requests.Session.request",
         return_value=_response(
             {"pollUrl": "http://example.org", "accessToken": "feed"}
         ),
@@ -376,7 +417,7 @@ def test_empty_feed_resubscribes_to_detect_stopped_job(client):
     with patch("inference_sdk.cloud_streaming.time.sleep"), patch(
         "inference_sdk.cloud_streaming.time.monotonic", side_effect=[0, 0, 61]
     ), patch(
-        "inference_sdk.cloud_streaming.requests.request",
+        "requests.Session.request",
         side_effect=[
             _response(grant),
             _response({"cursor": 1, "events": []}),
@@ -387,9 +428,208 @@ def test_empty_feed_resubscribes_to_detect_stopped_job(client):
 
 
 def test_invalid_idempotency_key_does_not_create_job(client):
-    with patch("inference_sdk.cloud_streaming.requests.request") as send:
+    with patch("requests.Session.request") as send:
         with pytest.raises(ValueError):
             client.create_cloud_video_job(
+                "camera", {"workflowUrl": "demo"}, idempotency_key="bad"
+            )
+        send.assert_not_called()
+
+
+_GRANT = {
+    "pollUrl": "https://processor.example/poll?job=test",
+    "accessToken": "feed-only",
+    "executionGeneration": 2,
+}
+
+
+@pytest.mark.asyncio
+async def test_async_feed_resumes_and_tracks_replacements(client):
+    responses = [
+        {"retryAfterSeconds": 3},
+        _GRANT,
+        {"events": [{"count": 4}], "cursor": 7},
+        401,
+        _GRANT,
+        {"events": [{"count": 5}], "cursor": 8},
+        404,
+        {"ended": True, "successorJobId": "new"},
+        {**_GRANT, "executionGeneration": 0},
+        {"events": [{"count": 1}], "cursor": 1},
+        404,
+        {"ended": True},
+    ]
+    with patch("asyncio.sleep") as sleep, patch(
+        "aiohttp.request",
+        side_effect=[
+            _async_response({}, r) if isinstance(r, int) else _async_response(r)
+            for r in responses
+        ],
+    ) as send:
+        events = [
+            event async for event in client.iter_live_results_async("test", after=3)
+        ]
+
+    assert events == [
+        {
+            "jobId": "test",
+            "executionGeneration": 2,
+            "type": "gap",
+            "fromSeq": 4,
+            "toSeq": 5,
+        },
+        {
+            "jobId": "test",
+            "executionGeneration": 2,
+            "type": "result",
+            "seq": 6,
+            "result": {"count": 4},
+        },
+        {
+            "jobId": "test",
+            "executionGeneration": 2,
+            "type": "result",
+            "seq": 7,
+            "result": {"count": 5},
+        },
+        {
+            "jobId": "new",
+            "executionGeneration": 0,
+            "type": "result",
+            "seq": 0,
+            "result": {"count": 1},
+        },
+    ]
+    sleep.assert_any_await(3)
+    calls = send.call_args_list
+    assert calls[2].kwargs["params"] == {"cursor": 4}
+    assert calls[5].kwargs["params"] == {"cursor": 7}
+    assert calls[9].kwargs["params"] is None
+    assert calls[-1].args[1].endswith("/new/results/subscribe")
+    for call in calls:
+        is_feed = urlsplit(call.args[1]).hostname == "processor.example"
+        token = "feed-only" if is_feed else "private-key"
+        assert call.kwargs["headers"] == {"Authorization": f"Bearer {token}"}
+        assert call.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 502, 503, 504])
+async def test_persistent_poll_failure_is_bounded(client, status):
+    with patch("time.sleep") as sleep, patch(
+        "requests.Session.request",
+        side_effect=[_response(_GRANT), _response({}, status)] * 5,
+    ) as send:
+        with pytest.raises(CloudStreamingError, match="5 consecutive") as error:
+            next(client.iter_live_results("job"))
+        assert error.value.status_code == status
+        assert send.call_count == 10
+
+    with patch("asyncio.sleep") as wait, patch(
+        "aiohttp.request",
+        side_effect=[_async_response(_GRANT), _async_response({}, status)] * 5,
+    ) as send_async:
+        with pytest.raises(CloudStreamingError, match="5 consecutive") as error:
+            await anext(client.iter_live_results_async("job"))
+        assert error.value.status_code == status
+        assert send_async.call_count == 10
+
+    assert wait.await_args_list == sleep.call_args_list
+    assert [call.args[0] for call in wait.await_args_list] == (
+        [5, 5, 5, 8] if status == 429 else [1, 2, 4, 8]
+    )
+
+
+def test_successful_poll_resets_retry_budget(client):
+    failures = [_response(_GRANT), _response({}, 403)] * 4
+    with patch("time.sleep"), patch(
+        "requests.Session.request",
+        side_effect=[
+            *failures,
+            _response(_GRANT),
+            _response({"cursor": 0, "events": []}),
+            _response({}, 401),
+            _response({"ended": True}),
+        ],
+    ):
+        assert list(client.iter_live_results("job")) == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_pending_poll_releases_transport_without_stopping_job(client):
+    started = asyncio.Event()
+
+    async def read(**kwargs):
+        started.set()
+        await asyncio.Future()
+
+    poll = _async_response({})
+    poll.__aenter__.return_value.json.side_effect = read
+    with patch("aiohttp.request", side_effect=[_async_response(_GRANT), poll]) as send:
+        task = asyncio.create_task(anext(client.iter_live_results_async("job")))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        poll.__aexit__.assert_awaited_once()
+        assert send.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_async_timeout_is_safe_and_creation_is_not_replayed(client):
+    with patch("aiohttp.request", side_effect=TimeoutError("private-key")) as send:
+        with pytest.raises(CloudStreamingError) as error:
+            await client.create_cloud_video_job_async("camera", {"modelId": "detect/1"})
+        send.assert_called_once()
+        assert "private-key" not in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "detail, expected",
+    [
+        ("a preview job takes one camera", "a preview job takes one camera"),
+        ({"message": "workflowUrl is required"}, "workflowUrl is required"),
+        (
+            {"message": "rtsp://secret@camera", "hint": "private-key"},
+            "Check the request fields",
+        ),
+        ("https://processor.example?key=private-key", "Check the request fields"),
+    ],
+)
+async def test_validation_errors_only_show_safe_details(client, detail, expected):
+    payload = {"error": detail}
+    with patch("requests.Session.request", return_value=_response(payload, 400)):
+        with pytest.raises(CloudStreamingError, match=expected) as sync_error:
+            client.list_cloud_video_jobs()
+
+    with patch("aiohttp.request", return_value=_async_response(payload, 400)):
+        with pytest.raises(CloudStreamingError, match=expected) as async_error:
+            await client.list_cloud_video_jobs_async()
+
+    assert str(sync_error.value) == str(async_error.value)
+    assert "private-key" not in str(sync_error.value)
+    assert "secret" not in str(sync_error.value)
+
+
+@pytest.mark.asyncio
+async def test_async_invalid_grant_never_sends_token(client):
+    with patch(
+        "aiohttp.request",
+        return_value=_async_response(
+            {**_GRANT, "pollUrl": "http://processor.example/poll"}
+        ),
+    ) as send:
+        with pytest.raises(CloudStreamingError, match="invalid live results grant"):
+            await anext(client.iter_live_results_async("job"))
+        send.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_async_invalid_idempotency_key_does_not_create_job(client):
+    with patch("aiohttp.request") as send:
+        with pytest.raises(ValueError):
+            await client.create_cloud_video_job_async(
                 "camera", {"workflowUrl": "demo"}, idempotency_key="bad"
             )
         send.assert_not_called()
