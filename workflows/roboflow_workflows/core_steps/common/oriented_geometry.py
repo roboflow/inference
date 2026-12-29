@@ -146,13 +146,16 @@ def obb_angle(corners: Any) -> np.ndarray:
         (clockwise on screen). This is the angle of the native ``obb`` tuple.
         For a quadrilateral it is the direction of that one edge. A front edge
         of zero length gives 0.0 and an edge pointing left gives ``pi``, also
-        when a coordinate difference is a negative zero.
+        when its y difference is a negative zero or a negative number too small
+        to change the rounded result. ``-pi`` is never returned.
     """
     corners = _as_corners(corners)
     # Adding 0.0 turns -0.0 into +0.0: arctan2(-0.0, -1.0) is -pi, outside the
     # documented interval, and arctan2(-0.0, -0.0) is -pi instead of 0.0.
     front = corners[:, 1] - corners[:, 0] + 0.0
-    return np.arctan2(front[:, 1], front[:, 0])
+    angle = np.arctan2(front[:, 1], front[:, 0])
+    # A tiny negative y next to a negative x also rounds to exactly -pi.
+    return np.where(angle == -np.pi, np.pi, angle)
 
 
 def quad_area(corners: Any) -> np.ndarray:
@@ -284,11 +287,20 @@ def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
         An ``sv.CompactMask`` with N masks for an image of ``image_hw``.
 
     Raises:
-        ValueError: If ``image_hw`` is not a pair of positive integers.
+        ValueError: If ``image_hw`` is not a pair of positive integers (Python
+            or NumPy integers; a float is rejected, also a whole one).
     """
+    image_hw = tuple(image_hw)
+    if len(image_hw) != 2 or any(
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (int, np.integer))
+        or value <= 0
+        for value in image_hw
+    ):
+        raise ValueError(
+            f"`image_hw` must be a pair of positive integers; got {image_hw}."
+        )
     height, width = (int(value) for value in image_hw)
-    if height <= 0 or width <= 0:
-        raise ValueError(f"`image_hw` must be positive; got {(height, width)}.")
     corners = _as_corners(corners)
     if not len(corners):
         return sv.CompactMask.from_dense(
@@ -471,7 +483,7 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     points = _host_float64(corners_stack)
     if points.size == 0:
         raise ValueError("`corners_stack` must hold at least one point.")
-    if points.shape[-1] != 2 or points.ndim not in (2, 3):
+    if points.ndim not in (2, 3) or points.shape[-1] != 2:
         raise ValueError(
             "`corners_stack` must have shape (M, 4, 2) or (K, 2); "
             f"got {points.shape}."

@@ -5,7 +5,11 @@ import numpy as np
 import pytest
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common.oriented import CORNERS
+from roboflow_workflows.core_steps.common.oriented import (
+    CORNERS,
+    native_corners,
+    native_obb_from_inference,
+)
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     corners_to_masks,
     corners_to_xyxy,
@@ -120,6 +124,64 @@ def test_obb_angle_stays_in_its_interval_for_negative_zero() -> None:
     assert angles[1] == 0.0 and not np.signbit(angles[1])
     assert obb_angle(np.array([box(50, 50, 30, 10, 180)]))[0] == pytest.approx(math.pi)
     assert ((-math.pi < angles) & (angles <= math.pi)).all()
+
+
+def test_obb_angle_never_returns_minus_pi_for_a_tiny_negative_y() -> None:
+    # corner0 -> corner1 points left and ends 1e-20 px above its start:
+    # arctan2(-1e-20, -1.0) rounds to exactly -pi.
+    leftward = [[1.0, 0.0], [0.0, -1e-20], [0.0, 1.0], [1.0, 1.0]]
+    assert math.atan2(-1e-20, -1.0) == -math.pi
+
+    assert obb_angle(np.array([leftward]))[0] == math.pi
+
+
+@pytest.mark.parametrize("angle", [-math.pi, math.pi])
+def test_obb_angle_of_native_corners_at_both_ends_of_the_interval(
+    angle: float,
+) -> None:
+    # Corners as the native rotation formula builds them from an `obb` tuple.
+    detections = native_obb_from_inference(
+        {
+            "task_type": "oriented-object-detection",
+            "image": {"width": 400, "height": 300},
+            "class_heading": {"forklift": True},
+            "predictions": [
+                {
+                    "obb": [0.0, 0.0, 120.0, 40.0, angle],
+                    "confidence": 0.9,
+                    "class_id": 0,
+                    "heading": True,
+                    "detection_id": "forklift-0",
+                    "class": "forklift",
+                }
+            ],
+        }
+    )
+
+    assert obb_angle(native_corners(detections))[0] == math.pi
+
+
+def test_obb_angle_results_lie_in_the_documented_interval() -> None:
+    rng = np.random.default_rng(11)
+    tiny = [-1e-20, -1e-300, -5e-324, -0.0, 0.0, 5e-324, 1e-20]
+    # Front edges that point left, with every tiny y difference, and edges at
+    # exact multiples of 45 degrees, where rounding lands on the interval ends.
+    leftward = [
+        [[length, 0.0], [0.0, y], [0.0, 1.0], [length, 1.0]]
+        for length in (1e-3, 1.0, 120.0, 1e6)
+        for y in tiny
+    ]
+    stepped = [box(0, 0, 120, 40, degrees) for degrees in range(-720, 721, 45)]
+    boxes = np.concatenate(
+        (random_boxes(2000, seed=5), np.array(leftward), np.array(stepped))
+    )
+    boxes = np.concatenate((boxes, boxes + rng.uniform(-1e6, 1e6, (len(boxes), 1, 2))))
+
+    angles = obb_angle(boxes)
+
+    assert ((-math.pi < angles) & (angles <= math.pi)).all()
+    assert (angles != -math.pi).all()
+    assert angles[2000 : 2000 + len(leftward)].tolist() == [math.pi] * len(leftward)
 
 
 @pytest.mark.parametrize("origin", [1e4, 1e6, 1e8, -1e8, 1e12, -1e12])
@@ -598,9 +660,40 @@ def test_masks_work_as_detections_mask_for_the_repo_annotators() -> None:
     assert len(detections[np.array([1])].mask) == 1  # filtering keeps the masks
 
 
-def test_masks_reject_a_non_positive_image_size() -> None:
-    with pytest.raises(ValueError, match="positive"):
-        corners_to_masks(TILTED, (0, 10))
+@pytest.mark.parametrize(
+    "image_hw",
+    [
+        (0, 10),
+        (0, 5),
+        (10, -1),
+        (1.9, 2.1),
+        (math.nan, 2),
+        (2, math.inf),
+        (300.0, 400.0),
+        (np.float64(300.0), 400),
+        (True, 5),
+        (300,),
+        (300, 400, 3),
+    ],
+)
+@pytest.mark.parametrize("corners", [TILTED, EMPTY, []])
+def test_masks_reject_an_image_size_that_is_not_two_positive_integers(
+    image_hw, corners
+) -> None:
+    # A fractional size used to be truncated: (1.9, 2.1) gave a 1x2 mask.
+    with pytest.raises(ValueError, match="pair of positive integers"):
+        corners_to_masks(corners, image_hw)
+
+
+@pytest.mark.parametrize(
+    "image_hw",
+    [(300, 400), [300, 400], (np.int64(300), np.int32(400)), np.array([300, 400])],
+)
+def test_masks_accept_python_and_numpy_integers(image_hw) -> None:
+    masks = corners_to_masks(TILTED, image_hw)
+
+    assert masks.shape == (1, 300, 400)
+    assert corners_to_masks(EMPTY, image_hw).shape == (0, 300, 400)
 
 
 # ---------------------------------------------------------------- grow, move
@@ -859,4 +952,15 @@ def test_min_area_obb_keeps_the_area_of_a_thin_box() -> None:
 )
 def test_min_area_obb_rejects_no_points_and_non_finite_points(broken) -> None:
     with pytest.raises(ValueError):
+        min_area_obb(broken)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [0, 1.5, np.float64(3.0), [1, 2, 3], np.zeros((2, 2, 4, 2)), torch.tensor(2.0)],
+)
+def test_min_area_obb_rejects_a_scalar_and_other_wrong_shapes(broken) -> None:
+    # A scalar used to raise IndexError: its shape was indexed before its rank
+    # was checked.
+    with pytest.raises(ValueError, match=r"shape \(M, 4, 2\) or \(K, 2\)"):
         min_area_obb(broken)
