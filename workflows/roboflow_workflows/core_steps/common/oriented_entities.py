@@ -101,7 +101,7 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
             "Row-major 3x3 matrix from original image coordinates to prediction coordinates. "
             "To draw boxes on the original image, apply the inverse to each corner [x, y, 1] "
             "and divide by the third component. "
-            "Image preprocessing maps pixel centers using zero-based OpenCV coordinates. "
+            "Box coordinates use pixel edges, so a full-width box spans x = 0 to x = width. "
             "An explicit null means the original image coordinates cannot be recovered."
         ),
     )
