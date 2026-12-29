@@ -1,4 +1,3 @@
-# webrtc worker
-POST /initialise_webrtc_worker
+# WebRTC worker heartbeat routes, not ported
 POST /webrtc/session/heartbeat
 POST /webrtc/session/heartbeat/end
