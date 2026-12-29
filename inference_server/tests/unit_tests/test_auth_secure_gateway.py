@@ -112,12 +112,19 @@ def test_direct_lookup_redirect_is_backend_unavailable_and_not_cached(
     assert "k1" not in caplog.text
 
 
-def test_redirect_without_secret_is_a_rejection(no_gateway, monkeypatch):
+def test_redirect_without_secret_is_a_backend_failure(no_gateway, monkeypatch):
+    # Redirects are followed here, so a 3xx arrives only when it names no
+    # Location: an unusable answer, not a rejected key.
     monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
     session = RecordingSession(response=_FakeResp(301))
     monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
 
-    assert asyncio.run(auth_mod.validate_api_key("k1")) == (False, None)
+    with pytest.raises(AuthBackendUnavailable) as raised:
+        asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert raised.value.status_code == 502
+    assert auth_mod._cache == {}
+    assert "allow_redirects" not in session.requests[0][1]
 
 
 def test_wrapped_lookup_never_sends_internal_service_secret(
