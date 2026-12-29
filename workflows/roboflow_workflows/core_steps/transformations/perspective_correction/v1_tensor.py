@@ -70,6 +70,7 @@ from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
     WorkflowImageData,
+    pixel_edges_transform,
 )
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -1013,6 +1014,8 @@ def _correct_native_detections(
     box (and mask, if instance segmentation) through the perspective transform and
     rebuild a native ``Detections`` / ``InstanceDetections``. Per-box keypoint
     coordinates carried in ``bboxes_metadata`` are warped in place."""
+    if (detections.image_metadata or {}).get(NATIVE_OBB):
+        perspective_transformer = pixel_edges_transform(perspective_transformer)
     is_instance_segmentation = isinstance(detections, InstanceDetections)
     number_of_detections = len(detections)
     xyxy_numpy = _native_detections_xyxy_numpy(detections)

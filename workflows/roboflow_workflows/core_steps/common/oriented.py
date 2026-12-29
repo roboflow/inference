@@ -25,6 +25,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
+_MAX_TRANSFORM_COEFFICIENT = 1e12
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
 _NATIVE_FRAME_KEYS = (
@@ -207,9 +208,20 @@ def native_obb_from_inference(response):
         if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
             raise ValueError("perspective_transform must contain nine finite numbers.")
 
+        # Bound both the uploaded values and the scale used for subsequent warps.
+        if np.max(np.abs(coefficients)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "perspective_transform coefficients exceed the magnitude limit."
+            )
+
         transform = compose_perspective_transform(
             coefficients.reshape(3, 3), previous=None
         )
+        if np.max(np.abs(transform)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "Normalized perspective_transform exceeds the magnitude limit."
+            )
+
         # Normalization can underflow a coefficient. Check the matrix we return.
         # A one-pixel perspective output can be singular and still carry zero boxes.
         if rows and any(

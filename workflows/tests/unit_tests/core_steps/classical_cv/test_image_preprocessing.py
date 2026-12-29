@@ -256,7 +256,7 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(
     # The synthetic object tracks the transformed pixels, like a detector would.
     ys, xs = np.indices(image.numpy_image.shape[:2])
     mask = image.numpy_image[:, :, 0]
-    x, y = np.average(xs, weights=mask), np.average(ys, weights=mask)
+    x, y = np.average(xs + 0.5, weights=mask), np.average(ys + 0.5, weights=mask)
     predictions = native_obb_from_inference(
         {
             "task_type": "oriented-object-detection",
@@ -293,7 +293,7 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(
         assert row["parent_id"] == parent_id
         projection = np.asarray(envelope["perspective_transform"]).reshape(3, 3)
         sx, sy, w = np.linalg.solve(projection, [*row["obb"][:2], 1])
-        assert (sx / w, sy / w) == pytest.approx((7.5, 6.5))
+        assert (sx / w, sy / w) == pytest.approx((8, 7))
 
 
 def _case_image(case: str) -> np.ndarray:
@@ -570,3 +570,38 @@ def test_tensor_flip_on_mps_device(monkeypatch) -> None:
     # then
     assert result.tensor_image.device.type == "mps"
     assert np.array_equal(result.numpy_image, reference)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_horizontal_flip_maps_full_width_box_to_image_edges(tensor):
+    pixels = np.zeros((80, 640, 3), dtype=np.uint8)
+    if tensor:
+        torch, block = _tensor_preprocessing_imports()
+        _, image = _paired_images(torch, pixels)
+        flipped = _run_tensor(block, image, task_type="flip", flip_type="horizontal")
+    else:
+        flipped = _run_v1(
+            _numpy_born_image(pixels), task_type="flip", flip_type="horizontal"
+        )
+
+    matrix = np.asarray(flipped.perspective_transform).reshape(3, 3)
+    np.testing.assert_allclose(matrix, [[-1, 0, 640], [0, 1, 0], [0, 0, 1]])
+    edges = np.linalg.solve(matrix, [[640, 0], [0, 80], [1, 1]])
+    np.testing.assert_allclose(edges[:2] / edges[2], [[0, 640], [0, 80]])
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_new_canvas_does_not_inherit_resize_mapping(tensor):
+    source = _numpy_born_image(np.zeros((158, 202, 3), dtype=np.uint8))
+    resized = _run_v1(source, task_type="resize", width=101, height=79)
+    assert resized.perspective_transform == pytest.approx(
+        (0.5, 0, 0, 0, 0.5, 0, 0, 0, 1)
+    )
+    canvas = (
+        {"tensor_image": source.tensor_image}
+        if tensor
+        else {"numpy_image": source.numpy_image}
+    )
+    grid = WorkflowImageData.copy_and_replace(resized, **canvas)
+    assert grid.source_projection_unavailable
+    assert grid.perspective_transform is None

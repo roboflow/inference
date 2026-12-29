@@ -1474,7 +1474,8 @@ def test_perspective_correction_maps_cropped_predictions_to_the_source_image(
 
 
 @pytest.mark.parametrize("tensor", [False, True])
-def test_combine_after_warp_uses_the_new_canvas_in_either_order(tensor):
+@pytest.mark.parametrize("calibration", [False, True])
+def test_combine_after_warp_uses_the_new_canvas_in_either_order(tensor, calibration):
     from roboflow_workflows.core_steps.common.utils import (
         attach_parents_coordinates_to_sv_detections,
     )
@@ -1495,7 +1496,7 @@ def test_combine_after_warp_uses_the_new_canvas_in_either_order(tensor):
     calibrated = WorkflowImageData(
         parent_metadata=ImageParentMetadata("image"),
         numpy_image=pixels,
-        source_projection_unavailable=True,
+        source_projection_unavailable=calibration,
     )
     crop = WorkflowImageData.create_crop(
         origin_image_data=calibrated,
@@ -1536,10 +1537,15 @@ def test_combine_after_warp_uses_the_new_canvas_in_either_order(tensor):
         combined = combine.run(first, second)["predictions"]
         output = serialise_native_obb(to_root(combined))
         assert output["image"] == {"width": 201, "height": 157}
-        assert output["perspective_transform"] is None
+        if calibration:
+            assert output["perspective_transform"] is None
+        else:
+            assert output["perspective_transform"] == pytest.approx(
+                (2, 0, -40.5, 0, 2, -22.5, 0, 0, 1)
+            )
         centers = sorted(row["obb"][:2] for row in output["predictions"])
         np.testing.assert_allclose(
-            centers, [[40.25, 30.75], [70, 50], [80.5, 61.5], [140, 100]]
+            centers, [[40.25, 30.75], [70, 50], [80, 61], [139.5, 99.5]]
         )
 
 
@@ -1582,9 +1588,30 @@ class FixtureModel:
         return [payload]
 
 
+@pytest.mark.parametrize("bottom_right", [0, 1e-16])
+def test_native_obb_normalizes_near_zero_pivot_without_dividing_by_it(bottom_right):
+    payload = response()
+    payload["perspective_transform"] = [2, 0, 0, 0, 1, 1, 0, 1, bottom_right]
+    result = native_obb_from_inference(payload)
+    assert result.metadata["perspective_transform"] == pytest.approx(
+        [1, 0, 0, 0, 0.5, 0.5, 0, 0.5, bottom_right / 2]
+    )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("scale,pivot", [(1e200, 1), (1e10, 1e-4)])
+def test_native_obb_limits_uploaded_and_normalized_coefficients(empty, scale, pivot):
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    payload["perspective_transform"] = [scale, 0, 0, 0, scale, 0, 0, 0, pivot]
+    with pytest.raises(ValueError, match="magnitude limit"):
+        native_obb_from_inference(payload)
+
+
 def test_native_obb_rejects_transform_that_becomes_singular_when_normalized():
     payload = response()
-    payload["perspective_transform"] = [1e200, 0, 0, 0, 1e200, 0, 0, 0, 1e-200]
+    payload["perspective_transform"] = [1e10, 0, 0, 0, 1e10, 0, 0, 0, 1e-316]
     with pytest.raises(ValueError, match="invertible"):
         native_obb_from_inference(payload)
 
@@ -1661,7 +1688,7 @@ def test_native_resize_json_maps_prediction_back_to_original_canvas(empty):
     x, y = boxes["predictions"][0]["obb"][:2]
     assert (x, y) == pytest.approx((40.25, 30.75))
     sx, sy, w = np.linalg.solve(transform, [x, y, 1])
-    assert (sx / w, sy / w) == pytest.approx((81, 62))
+    assert (sx / w, sy / w) == pytest.approx((80.5, 61.5))
 
 
 @pytest.mark.parametrize("fisheye", [False, True])
@@ -1824,7 +1851,17 @@ def test_native_camera_calibration_preserves_local_boxes_without_a_source_mappin
     )
     if not isinstance(local, sv.Detections):
         other = native_obb_to_tensor(other)
-    # Equal parent IDs and dimensions do not make two unprojectable carriers the same frame.
+    assert merge_native_semantics(local, other) == response()["class_heading"]
+
+    # A new calibration with the same dimensions still creates a different frame.
+    independent = WorkflowImageData.copy_and_replace(
+        image, numpy_image=image.numpy_image.copy(), source_projection_unavailable=True
+    )
+    other = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), independent
+    )
+    if not isinstance(local, sv.Detections):
+        other = native_obb_to_tensor(other)
     from roboflow_workflows.errors import RuntimeInputError
 
     with pytest.raises(

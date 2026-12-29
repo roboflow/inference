@@ -18,6 +18,7 @@ from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
     WorkflowImageData,
+    pixel_edges_transform,
 )
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -740,6 +741,7 @@ def correct_detections(
         Warped predictions; native outputs retain policy and destination dimensions.
     """
     if detections.metadata.get(NATIVE_OBB):
+        perspective_transformer = pixel_edges_transform(perspective_transformer)
         detections = detections[:]
         source_metadata = detections.metadata
         detections.metadata = dict(source_metadata)

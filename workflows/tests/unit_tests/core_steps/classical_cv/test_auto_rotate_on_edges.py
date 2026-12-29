@@ -466,8 +466,8 @@ class TestDownscaleMaxDimension:
             1,
         ]
         mapped = np.asarray(output["image"].perspective_transform).reshape(3, 3) @ [
-            103,
-            95,
+            103.5,
+            95.5,
             1,
         ]
-        np.testing.assert_allclose(mapped[:2] / mapped[2], expected)
+        np.testing.assert_allclose(mapped[:2] / mapped[2], expected + 0.5)

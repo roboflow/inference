@@ -40,9 +40,6 @@ for contributor and maintainer responsibilities.
   used by the returned boxes. Projected detections include `original_image`
   when the original dimensions are known. To draw boxes on the original
   image, apply the inverse of `perspective_transform` to each corner.
-- In legacy local tensor execution, the Object Detection Model block now
-  rejects oriented models because it cannot preserve box angles. Use the
-  Oriented Object Detection Model block instead.
 - After Camera Calibration or Stability AI Outpainting, an explicit null
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
@@ -60,19 +57,15 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Engine `1.22.0` records oriented box mappings in pixel-edge coordinates.
+  A full-width box spans 0 to the image width, including after a flip.
+  When a block changes the canvas size without supplying a mapping,
+  `perspective_transform` is null. Copies that preserve the same pixel
+  grid can still be combined even when the original mapping is unknown.
 - After Camera Calibration, resizing or warping a crop starts a new coordinate
   system for oriented boxes. Detections Combine now returns the same box
   positions in either input order when combining corrected predictions with
   new detections on the warped image.
-- **Breaking change**. A Workflow can compile when an output allows several
-  prediction types or uses a wildcard. If that output sends oriented detections
-  to a block input that does not support them, execution now raises
-  `RuntimeInputError`. This includes serialized predictions. Dictionary inputs
-  can still read the response as data.
-  For example, Detections Filter could previously pass oriented detections to
-  Bounding Box Visualization, Label Visualization, Byte Tracker or Detection
-  Offset. Use Oriented Box Visualization to draw rotated boxes. For other
-  operations, choose a block that accepts oriented detections.
 
 ## `0.9.0`
 
