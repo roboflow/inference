@@ -434,6 +434,41 @@ def test_frame_number_going_backwards_resets_ring(rings) -> None:
     assert block.telemetry()["camera-1"]["resets"] == 1
 
 
+def test_wall_clock_going_backwards_resets_ring(rings) -> None:
+    # given - frame numbers keep counting while the host clock steps back an hour
+    block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
+    after = datetime.now()
+    before = after + timedelta(hours=1)
+    _run(block, _image(10, frame_timestamp=before))
+
+    # when
+    (anchor,) = _run(block, _image(11, frame_timestamp=after))
+
+    # then
+    assert len(rings.rings) == 2
+    old_ring, new_ring = rings.rings
+    assert old_ring.retired_with == PARTIAL_RESET
+    assert [n for _, n, _ in new_ring.submitted] == [11]
+    anchor.capture(1.0, 1.0)
+    assert old_ring.captures == []
+    assert len(new_ring.captures) == 1
+    assert block.telemetry()["camera-1"]["resets"] == 1
+
+
+def test_small_backward_timestamp_step_keeps_ring(rings) -> None:
+    # given
+    block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
+    now = datetime.now()
+
+    # when
+    _run(block, _image(1, frame_timestamp=now))
+    _run(block, _image(2, frame_timestamp=now - timedelta(seconds=0.5)))
+
+    # then
+    assert len(rings.rings) == 1
+    assert [n for _, n, _ in rings.rings[0].submitted] == [1, 2]
+
+
 def test_resolution_change_resets_ring(rings) -> None:
     # given
     block = VideoClipRecorderBlockV1(host_manages_block_lifecycle=True)
