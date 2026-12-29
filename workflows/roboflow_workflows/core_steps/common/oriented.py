@@ -17,6 +17,7 @@ from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_xy
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     PERSPECTIVE_TRANSFORM_KEY,
+    PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
 )
@@ -26,6 +27,9 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
+# The value other detection carriers keep under ``prediction_type``. For native
+# oriented detections it equals the task type of the response.
+NATIVE_OBB_PREDICTION_TYPE = "oriented-object-detection"
 _MAX_TRANSFORM_COEFFICIENT = 1e12
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
@@ -190,6 +194,12 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
+            # One value per row, as ordinary detection blocks keep it. Every
+            # producer of native detections goes through this function, so two
+            # carriers always agree on this column when they are merged.
+            PREDICTION_TYPE_KEY: np.asarray(
+                [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
+            ),
         },
         metadata={
             NATIVE_OBB: True,
@@ -407,6 +417,8 @@ def native_obb_to_tensor(detections):
 
     detections = _native_obb_to_sv(detections)
     metadata = dict(detections.metadata)
+    # Tensor carriers keep the prediction type once per image, in the header.
+    metadata.setdefault(PREDICTION_TYPE_KEY, NATIVE_OBB_PREDICTION_TYPE)
     metadata["class_names"] = (
         {
             int(c): str(n)

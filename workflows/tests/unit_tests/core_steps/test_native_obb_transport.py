@@ -2334,3 +2334,215 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
         "oriented_object_detection_prediction kind and the "
         "Oriented Object Detection model block."
     )
+
+
+PREDICTION_TYPE = "oriented-object-detection"
+
+
+def _prediction_types(carrier):
+    """Read the prediction type the way consumers of each carrier read it."""
+    if isinstance(carrier, sv.Detections):
+        return carrier.data["prediction_type"].tolist()
+    return carrier.image_metadata["prediction_type"]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_native_carrier_states_its_prediction_type(empty):
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    rows = len(payload["predictions"])
+
+    transport = native_obb_from_inference(payload)
+    tensor = native_obb_to_tensor(transport)
+
+    # NumPy carriers keep one value per row, as ordinary detection blocks do.
+    assert _prediction_types(transport) == [PREDICTION_TYPE] * rows
+    assert transport.data["prediction_type"].shape == (rows,)
+    # The NumPy header stays as it was: sv.Detections.merge compares headers.
+    assert "prediction_type" not in transport.metadata
+    # Tensor carriers keep one value per image, in the header.
+    assert _prediction_types(tensor) == PREDICTION_TYPE
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_prediction_type_and_inference_id_stay_out_of_serialized_output(tensor, empty):
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedWorkflowInferenceResponse,
+    )
+
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    transport = native_obb_from_inference({**payload, "inference_id": "inference-1"})
+    if tensor:
+        transport = native_obb_to_tensor(transport)
+
+    serialized = serialise_native_obb(transport)
+
+    # The wire format of oriented detections is exactly what it was.
+    assert set(serialized) == {"predictions", "image", "task_type", "class_heading"}
+    assert [set(row) for row in serialized["predictions"]] == [
+        {"class", "class_id", "confidence", "heading", "detection_id", "obb"}
+    ] * len(payload["predictions"])
+    assert serialized["image"] == payload["image"]
+    assert serialized["class_heading"] == payload["class_heading"]
+    for row, source in zip(serialized["predictions"], payload["predictions"]):
+        assert row["obb"] == pytest.approx(source["obb"])
+        assert {key: value for key, value in row.items() if key != "obb"} == {
+            key: value for key, value in source.items() if key != "obb"
+        }
+    OrientedWorkflowInferenceResponse.model_validate(serialized)
+
+
+def test_native_model_block_output_states_its_prediction_type(monkeypatch):
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    class FakeClient:
+        def __init__(self, api_url, api_key):
+            pass
+
+        def select_api_v1(self):
+            pass
+
+        def select_api_v0(self):
+            pass
+
+        def configure(self, configuration):
+            pass
+
+        def infer(self, images, model_id):
+            return [response(), {**response(), "predictions": []}]
+
+    monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
+    images = [
+        WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id=f"image-{index}"),
+            numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+        )
+        for index in range(2)
+    ]
+    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+        model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
+    )
+
+    outputs = block.run(
+        images,
+        model_id="workspace/project/1",
+        confidence=0.4,
+        max_detections=300,
+        class_filter=None,
+    )
+
+    # The block has one output; nothing was added next to `predictions`.
+    assert [set(output) for output in outputs] == [{"predictions"}] * 2
+    full, empty = (output["predictions"] for output in outputs)
+    if v1.ENABLE_TENSOR_DATA_REPRESENTATION:
+        assert _prediction_types(full) == _prediction_types(empty) == PREDICTION_TYPE
+    else:
+        assert _prediction_types(full) == [PREDICTION_TYPE] * 2
+        assert _prediction_types(empty) == []
+    assert len(serialise_native_obb(full)["predictions"]) == 2
+    assert serialise_native_obb(empty)["predictions"] == []
+
+
+def test_combine_model_output_with_vlm_output_keeps_working():
+    """Detections Combine needs equal columns: every producer states the type."""
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
+        decode_oriented_detections,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    model = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response()), image
+    )
+    module = v1
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        model = native_obb_to_tensor(model)
+        module = v1_tensor
+    answer = json.dumps(
+        {
+            "oriented_detections": [
+                {
+                    "label": "plane",
+                    "cx": 50.0,
+                    "cy": 40.0,
+                    "length": 20.0,
+                    "width": 10.0,
+                    "angle_deg": 15.0,
+                }
+            ]
+        }
+    )
+    error_status, vlm = decode_oriented_detections(
+        answer,
+        image=image,
+        labels=["plane", "stone"],
+        class_heading={"plane": True, "stone": False},
+        upload_width=101,
+        upload_height=79,
+    )
+    assert error_status is False
+
+    for first, second in ((model, vlm), (vlm, model)):
+        combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+        rows = serialise_native_obb(combined)["predictions"]
+        assert sorted(row["class"] for row in rows) == ["plane", "plane", "stone"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_perspective_correction_keeps_the_native_prediction_type(tensor):
+    from roboflow_workflows.core_steps.transformations.perspective_correction import (
+        v1,
+        v1_tensor,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    predictions = native_obb_from_inference(response())
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("pixels"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    module = v1_tensor if tensor else v1
+
+    [result] = module.PerspectiveCorrectionBlockV1().run(
+        images=[image],
+        predictions=[native_obb_to_tensor(predictions) if tensor else predictions],
+        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
+        transformed_rect_width=101,
+        transformed_rect_height=79,
+        extend_perspective_polygon_by_detections_anchor="",
+        warp_image=True,
+    )
+
+    corrected = result["corrected_coordinates"]
+    assert _prediction_types(corrected) == (
+        PREDICTION_TYPE if tensor else [PREDICTION_TYPE] * 2
+    )
+    assert len(serialise_native_obb(corrected)["predictions"]) == 2
