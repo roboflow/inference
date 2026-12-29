@@ -8,10 +8,12 @@ Conventions
   front axis. A box is normally a rectangle; after a perspective warp it can be
   any convex quadrilateral, so every function says what it does for one.
 * Inputs may be NumPy arrays, nested sequences or ``torch.Tensor`` objects on any
-  device. Tensors are copied to host memory first: in tensor mode the corners
-  already live host-side (NumPy arrays inside ``bboxes_metadata``), so there is no
-  device implementation. Every function returns NumPy ``float64`` arrays, except
-  ``corners_to_masks`` (an ``sv.CompactMask``). Inputs are never modified.
+  device and of any real dtype (``bfloat16`` and tensors that require gradients
+  included). Tensors are detached, moved to host memory and converted to
+  ``float64`` first: in tensor mode the corners already live host-side (NumPy
+  arrays inside ``bboxes_metadata``), so there is no device implementation. Every
+  function returns NumPy ``float64`` arrays, except ``corners_to_masks`` (an
+  ``sv.CompactMask``). Inputs are never modified.
 * An empty input (``N == 0``; any array with zero elements) is accepted
   everywhere and yields an empty result of the documented shape. Any other shape
   raises ``ValueError``.
@@ -37,17 +39,18 @@ function               result          degenerate boxes and non-finite values
 ``corners_to_masks``   N masks         the pixels the outline touches (a line or
                                        one pixel); a non-finite box gives an
                                        all-False mask
-``grow_obb``           ``(N, 4, 2)``   a box with a zero-length side, parallel
-                                       axes or non-finite corners is returned
-                                       unchanged
+``grow_obb``           ``(N, 4, 2)``   a box with a zero-length edge (any of the
+                                       four), parallel axes or non-finite corners
+                                       is returned unchanged
 ``translate_obb``      ``(N, 4, 2)``   plain addition; NaN or inf propagate
-``min_area_obb``       ``(4, 2)``      a point or a line gives a zero-area
-                                       rectangle; no points or non-finite points
-                                       raise ``ValueError``
+``min_area_obb``       ``(4, 2)``      a point or collinear points give a
+                                       collapsed rectangle whose ``quad_area`` is
+                                       exactly 0.0; no points or non-finite
+                                       points raise ``ValueError``
 =====================  ==============  ==========================================
 """
 
-from typing import Any, Tuple, Union
+from typing import Any, Optional, Tuple, Union
 
 import cv2
 import numpy as np
@@ -65,12 +68,25 @@ _ANCHOR_SIGNS = {
     sv.Position.BOTTOM_RIGHT: (1.0, 1.0),
 }
 _INT32_LIMIT = float(2**31 - 1)
+# Points are collinear when none lies farther from the line through the two
+# extreme points than this fraction of the distance between those two points.
+_COLLINEAR_RELATIVE_TOLERANCE = 1e-9
+
+
+def _host_float64(value: Any) -> np.ndarray:
+    """Convert an array, a nested sequence or a tensor to a host ``float64`` array.
+
+    A tensor is detached and moved to host memory, then converted to ``float64``
+    before ``.numpy()``: NumPy has no ``bfloat16``, and a tensor that requires
+    gradients cannot be converted directly.
+    """
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().double().numpy()
+    return np.asarray(value, dtype=np.float64)
 
 
 def _as_corners(corners: Any, *, name: str = "corners") -> np.ndarray:
-    if hasattr(corners, "detach"):
-        corners = corners.detach().cpu().numpy()
-    result = np.asarray(corners, dtype=np.float64)
+    result = _host_float64(corners)
     if result.size == 0:
         return np.empty((0, 4, 2), dtype=np.float64)
     if result.ndim != 3 or result.shape[1:] != (4, 2):
@@ -79,9 +95,7 @@ def _as_corners(corners: Any, *, name: str = "corners") -> np.ndarray:
 
 
 def _per_box(value: Any, count: int, *, name: str) -> np.ndarray:
-    if hasattr(value, "detach"):
-        value = value.detach().cpu().numpy()
-    result = np.asarray(value, dtype=np.float64)
+    result = _host_float64(value)
     if result.ndim > 1 or (result.ndim == 1 and result.shape[0] not in (1, count)):
         raise ValueError(
             f"`{name}` must be a number or one number per box ({count}); "
@@ -130,10 +144,14 @@ def obb_angle(corners: Any) -> np.ndarray:
         Array ``(N,)`` of angles in radians, in ``(-pi, pi]``: the direction of
         ``corner0 -> corner1``, measured from the +x axis towards the +y axis
         (clockwise on screen). This is the angle of the native ``obb`` tuple.
-        For a quadrilateral it is the direction of that one edge.
+        For a quadrilateral it is the direction of that one edge. A front edge
+        of zero length gives 0.0 and an edge pointing left gives ``pi``, also
+        when a coordinate difference is a negative zero.
     """
     corners = _as_corners(corners)
-    front = corners[:, 1] - corners[:, 0]
+    # Adding 0.0 turns -0.0 into +0.0: arctan2(-0.0, -1.0) is -pi, outside the
+    # documented interval, and arctan2(-0.0, -0.0) is -pi instead of 0.0.
+    front = corners[:, 1] - corners[:, 0] + 0.0
     return np.arctan2(front[:, 1], front[:, 0])
 
 
@@ -147,11 +165,18 @@ def quad_area(corners: Any) -> np.ndarray:
         Array ``(N,)`` of non-negative areas in square pixels. Exact for any
         simple quadrilateral in either winding order. A self-intersecting
         ("bow-tie") quadrilateral gives the absolute difference of its two lobes.
+        The result does not depend on where the box lies: coordinates are taken
+        relative to corner 0 before they are multiplied.
     """
     corners = _as_corners(corners)
-    x, y = corners[..., 0], corners[..., 1]
-    following_x, following_y = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
-    return 0.5 * np.abs((x * following_y - following_x * y).sum(axis=1))
+    # NaN or inf propagate as NaN; keep their arithmetic quiet.
+    with np.errstate(invalid="ignore", over="ignore"):
+        # Products of raw coordinates cancel catastrophically far from the
+        # origin (a unit square at 1e8 would give 0.0).
+        local = corners - corners[:, :1, :]
+        x, y = local[..., 0], local[..., 1]
+        following_x, following_y = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
+        return 0.5 * np.abs((x * following_y - following_x * y).sum(axis=1))
 
 
 def obb_anchor_points(corners: Any, position: Union[sv.Position, str]) -> np.ndarray:
@@ -205,6 +230,18 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     A thin wrapper over ``sv.oriented_box_iou_batch``. Both sets must hold convex
     quadrilaterals; the result for a non-convex one is undefined. Passing the
     same object twice keeps the self-comparison shortcut of ``supervision``.
+
+    Accuracy is that of ``supervision``. Measured on 0.30.9 against ``shapely``
+    (the tests pin both bounds):
+
+    * boxes with both sides between 1 and 300 px: within 1e-4 on 20,000 random
+      rotated pairs. Largest difference measured: 2.2e-7.
+    * thin, long boxes (long side 300 to 4000 px, short side 0.5 to 5 px): within
+      1e-3 on 6,000 nearly identical pairs. Largest difference measured: 2.9e-4.
+      A box compared with itself scored as low as 0.9996 instead of 1.0.
+
+    There is no shortcut for identical boxes. Do not test thin, long boxes for
+    equality with a threshold such as ``iou >= 0.9999``.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
@@ -310,6 +347,10 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
     ``dh``. For a parallelogram these are its side lengths. For a rectangle the
     two rules are the same rule, so there is no tolerance-dependent switch.
 
+    A box is returned unchanged when it cannot be grown along two axes: any of
+    its four edges has zero length (two consecutive corners coincide), its two
+    axes are parallel, or a corner, ``dw`` or ``dh`` is not finite.
+
     Args:
         corners: Boxes of shape ``(N, 4, 2)``.
         dw: Pixels to add to the total width; one number or one per box.
@@ -332,10 +373,12 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
         width = np.linalg.norm(front, axis=1)
         height = np.linalg.norm(side, axis=1)
         cross = front[:, 0] * side[:, 1] - front[:, 1] * side[:, 0]
+        edges = np.linalg.norm(np.roll(corners, -1, axis=1) - corners, axis=2)
         valid = (
             np.isfinite(corners).all(axis=(1, 2))
             & np.isfinite(dw)
             & np.isfinite(dh)
+            & (edges > 0).all(axis=1)
             & (width > 0)
             & (height > 0)
             & (np.abs(cross) > 1e-12 * width * height)
@@ -391,6 +434,15 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     in ``float64`` along that orientation, so every input point lies inside the
     result.
 
+    A point and collinear points are handled first, in ``float64`` and without
+    ``cv2.minAreaRect`` (its ``float32`` angle would give a line a small positive
+    area). The points count as collinear when none of them lies farther from the
+    line through the two extreme points than 1e-9 times the distance between
+    those two points. The result is then ``[a, b, b, a]`` built from the two
+    extreme points themselves, with ``a -> b`` following the rules below, so its
+    ``quad_area`` is exactly 0.0. When all points coincide, the result is that
+    point four times.
+
     Corner order of the result is fixed, because ``cv2.minAreaRect`` does not
     keep one across OpenCV versions:
 
@@ -416,9 +468,7 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
         ValueError: If there are no points, a coordinate is not finite, or the
             shape is neither ``(M, 4, 2)`` nor ``(K, 2)``.
     """
-    if hasattr(corners_stack, "detach"):
-        corners_stack = corners_stack.detach().cpu().numpy()
-    points = np.asarray(corners_stack, dtype=np.float64)
+    points = _host_float64(corners_stack)
     if points.size == 0:
         raise ValueError("`corners_stack` must hold at least one point.")
     if points.shape[-1] != 2 or points.ndim not in (2, 3):
@@ -434,6 +484,9 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     points = points.reshape(-1, 2)
     if not np.isfinite(points).all():
         raise ValueError("`corners_stack` must hold finite coordinates.")
+    collapsed = _collapsed_rectangle(points)
+    if collapsed is not None:
+        return collapsed
     origin = points.mean(axis=0)
     local = points - origin
     # cv2.minAreaRect works in float32: centring keeps its precision for the
@@ -464,6 +517,29 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
             low_front * front + high_side * side,
         ]
     )
+
+
+def _collapsed_rectangle(points: np.ndarray) -> Optional[np.ndarray]:
+    """Build ``[a, b, b, a]`` for a point or collinear points, otherwise ``None``."""
+    # The point farthest from any point of a collinear set is one end of it;
+    # the point farthest from that end is the other end.
+    start = points[np.argmax(np.hypot(*(points - points[0]).T))]
+    end = points[np.argmax(np.hypot(*(points - start).T))]
+    span = end - start
+    length = float(np.hypot(span[0], span[1]))
+    if length == 0.0:
+        return np.tile(start, (4, 1))
+    offsets = points - start
+    # Distance of every point from the line through the two ends. Coordinates
+    # too large to multiply are left to the general path.
+    with np.errstate(invalid="ignore", over="ignore"):
+        distance = np.abs(span[0] * offsets[:, 1] - span[1] * offsets[:, 0]) / length
+    if not distance.max() <= _COLLINEAR_RELATIVE_TOLERANCE * length:
+        return None
+    # The edge a -> b points right, or straight down when it is vertical.
+    if span[0] < 0 or (span[0] == 0 and span[1] < 0):
+        start, end = end, start
+    return np.array([start, end, end, start])
 
 
 def _rightward_axis(axis: np.ndarray) -> np.ndarray:

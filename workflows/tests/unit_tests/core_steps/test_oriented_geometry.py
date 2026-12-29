@@ -1,4 +1,5 @@
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -107,6 +108,38 @@ def test_obb_angle_follows_the_front_edge(degrees: float) -> None:
     assert math.sin(angle) == pytest.approx(math.sin(math.radians(degrees)), abs=1e-9)
 
 
+def test_obb_angle_stays_in_its_interval_for_negative_zero() -> None:
+    # corner0 -> corner1 points left; the y difference is a negative zero.
+    leftward = [[1.0, 0.0], [0.0, -0.0], [0.0, 1.0], [1.0, 1.0]]
+    # A collapsed front edge whose differences are negative zeros.
+    collapsed = [[0.0, 0.0], [-0.0, -0.0], [0.0, 1.0], [1.0, 1.0]]
+
+    angles = obb_angle(np.array([leftward, collapsed]))
+
+    assert angles[0] == math.pi
+    assert angles[1] == 0.0 and not np.signbit(angles[1])
+    assert obb_angle(np.array([box(50, 50, 30, 10, 180)]))[0] == pytest.approx(math.pi)
+    assert ((-math.pi < angles) & (angles <= math.pi)).all()
+
+
+@pytest.mark.parametrize("origin", [1e4, 1e6, 1e8, -1e8, 1e12, -1e12])
+def test_quad_area_does_not_depend_on_the_origin(origin: float) -> None:
+    unit_square = np.array([[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]])
+    wide = np.array([[[0.0, 0.0], [120.0, 0.0], [120.0, 40.0], [0.0, 40.0]]])
+
+    # Every shifted coordinate is an exact float, so the area must be exact.
+    assert quad_area(unit_square + origin).tolist() == [1.0]
+    assert quad_area(unit_square[:, ::-1] + origin).tolist() == [1.0]
+    assert quad_area(wide + [origin, -origin]).tolist() == [4800.0]
+
+
+def test_quad_area_of_a_tilted_box_far_from_the_origin() -> None:
+    for origin in (4_000.0, 1e5, -1e5):
+        moved = translate_obb(TILTED, origin, origin)
+
+        assert quad_area(moved) == pytest.approx([4800.0], rel=1e-9)
+
+
 def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
     original = TILTED.copy()
 
@@ -125,6 +158,37 @@ def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
 def test_wrong_shapes_are_rejected(shape: tuple) -> None:
     with pytest.raises(ValueError, match=r"\(N, 4, 2\)"):
         corners_to_xyxy(np.zeros(shape))
+
+
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64, torch.int64]
+)
+def test_tensors_of_any_real_dtype_are_accepted(dtype: torch.dtype) -> None:
+    # Coordinates that every one of these dtypes holds exactly.
+    upright = [[[2.0, 1.0], [6.0, 1.0], [6.0, 3.0], [2.0, 3.0]]]
+    corners = torch.tensor(upright, dtype=dtype)
+    shift = torch.tensor([4.0], dtype=dtype)
+
+    assert corners_to_xyxy(corners).tolist() == [[2.0, 1.0, 6.0, 3.0]]
+    assert obb_side_lengths(corners).tolist() == [[4.0, 2.0]]
+    assert quad_area(corners).tolist() == [8.0]
+    assert oriented_iou(corners, corners)[0, 0] == pytest.approx(1.0)
+    assert translate_obb(corners, shift, shift)[0, 0].tolist() == [6.0, 5.0]
+    assert grow_obb(corners, shift, shift)[0, 0].tolist() == [0.0, -1.0]
+    assert min_area_obb(corners).tolist() == upright[0]
+    assert corners_to_masks(corners, (6, 10)).area.tolist() == [15]
+    for result in (corners_to_xyxy(corners), min_area_obb(corners)):
+        assert isinstance(result, np.ndarray) and result.dtype == np.float64
+
+
+def test_tensors_that_require_gradients_are_accepted() -> None:
+    corners = torch.tensor(TILTED, requires_grad=True)
+    shift = torch.tensor([5.0], requires_grad=True)
+
+    assert corners_to_xyxy(corners) == pytest.approx(corners_to_xyxy(TILTED))
+    assert translate_obb(corners, shift, shift) == pytest.approx(TILTED + 5.0)
+    assert min_area_obb(corners) == pytest.approx(min_area_obb(TILTED))
+    assert corners.requires_grad and shift.requires_grad
 
 
 def test_empty_input_gives_empty_results() -> None:
@@ -168,6 +232,19 @@ def test_non_finite_boxes() -> None:
     ]
     assert np.array_equal(grow_obb(broken, 5, 5), broken, equal_nan=True)
     assert corners_to_masks(broken, (10, 10)).area.tolist() == [0, 0]
+
+
+def test_non_finite_boxes_raise_no_warning() -> None:
+    broken = np.array([WITH_NAN, WITH_INF])
+    good = np.array([box(0.5, 0.5, 1, 1, 0)])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        areas = quad_area(broken)
+        oriented_iou(broken, good)
+        grow_obb(broken, 5, 5)
+
+    assert np.isnan(areas).all()
 
 
 # ---------------------------------------------------------------- anchors
@@ -263,20 +340,73 @@ def test_oriented_iou_equals_box_iou_for_upright_boxes() -> None:
 
 
 def test_oriented_iou_stays_close_to_shapely_on_random_rotated_pairs() -> None:
-    first, second = random_boxes(5_000, seed=17), random_boxes(5_000, seed=23)
+    count = 20_000
+    first, second = random_boxes(count, seed=17), random_boxes(count, seed=23)
     # Move half of the second set next to the first so that most pairs overlap.
-    rng = np.random.default_rng(29)
-    second[:2_500] += (first[:2_500].mean(axis=1) - second[:2_500].mean(axis=1))[
+    rng, half = np.random.default_rng(29), count // 2
+    second[:half] += (first[:half].mean(axis=1) - second[:half].mean(axis=1))[
         :, None, :
-    ] + rng.uniform(-20, 20, (2_500, 1, 2))
+    ] + rng.uniform(-20, 20, (half, 1, 2))
 
     result = np.array(
-        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(5_000)]
+        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
     )
     reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
 
-    assert (reference > 0.05).sum() > 1_500, "the pairs must overlap"
+    assert (reference > 0.05).sum() > 6_000, "the pairs must overlap"
     assert np.abs(result - reference).max() <= 1e-4
+
+
+def thin_long_pairs(count: int, seed: int) -> tuple:
+    """Pairs of nearly identical boxes: 300 to 4000 px long, 0.5 to 5 px thin."""
+    rng = np.random.default_rng(seed)
+    first, second = [], []
+    for _ in range(count):
+        cx, cy = rng.uniform(0, 4000, 2)
+        long_side, short_side = rng.uniform(300, 4000), rng.uniform(0.5, 5)
+        degrees = rng.uniform(-180, 180)
+        first.append(box(cx, cy, long_side, short_side, degrees))
+        # Moved by a fraction of the short side and turned by a fraction of the
+        # angle at which the two ends would stop overlapping.
+        turn = math.degrees(short_side / long_side) * rng.uniform(-1, 1)
+        second.append(
+            box(
+                cx + rng.uniform(-1, 1) * short_side,
+                cy + rng.uniform(-1, 1) * short_side,
+                long_side * rng.uniform(0.8, 1.2),
+                short_side * rng.uniform(0.8, 1.2),
+                degrees + turn,
+            )
+        )
+    return np.array(first), np.array(second)
+
+
+def test_oriented_iou_on_thin_long_boxes_is_less_exact() -> None:
+    """Outside the 1 to 300 px range ``supervision`` loses precision.
+
+    Measured on supervision 0.30.9: largest difference to shapely 2.9e-4 and a
+    box against itself as low as 0.9996. The bound below is what callers may
+    rely on. It is 10 times looser than for ordinary boxes.
+    """
+    count = 6_000
+    first, second = thin_long_pairs(count, seed=43)
+
+    result = np.array(
+        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
+    )
+    against_itself = np.array(
+        [
+            oriented_iou(first[i : i + 1], first[i : i + 1].copy())[0, 0]
+            for i in range(count)
+        ]
+    )
+    reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
+
+    assert (reference > 0.05).sum() > 5_000, "the pairs must overlap"
+    assert np.abs(result - reference).max() <= 1e-3
+    assert np.abs(against_itself - 1.0).max() <= 1e-3
+    assert ((0.0 <= result) & (result <= 1.0)).all()
+    assert (against_itself <= 1.0).all()
 
 
 def test_oriented_iou_matrix_matches_pairwise_calls() -> None:
@@ -506,6 +636,24 @@ def test_grow_obb_never_turns_a_box_inside_out() -> None:
     assert collapsed.mean(axis=1) == pytest.approx(np.array([[200.0, 150.0]]))
 
 
+@pytest.mark.parametrize("repeated", [0, 1, 2, 3])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_grow_obb_leaves_a_box_with_a_repeated_corner_unchanged(
+    repeated: int, reverse: bool
+) -> None:
+    # Corner `repeated` coincides with the next one: that edge has zero length.
+    # The two mean axes still have a length, so only the edges tell.
+    corners = np.array([[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [0.0, 2.0]])
+    corners[(repeated + 1) % 4] = corners[repeated]
+    boxes = np.array([corners[::-1] if reverse else corners, box(50, 40, 20, 10, 0)])
+
+    grown = grow_obb(boxes, 1, 1)
+
+    assert grown[0].tolist() == boxes[0].tolist()
+    # The healthy box in the same call still grows.
+    assert corners_to_xyxy(grown[1:]).tolist() == [[39.5, 34.5, 60.5, 45.5]]
+
+
 def test_grow_obb_scales_a_quadrilateral_about_its_centroid() -> None:
     # Between the midpoints of opposite edges: width 8 along x, height 4 along y.
     # The centroid is (5, 2). Doubling a size doubles the offsets along its axis.
@@ -628,11 +776,74 @@ def test_min_area_obb_of_a_point_and_of_a_line() -> None:
     line = min_area_obb(np.array([[0.0, 0.0], [5.0, 5.0], [10.0, 10.0]]))
 
     assert point.tolist() == [[3.0, 3.0]] * 4
-    assert quad_area(line[None])[0] == pytest.approx(0.0, abs=1e-9)
+    assert quad_area(line[None])[0] == 0.0
     assert obb_side_lengths(line[None])[0] == pytest.approx(
         [math.hypot(10, 10), 0.0], abs=1e-6
     )
     assert obb_angle(line[None])[0] == pytest.approx(math.radians(45), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "points,start,end",
+    [
+        # a slope that is not 0, 45 or 90 degrees
+        ([[0, 0], [1000, 300], [2000, 600]], [0, 0], [2000, 600]),
+        ([[1000, 300], [2000, 600], [0, 0]], [0, 0], [2000, 600]),
+        ([[2000, 600], [1000, 300], [0, 0]], [0, 0], [2000, 600]),
+        ([[0, 0], [700, -100], [2100, -300]], [0, 0], [2100, -300]),
+        # large spans and far origins
+        ([[0, 0], [3e6, 7e6], [6e6, 14e6]], [0, 0], [6e6, 14e6]),
+        (
+            [[1e8, 1e8], [1e8 + 3, 1e8 + 7], [1e8 + 9, 1e8 + 21]],
+            [1e8, 1e8],
+            [1e8 + 9, 1e8 + 21],
+        ),
+        # horizontal points right, vertical points straight down
+        ([[9, 4], [1, 4], [5, 4]], [1, 4], [9, 4]),
+        ([[5, 9], [5, 1], [5, 3]], [5, 1], [5, 9]),
+        # repeated points
+        ([[0, 0], [0, 0], [10, 3], [10, 3], [5, 1.5]], [0, 0], [10, 3]),
+        ([[7, 7], [1, 2]], [1, 2], [7, 7]),
+    ],
+)
+def test_min_area_obb_of_collinear_points_has_exactly_zero_area(
+    points, start, end
+) -> None:
+    rectangle = min_area_obb(np.array(points, dtype=np.float64))
+
+    # Built from the two extreme points themselves: a -> b, b, a.
+    assert rectangle.tolist() == [start, end, end, start]
+    assert quad_area(rectangle[None])[0] == 0.0
+    assert obb_side_lengths(rectangle[None])[0, 1] == 0.0
+    angle = obb_angle(rectangle[None])[0]
+    assert -math.pi / 2 < angle <= math.pi / 2
+
+
+def test_min_area_obb_of_collinear_box_corners() -> None:
+    # Two collapsed boxes on one line at a slope of 0.3.
+    members = np.array(
+        [
+            [[0, 0], [100, 30], [100, 30], [0, 0]],
+            [[200, 60], [300, 90], [300, 90], [200, 60]],
+        ],
+        dtype=np.float64,
+    )
+
+    rectangle = min_area_obb(members)
+
+    assert rectangle.tolist() == [[0, 0], [300, 90], [300, 90], [0, 0]]
+    assert quad_area(rectangle[None])[0] == 0.0
+
+
+def test_min_area_obb_keeps_the_area_of_a_thin_box() -> None:
+    # 2000 x 0.01 px: thin, but 5,000 times thicker than the collinear tolerance.
+    thin = np.array([box(1000, 300, 2000, 0.01, 16.7)])
+
+    rectangle = min_area_obb(thin)
+
+    assert quad_area(rectangle[None])[0] > 0.0
+    assert obb_side_lengths(rectangle[None])[0, 1] >= 0.01 - 1e-9
+    assert_corner_order(rectangle)
 
 
 @pytest.mark.parametrize(
