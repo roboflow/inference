@@ -61,7 +61,7 @@ _GPU_ENVIRONMENTS = {
 _REPLACED_PATH_ENTRY_POINTS = ("Dockerfile.gpu",)
 _JETSON_BASE_IMAGES = {
     "Dockerfile.jetson.5.1.1": (
-        "roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental"
+        "roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.5"
     ),
 }
 _JETSON_TENSOR_BRIDGE_BUILDER = "jetson-tensor-bridge-builder"

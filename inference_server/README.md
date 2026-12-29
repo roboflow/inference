@@ -225,8 +225,23 @@ A few legacy behaviours are not (yet) available here:
   pipeline processes, reached through `STREAM_MANAGER_HOST` /
   `STREAM_MANAGER_PORT` / `STREAM_MANAGER_OPERATIONS_TIMEOUT`) and stops it on
   shutdown; with `NUM_WORKERS` above 1 only the first manager can bind the port.
-  The WebRTC worker routes (`/initialise_webrtc_worker`, `/webrtc/session/*`)
-  are not ported; requests to these paths 404.
+- `POST /initialise_webrtc_worker` is served when `WEBRTC_WORKER_ENABLED=true`
+  (default `false`; legacy defaults to `true`) and `roboflow-workflows` is
+  installed. With the route enabled the server does not start without
+  `streamvision`, and starting a worker needs the `modal` package (without it
+  the route answers 500); the `streams` extra installs both. Workers
+  run only as functions of a Modal application that is already deployed; this
+  server never deploys it. The route answers 501 unless both
+  `WEBRTC_MODAL_TOKEN_ID` and `WEBRTC_MODAL_TOKEN_SECRET` are set, and 503 when
+  the application named by `WEBRTC_MODAL_APP_NAME` is not deployed. A failure
+  reported by the worker answers the legacy status code:
+  `WebRTCConfigurationError`, `WorkflowSyntaxError` and `WorkflowError` carry the
+  worker's message with credentials redacted, while every other reported failure
+  answers a fixed message and the worker's message is only logged. With the route
+  enabled, the server refuses to start when `WEBRTC_MODAL_USAGE_QUOTA_ENABLED`,
+  `WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED` or `WEBRTC_MODAL_ENFORCE_REGION` is on:
+  those features are not ported. The heartbeat routes
+  (`/webrtc/session/heartbeat`, `/webrtc/session/heartbeat/end`) are not ported.
 - Several routes and parameters that legacy accepted now return 501 instead
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the
