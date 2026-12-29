@@ -23,8 +23,11 @@ label-count-independent number of ops.
 """
 
 from collections import Counter
+from typing import Optional
 
 import numpy as np
+import pytest
+import roboflow_workflows.core_steps.visualizations.label.v1_tensor as label_v1_tensor
 import torch
 from roboflow_workflows.core_steps.common.tensor_native import (
     attach_native_detection_metadata,
@@ -43,6 +46,11 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
+
+requires_fused_kernel = pytest.mark.skipif(
+    not torch.cuda.is_available() or label_v1_tensor._LABEL_ROW_LAUNCHER is None,
+    reason="requires CUDA and Triton",
+)
 
 CLASS_NAMES = {0: "cat", 1: "dog", 2: "goggles", 3: "bird"}
 SCENE_H, SCENE_W = 480, 640
@@ -143,17 +151,25 @@ def _assert_uploads_non_blocking(copies) -> None:
     assert blocking == [], f"blocking host->device transfers dispatched: {blocking}"
 
 
-def _tensor_image(seed: int = 7) -> WorkflowImageData:
+def _tensor_image(seed: int = 7, device: Optional[str] = None) -> WorkflowImageData:
+    """``device=None`` leaves the frame on the configured image tensor device
+    (the CPU, or CUDA on a CUDA host in tensor mode)."""
     rng = np.random.default_rng(seed)
-    scene = rng.integers(0, 255, (3, SCENE_H, SCENE_W)).astype(np.uint8)
+    scene = torch.from_numpy(
+        rng.integers(0, 255, (3, SCENE_H, SCENE_W)).astype(np.uint8)
+    )
+    if device is not None:
+        scene = scene.to(device)
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="parent"),
-        tensor_image=torch.from_numpy(scene),
+        tensor_image=scene,
     )
 
 
-def _mirrored_od_detections(n: int = N_BOXES) -> Detections:
-    image = _tensor_image()
+def _mirrored_od_detections(
+    n: int = N_BOXES, device: Optional[str] = None
+) -> Detections:
+    image = _tensor_image(device=device)
     device = image.tensor_image.device
     boxes = np.array(
         [
@@ -278,8 +294,12 @@ def test_viz_phase_mask_then_label_combined_trace_is_transfer_clean() -> None:
     assert result["image"]._tensor_image is not None
 
 
-def test_cold_cache_label_run_stages_every_upload_non_blocking() -> None:
-    # given - a fresh block: sprite cache, flat templates and ring all cold
+def test_cold_cache_label_run_stages_every_upload_non_blocking(monkeypatch) -> None:
+    # given - a fresh block: sprite cache, flat templates and ring all cold.
+    # The torch paste is pinned: with CUDA and Triton the block takes the
+    # fused paste, which stages no flat-index templates (its cold run is
+    # audited by the test below).
+    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", None)
     block = LabelVisualizationBlockV1()
     detections = _mirrored_od_detections()
     image = _tensor_image()
@@ -300,6 +320,44 @@ def test_cold_cache_label_run_stages_every_upload_non_blocking() -> None:
     # one colors payload + one flat-index template per distinct sprite, plus
     # the packed table
     assert len(cold_copies) == 2 * N_BOXES + 1, f"unexpected copies: {cold_copies}"
+    assert all(record["non_blocking"] for record in cold_copies), cold_copies
+    assert result["image"]._tensor_image is not None
+
+
+@requires_fused_kernel
+def test_cold_cache_fused_label_run_stages_every_upload_non_blocking() -> None:
+    # given - a fresh block on a CUDA frame: sprite cache, color atlas and
+    # ring all cold
+    block = LabelVisualizationBlockV1()
+    detections = _mirrored_od_detections(device="cuda")
+    image = _tensor_image(device="cuda")
+    launcher = label_v1_tensor._LABEL_ROW_LAUNCHER
+    launched = []
+    original_launch = launcher.launch
+    launcher.launch = lambda *args: (launched.append(args[0]), original_launch(*args))
+
+    # when
+    audit = _TransferAudit()
+    try:
+        with audit:
+            result = block.run(image=image, predictions=detections, **_LABEL_RUN_KWARGS)
+    finally:
+        del launcher.launch
+
+    # then - the fused kernel pasted this frame: launched once and still
+    # usable, so the block did not fall back to the torch paste
+    assert launcher.usable, launcher.failure
+    assert len(launched) == 1, "the fused kernel must have pasted this frame"
+    _assert_no_forbidden_ops(audit.ops)
+    _assert_no_device_to_host(audit.copies)
+    _assert_uploads_non_blocking(audit.copies)
+    cold_copies = [
+        record for record in audit.copies if record["op"] == "aten.copy_.default"
+    ]
+    # one colors payload per distinct sprite, plus the packed table: the
+    # kernel reads each label's rectangle from the table, so no flat-index
+    # template is staged
+    assert len(cold_copies) == N_BOXES + 1, f"unexpected copies: {cold_copies}"
     assert all(record["non_blocking"] for record in cold_copies), cold_copies
     assert result["image"]._tensor_image is not None
 
