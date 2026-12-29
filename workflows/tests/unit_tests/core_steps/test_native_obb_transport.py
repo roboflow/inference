@@ -2284,7 +2284,13 @@ def test_native_model_block_remote_step_calls_the_hosted_api(monkeypatch):
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
-    """A wrong model choice is the caller's error, so it must not become HTTP 500."""
+    """A wrong model choice is the caller's error, so it must not become HTTP 500.
+
+    This covers the NumPy block (``object_detection.v1``), whatever representation
+    the process runs with. The tensor sibling (``object_detection.v1_tensor``)
+    does not call the changed converter; its behaviour is unchanged and is not
+    pinned here.
+    """
     from unittest.mock import MagicMock
 
     from roboflow_workflows.core_steps.common.entities import StepExecutionMode
@@ -2546,3 +2552,153 @@ def test_perspective_correction_keeps_the_native_prediction_type(tensor):
         PREDICTION_TYPE if tensor else [PREDICTION_TYPE] * 2
     )
     assert len(serialise_native_obb(corrected)["predictions"]) == 2
+
+
+def _carrier_from_before_prediction_type(tensor, empty, *, strip=True):
+    """Build a carrier as code written before ``prediction_type`` builds it.
+
+    Such a carrier has no ``prediction_type`` column. Its tensor form also lacks
+    the header key and the per-row key. With ``strip=False`` the same carrier
+    keeps them, which gives the reference result.
+    """
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    payload = response()
+    payload["predictions"] = [] if empty else payload["predictions"][:1]
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    carrier = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), image
+    )
+    if not tensor:
+        if strip:
+            del carrier.data["prediction_type"]
+        return carrier
+    carrier = native_obb_to_tensor(carrier)
+    if strip:
+        del carrier.image_metadata["prediction_type"]
+        for entry in carrier.bboxes_metadata:
+            del entry["prediction_type"]
+    return carrier
+
+
+def _fresh_model_carrier(tensor):
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    payload = response()
+    payload["predictions"] = payload["predictions"][1:]
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    carrier = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), image
+    )
+    return native_obb_to_tensor(carrier) if tensor else carrier
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_carrier_without_prediction_type_gets_the_native_value(tensor, empty):
+    from roboflow_workflows.core_steps.common.oriented import native_obb_to_sv
+
+    carrier = _carrier_from_before_prediction_type(tensor, empty)
+    before = serialise_native_obb(carrier)
+
+    normalised = native_obb_to_sv(carrier)
+
+    rows = 0 if empty else 1
+    assert normalised.data["prediction_type"].tolist() == [PREDICTION_TYPE] * rows
+    assert normalised.data["prediction_type"].shape == (rows,)
+    assert normalised.data["prediction_type"].dtype.kind == "U"
+    # The input is not modified and the wire format does not gain a field.
+    if tensor:
+        assert "prediction_type" not in carrier.image_metadata
+        assert all("prediction_type" not in row for row in carrier.bboxes_metadata)
+    else:
+        assert "prediction_type" not in carrier.data
+    assert serialise_native_obb(normalised) == before
+    assert set(before) == {"predictions", "image", "task_type", "class_heading"}
+    assert all("prediction_type" not in row for row in before["predictions"])
+
+
+def test_tensor_rows_that_disagree_on_prediction_type_key_convert():
+    """A combined tensor carrier can hold rows with and without the key."""
+    from roboflow_workflows.core_steps.common.oriented import native_obb_to_sv
+
+    payload = response()
+    carrier = native_obb_to_tensor(native_obb_from_inference(payload))
+    del carrier.bboxes_metadata[0]["prediction_type"]
+
+    normalised = native_obb_to_sv(carrier)
+
+    assert normalised.data["prediction_type"].tolist() == [PREDICTION_TYPE] * 2
+    assert len(serialise_native_obb(carrier)["predictions"]) == 2
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("old_first", [True, False])
+@pytest.mark.parametrize("deserialized", [False, True])
+def test_carrier_without_prediction_type_combines_with_a_fresh_prediction(
+    monkeypatch, tensor, empty, old_first, deserialized
+):
+    """A carrier built by code from before ``prediction_type`` must keep combining."""
+    from roboflow_workflows import environment
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedWorkflowInferenceResponse,
+    )
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    module = v1_tensor if tensor else v1
+
+    def combine(strip):
+        old = _carrier_from_before_prediction_type(tensor, empty, strip=strip)
+        if deserialized:
+            old = deserialize_native_obb("input", old)
+        fresh = _fresh_model_carrier(tensor)
+        first, second = (old, fresh) if old_first else (fresh, old)
+        combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+        return serialise_native_obb(combined)
+
+    serialized = combine(strip=True)
+
+    expected = [] if empty else ["plane0"]
+    expected = expected + ["stone1"] if old_first else ["stone1"] + expected
+    assert [row["detection_id"] for row in serialized["predictions"]] == expected
+    # The wire format is what two carriers that state their type give.
+    assert serialized == combine(strip=False)
+    assert set(serialized) == {"predictions", "image", "task_type", "class_heading"}
+    assert all(
+        set(row)
+        == {
+            "class",
+            "class_id",
+            "confidence",
+            "heading",
+            "detection_id",
+            "obb",
+            "parent_id",
+        }
+        for row in serialized["predictions"]
+    )
+    OrientedWorkflowInferenceResponse.model_validate(serialized)

@@ -13,7 +13,10 @@ from uuid import uuid4
 import cv2
 import numpy as np
 import supervision as sv
-from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_xyxy
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    _host_float64,
+    corners_to_xyxy,
+)
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     PERSPECTIVE_TRANSFORM_KEY,
@@ -194,9 +197,9 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
-            # One value per row, as ordinary detection blocks keep it. Every
-            # producer of native detections goes through this function, so two
-            # carriers always agree on this column when they are merged.
+            # One value per row, as ordinary detection blocks keep it. A carrier
+            # built elsewhere can lack this column; `_native_obb_to_sv` adds it,
+            # so two carriers agree on it when they are merged.
             PREDICTION_TYPE_KEY: np.asarray(
                 [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
             ),
@@ -449,7 +452,11 @@ def _native_obb_to_sv(detections):
             ``inference_models`` ``Detections``.
 
     Returns:
-        A new ``sv.Detections`` whose frame columns follow the header.
+        A new ``sv.Detections`` whose frame columns follow the header. It always
+        has a ``prediction_type`` column: a carrier, or a row of a tensor
+        carrier, that does not state its type gets the native OBB value. Such
+        carriers come from code that builds them without
+        ``native_obb_from_inference``.
     """
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
@@ -463,8 +470,19 @@ def _native_obb_to_sv(detections):
             xyxy=detections.xyxy.detach().cpu().numpy(),
             confidence=detections.confidence.detach().cpu().numpy(),
             class_id=detections.class_id.detach().cpu().numpy(),
-            data={key: np.asarray([e[key] for e in entries]) for key in keys},
+            data={
+                key: np.asarray(
+                    [e.get(key, NATIVE_OBB_PREDICTION_TYPE) for e in entries]
+                    if key == PREDICTION_TYPE_KEY
+                    else [e[key] for e in entries]
+                )
+                for key in keys
+            },
             metadata=deepcopy(detections.image_metadata or {}),
+        )
+    if PREDICTION_TYPE_KEY not in result.data:
+        result.data[PREDICTION_TYPE_KEY] = np.asarray(
+            [NATIVE_OBB_PREDICTION_TYPE] * len(result), dtype=str
         )
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
@@ -764,6 +782,23 @@ native_obb_in_frame = _native_obb_in_frame
 combined_native_header = _combined_native_header
 
 
+def _copy_row_entry(entry: dict, *, dropped=()) -> dict:
+    """Copy one tensor-mode row so that an in-place edit cannot reach the source.
+
+    NumPy arrays, lists and dicts are copied. Other values (strings, numbers,
+    tensors) are immutable or are never written in place, so they are shared.
+    """
+    return {
+        key: (
+            value.copy()
+            if isinstance(value, np.ndarray)
+            else deepcopy(value) if isinstance(value, (list, dict)) else value
+        )
+        for key, value in (entry or {}).items()
+        if key not in dropped
+    }
+
+
 def native_corners(detections) -> np.ndarray:
     """Read the ordered corners of every row.
 
@@ -798,10 +833,17 @@ def replace_native_corners(detections, corners):
     host mirror of the old bounds is dropped. Headings, classes and the header
     are kept. The input is not modified.
 
+    What the copy shares with the input: nothing in NumPy mode (a deep copy). In
+    tensor mode the header and every per-row NumPy array, list and dict are
+    copied, so the per-row values can be edited in place; the ``confidence`` and
+    ``class_id`` tensors are shared, as everywhere in the tensor blocks, which
+    replace tensors and never write into them.
+
     Args:
         detections: Native oriented detections in either representation.
         corners: New corners of shape ``(N, 4, 2)``, one box per row, in the
-            same row order.
+            same row order. An array, a nested sequence or a tensor of any real
+            dtype.
 
     Returns:
         A new carrier of the same type.
@@ -809,9 +851,7 @@ def replace_native_corners(detections, corners):
     Raises:
         ValueError: If ``corners`` does not hold one box per row.
     """
-    if hasattr(corners, "detach"):
-        corners = corners.detach().cpu().numpy()
-    corners = np.array(corners, dtype=np.float64)
+    corners = np.array(_host_float64(corners), dtype=np.float64)
     if corners.size == 0:
         corners = corners.reshape(0, 4, 2)
     if corners.shape != (len(detections), 4, 2):
@@ -830,7 +870,7 @@ def replace_native_corners(detections, corners):
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = [
-        {key: value for key, value in entry.items() if key not in HOST_MIRROR_KEYS}
+        _copy_row_entry(entry, dropped=HOST_MIRROR_KEYS)
         for entry in (detections.bboxes_metadata or [])
     ]
     if len(entries) != len(detections):
@@ -933,10 +973,32 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     names is therefore allowed. Renaming a row into a class that keeps its entry
     and has the other ``heading`` value raises.
 
+    Class ids: one class id must not come to stand for more class names than
+    it did before the call. The tensor header keeps one name per class id
+    (``class_names``), so two names on one id make the header contradict the
+    rows. The call therefore raises ``ValueError`` when
+
+    * ``new_class_ids`` is omitted and the rows of one class id get more
+      different names than they had (one class is split into two), or
+    * ``new_class_ids`` is given and gives one class id to two different names.
+
+    A caller that splits a class passes ``new_class_ids`` with a distinct id per
+    name. A carrier that already holds several names on one class id (two
+    combined models can produce one) keeps working while the call does not add
+    another name to that id and leaves the ids alone. The rule is the same in
+    both representations.
+
     In tensor mode the per-row ``class_name`` entries are rewritten and the
     header ``class_names`` map is rebuilt from the rows, exactly as
     ``native_obb_to_tensor`` builds it. When ``new_class_ids`` is given, the
     per-box host mirror is dropped. The input is not modified.
+
+    What the copy shares with the input: nothing in NumPy mode (a deep copy). In
+    tensor mode the header and every per-row NumPy array, list and dict are
+    copied, so the per-row values can be edited in place; the ``xyxy`` and
+    ``confidence`` tensors, and ``class_id`` when it is kept, are shared, as
+    everywhere in the tensor blocks, which replace tensors and never write into
+    them.
 
     Args:
         detections: Native oriented detections in either representation.
@@ -950,8 +1012,9 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     Raises:
         RuntimeInputError: If the new names give one class two different
             ``heading`` values.
-        ValueError: If the lengths do not match the rows, or the carrier lacks
-            class names, headings or the ``class_heading`` table.
+        ValueError: If the lengths do not match the rows, if one class id would
+            stand for more class names than before (see above), or if the
+            carrier lacks class names, headings or the ``class_heading`` table.
     """
     count = len(detections)
     new_names = [str(name) for name in new_names]
@@ -964,6 +1027,21 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     old_names, headings, class_ids, header = _native_rows(detections)
     if not isinstance(header.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
+    names_before, names_after = {}, {}
+    for old_id, old, new_id, new in zip(
+        class_ids, old_names, new_class_ids or class_ids, new_names
+    ):
+        names_before.setdefault(old_id, set()).add(old)
+        names_after.setdefault(new_id, set()).add(new)
+    for class_id, names in names_after.items():
+        # Supplied ids must be unambiguous. Kept ids may hold what they held.
+        allowed = 1 if new_class_ids is not None else len(names_before[class_id])
+        if len(names) > allowed:
+            raise ValueError(
+                f"Class id {class_id} would stand for {len(names)} class names "
+                f"({', '.join(sorted(names))}). Pass `new_class_ids` with a "
+                "distinct class id for every class name."
+            )
     renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
     class_heading = {
         name: bool(value)
@@ -996,7 +1074,7 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
 
     dropped = HOST_MIRROR_KEYS if new_class_ids is not None else ()
     entries = [
-        {key: value for key, value in entry.items() if key not in dropped}
+        _copy_row_entry(entry, dropped=dropped)
         for entry in (detections.bboxes_metadata or [])
     ]
     for entry, name in zip(entries, new_names):
@@ -1030,12 +1108,19 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     1. the value is a native oriented carrier, also when it has zero rows;
     2. the header holds ``class_heading`` (class name to bool) and
        ``image_dimensions``;
-    3. every row has finite corners of shape ``(4, 2)``, a boolean ``heading``
-       and a class name;
+    3. every row has finite corners of shape ``(4, 2)``, a boolean ``heading``,
+       its own ``class_name`` and its own ``detection_id``. These are checked on
+       the stored values, before any conversion: flattened ``(N, 8)`` corners
+       and a tensor row that takes its class name from the header
+       ``class_names`` map are reported, because ``serialise_native_obb``
+       rejects both. In NumPy mode every data column has one value per row;
     4. ``xyxy`` equals the upright bounds of the corners, within ``atol`` pixels;
     5. every row's ``heading`` equals ``class_heading`` of its class;
     6. in tensor mode, a per-box host mirror of ``xyxy``, when present, equals
        ``xyxy`` within ``atol``.
+
+    A carrier with zero rows needs no row columns; a column it has must be
+    empty.
 
     Args:
         detections: A block output in either representation.
@@ -1062,6 +1147,38 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     dimensions = header.get("image_dimensions")
     if dimensions is None or len(dimensions) != 2:
         problems.append("header `image_dimensions` is missing")
+
+    # Rule 3 on the stored values. The readers below reshape corners and fall
+    # back to the header for a class name; the serializer does neither.
+    if is_sv:
+        for key, column in detections.data.items():
+            if len(column) != count:
+                problems.append(
+                    f"column `{key}` has {len(column)} rows for {count} detections"
+                )
+        if count and CORNERS in detections.data:
+            shape = np.shape(detections.data[CORNERS])
+            if shape[1:] != (4, 2):
+                problems.append(
+                    f"corners column has shape {shape}; expected ({count}, 4, 2)"
+                )
+        for key in ("class_name", "detection_id"):
+            if count and key not in detections.data:
+                problems.append(f"rows have no `{key}`")
+    else:
+        entries = detections.bboxes_metadata or []
+        if len(entries) != count:
+            problems.append(f"{len(entries)} per-row entries for {count} detections")
+        for index, entry in enumerate(entries):
+            entry = entry or {}
+            if CORNERS in entry and np.shape(entry[CORNERS]) != (4, 2):
+                problems.append(
+                    f"row {index}: corners have shape {np.shape(entry[CORNERS])}; "
+                    "expected (4, 2)"
+                )
+            for key in ("class_name", "detection_id"):
+                if key not in entry:
+                    problems.append(f"row {index}: no `{key}`")
 
     corners = None
     try:

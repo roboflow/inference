@@ -209,6 +209,94 @@ def test_replace_native_corners_accepts_lists_and_tensors(kind: str) -> None:
     assert native_corners(from_tensor) == pytest.approx(moved)
 
 
+@pytest.mark.parametrize(
+    "dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64]
+)
+def test_replace_native_corners_accepts_tensors_of_any_real_dtype(
+    kind: str, dtype: torch.dtype
+) -> None:
+    detections = build(kind, FORKLIFT)
+    # Coordinates that every one of these dtypes holds exactly.
+    upright = [[[20.0, 10.0], [60.0, 10.0], [60.0, 30.0], [20.0, 30.0]]]
+
+    result = replace_native_corners(detections, torch.tensor(upright, dtype=dtype))
+    with_gradients = replace_native_corners(
+        detections, torch.tensor(upright, dtype=torch.float32, requires_grad=True)
+    )
+
+    for value in (result, with_gradients):
+        assert native_corners(value).tolist() == upright
+        assert xyxy(value).tolist() == [[20.0, 10.0, 60.0, 30.0]]
+        assert_native_invariants(value)
+
+
+def per_row_arrays(detections) -> dict:
+    """Read the stored per-row NumPy arrays of row 0, without copying them."""
+    if isinstance(detections, sv.Detections):
+        return {
+            key: value[0]
+            for key, value in detections.data.items()
+            if isinstance(value, np.ndarray) and value.ndim > 1
+        }
+    return {
+        key: value
+        for key, value in detections.bboxes_metadata[0].items()
+        if isinstance(value, np.ndarray) and value.ndim > 0
+    }
+
+
+def assert_in_place_edits_do_not_reach(source, result) -> None:
+    before = deepcopy(source)
+    edited = per_row_arrays(result)
+    assert {CORNERS, "image_dimensions"} <= set(edited)
+
+    for value in edited.values():
+        value += 1
+    header(result)["class_heading"]["crate"] = True
+    header(result)["image_dimensions"][0] += 1
+
+    after = per_row_arrays(source)
+    assert set(after) == set(per_row_arrays(before))
+    for key, value in per_row_arrays(before).items():
+        assert np.array_equal(after[key], value), key
+    assert header(source) == header(before)
+    assert serialise_native_obb(source) == serialise_native_obb(before)
+
+
+def test_replace_native_corners_result_can_be_edited_in_place(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "tensor":
+        detections = with_host_mirror(detections)
+    moved = translate_obb(native_corners(detections), 10.0, 0.0)
+
+    result = replace_native_corners(detections, moved)
+
+    assert_in_place_edits_do_not_reach(detections, result)
+    # The new corners are not views of the array the caller passed in.
+    assert moved == pytest.approx(translate_obb(native_corners(detections), 10.0, 0.0))
+
+
+def test_sync_xyxy_from_corners_result_can_be_edited_in_place(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    assert_in_place_edits_do_not_reach(detections, sync_xyxy_from_corners(detections))
+
+
+def test_replace_native_corners_shares_only_tensors_in_tensor_mode() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT))
+
+    result = replace_native_corners(detections, native_corners(detections))
+
+    # Tensors are replaced as a whole and never written in place, so they are
+    # shared, as in the rest of the tensor code.
+    assert result.confidence is detections.confidence
+    assert result.class_id is detections.class_id
+    assert result.xyxy is not detections.xyxy
+    for key, value in detections.bboxes_metadata[0].items():
+        if isinstance(value, np.ndarray) and value.ndim > 0:
+            assert not np.shares_memory(result.bboxes_metadata[0][key], value), key
+
+
 def test_replace_native_corners_keeps_the_dtype_of_xyxy(kind: str) -> None:
     detections = build(kind, FORKLIFT)
     if kind == "numpy":
@@ -424,6 +512,147 @@ def test_relabel_native_with_new_class_ids(kind: str) -> None:
         assert all(key in detections.bboxes_metadata[0] for key in HOST_MIRROR_KEYS)
 
 
+def colliding(kind: str):
+    """Two rows that share class id 0 under two names, as two models can give."""
+    stone = (90.0, 60.0, 60.0, 30.0, -20.0, 0, False, "stone")
+    return build(
+        kind, FORKLIFT, stone, class_heading={"forklift": True, "stone": False}
+    )
+
+
+def test_relabel_native_rejects_a_split_of_one_class_id(kind: str) -> None:
+    # Two forklifts, both with class id 0.
+    second = (90.0, 60.0, 60.0, 30.0, -20.0, 0, True, "forklift")
+    detections = build(kind, FORKLIFT, second)
+    before = rows(detections)
+
+    with pytest.raises(
+        ValueError, match="Class id 0 would stand for 2 class names"
+    ) as error:
+        relabel_native(detections, ["truck", "van"])
+
+    assert "truck, van" in str(error.value)
+    assert "Pass `new_class_ids` with a distinct class id" in str(error.value)
+    assert not isinstance(error.value, RuntimeInputError)
+    assert rows(detections) == before
+
+
+def test_relabel_native_splits_a_class_when_ids_are_distinct(kind: str) -> None:
+    second = (90.0, 60.0, 60.0, 30.0, -20.0, 0, True, "forklift")
+    detections = build(kind, FORKLIFT, second)
+
+    result = relabel_native(detections, ["truck", "van"], new_class_ids=[3, 4])
+
+    assert [(row[0], row[1], row[2]) for row in rows(result)] == [
+        ("truck", 3, True),
+        ("van", 4, True),
+    ]
+    assert_native_invariants(result)
+    if kind == "tensor":
+        # Consumers that resolve names through the header read the same names.
+        names = result.image_metadata["class_names"]
+        assert [names[class_id] for class_id in class_ids(result)] == ["truck", "van"]
+        assert [str(row["class_name"]) for row in result.bboxes_metadata] == [
+            "truck",
+            "van",
+        ]
+
+
+@pytest.mark.parametrize("new_class_ids", [[5, 5], [0, 0], [1, 1]])
+def test_relabel_native_rejects_new_class_ids_with_two_names_on_one_id(
+    kind: str, new_class_ids
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    with pytest.raises(ValueError, match="would stand for 2 class names"):
+        relabel_native(detections, ["truck", "box"], new_class_ids=new_class_ids)
+
+
+def test_relabel_native_accepts_one_name_on_two_class_ids(kind: str) -> None:
+    # The rule is about one id with several names, not about one name on two ids.
+    second = (90.0, 60.0, 60.0, 30.0, -20.0, 1, True, "pallet")
+    detections = build(
+        kind, FORKLIFT, second, class_heading={"forklift": True, "pallet": True}
+    )
+
+    result = relabel_native(detections, ["truck", "truck"])
+
+    assert [(row[0], row[1]) for row in rows(result)] == [("truck", 0), ("truck", 1)]
+    assert_native_invariants(result)
+
+
+def test_relabel_native_keeps_names_that_already_shared_a_class_id(kind: str) -> None:
+    detections = colliding(kind)
+
+    unchanged = relabel_native(detections, ["forklift", "stone"])
+    renamed = relabel_native(detections, ["truck", "rock"])
+
+    assert rows(unchanged) == rows(detections)
+    assert [(row[0], row[1], row[2]) for row in rows(renamed)] == [
+        ("truck", 0, True),
+        ("rock", 0, False),
+    ]
+    assert header(renamed)["class_heading"] == {"truck": True, "rock": False}
+    assert_native_invariants(renamed)
+    if kind == "tensor":
+        # One id cannot hold two names in the header: the last row wins, as it
+        # did before the call. The rows keep their own names.
+        assert detections.image_metadata["class_names"] == {0: "stone"}
+        assert renamed.image_metadata["class_names"] == {0: "rock"}
+
+
+def test_relabel_native_rejects_new_ids_for_names_that_shared_a_class_id(
+    kind: str,
+) -> None:
+    detections = colliding(kind)
+
+    # Passing ids is a statement about them, so they must be unambiguous.
+    with pytest.raises(ValueError, match="Class id 0 would stand for 2 class names"):
+        relabel_native(detections, ["truck", "rock"], new_class_ids=[0, 0])
+
+    result = relabel_native(detections, ["truck", "rock"], new_class_ids=[0, 1])
+    assert [(row[0], row[1]) for row in rows(result)] == [("truck", 0), ("rock", 1)]
+
+
+def test_relabel_native_rejects_a_third_name_on_a_shared_class_id(kind: str) -> None:
+    third = (40.0, 200.0, 30.0, 20.0, 5.0, 0, True, "forklift")
+    stone = (90.0, 60.0, 60.0, 30.0, -20.0, 0, False, "stone")
+    detections = build(
+        kind, FORKLIFT, stone, third, class_heading={"forklift": True, "stone": False}
+    )
+
+    with pytest.raises(ValueError, match="Class id 0 would stand for 3 class names"):
+        relabel_native(detections, ["truck", "stone", "van"])
+
+
+def test_relabel_native_result_can_be_edited_in_place(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "tensor":
+        detections = with_host_mirror(detections)
+
+    kept_ids = relabel_native(detections, ["truck", "pallet"])
+    new_ids = relabel_native(detections, ["truck", "box"], new_class_ids=[5, 9])
+
+    assert_in_place_edits_do_not_reach(detections, kept_ids)
+    assert_in_place_edits_do_not_reach(detections, new_ids)
+
+
+def test_relabel_native_shares_only_tensors_in_tensor_mode() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT))
+
+    result = relabel_native(detections, ["truck"])
+    result.bboxes_metadata[0][HOST_XYXY_KEY][0] += 5.0
+
+    assert result.xyxy is detections.xyxy
+    assert result.confidence is detections.confidence
+    assert result.class_id is detections.class_id
+    for key, value in detections.bboxes_metadata[0].items():
+        if isinstance(value, np.ndarray) and value.ndim > 0:
+            assert not np.shares_memory(result.bboxes_metadata[0][key], value), key
+    # The host mirror is a list; it is copied too.
+    assert_native_invariants(detections)
+
+
 def test_relabel_native_keeps_the_host_mirror_when_class_ids_stay() -> None:
     detections = with_host_mirror(build("tensor", FORKLIFT))
 
@@ -560,6 +789,88 @@ def test_assert_native_invariants_rejects_missing_or_broken_corners(kind: str) -
         assert_native_invariants(missing)
     with pytest.raises(AssertionError, match="corners are not finite"):
         assert_native_invariants(broken)
+
+
+def test_assert_native_invariants_rejects_flattened_corners(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "numpy":
+        detections.data[CORNERS] = detections.data[CORNERS].reshape(-1, 8)
+        message = r"corners column has shape \(2, 8\); expected \(2, 4, 2\)"
+    else:
+        for entry in detections.bboxes_metadata:
+            entry[CORNERS] = entry[CORNERS].reshape(8)
+        message = r"row 0: corners have shape \(8,\); expected \(4, 2\)"
+    # The readers reshape silently; the serializer does not.
+    assert native_corners(detections).shape == (2, 4, 2)
+    with pytest.raises(ValueError, match="Malformed native OBB ordered corners"):
+        serialise_native_obb(detections)
+
+    with pytest.raises(AssertionError, match=message):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_a_tensor_row_without_class_name() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    del detections.bboxes_metadata[1]["class_name"]
+    # The header still resolves the name, but the serializer reads the row.
+    assert detections.image_metadata["class_names"][1] == "pallet"
+    with pytest.raises(KeyError, match="class_name"):
+        serialise_native_obb(detections)
+
+    with pytest.raises(AssertionError, match="row 1: no `class_name`"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_rows_without_detection_id(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "numpy":
+        del detections.data["detection_id"]
+        message = "rows have no `detection_id`"
+    else:
+        del detections.bboxes_metadata[0]["detection_id"]
+        message = "row 0: no `detection_id`"
+    with pytest.raises(KeyError, match="detection_id"):
+        serialise_native_obb(detections)
+
+    with pytest.raises(AssertionError, match=message):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_numpy_rows_without_class_name() -> None:
+    detections = build("numpy", FORKLIFT)
+    del detections.data["class_name"]
+
+    with pytest.raises(AssertionError, match="rows have no `class_name`"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_mismatched_row_counts(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "numpy":
+        detections.data["heading"] = detections.data["heading"][:1]
+        detections.data[CORNERS] = detections.data[CORNERS][:1]
+        message = "column `heading` has 1 rows for 2 detections"
+    else:
+        detections.bboxes_metadata = detections.bboxes_metadata[:1]
+        message = "1 per-row entries for 2 detections"
+
+    with pytest.raises(AssertionError, match=message) as error:
+        assert_native_invariants(detections)
+
+    if kind == "numpy":
+        assert f"column `{CORNERS}` has 1 rows for 2 detections" in str(error.value)
+
+
+def test_assert_native_invariants_accepts_an_empty_carrier_without_columns(
+    kind: str,
+) -> None:
+    empty = build(kind)
+    if kind == "numpy":
+        empty.data = {}
+    else:
+        empty.bboxes_metadata = None
+
+    assert_native_invariants(empty)
 
 
 def test_assert_native_invariants_rejects_a_stale_host_mirror() -> None:
