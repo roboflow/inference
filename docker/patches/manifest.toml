@@ -32,3 +32,35 @@ scope = "cpuid_info.cc hunk only; the cpuid_info_vendor.cc and test hunks change
 path = "onnxruntime/core/common/cpuid_info.cc"
 before_sha256 = "16c434a9f6a3cd9597bd068c7981fd041db3d669c7e87ec500af650c8fd44830"
 after_sha256 = "32a0592ed477e13f7bcaeb23050c944739995529f072ab6d9e04cb32cb2c7e04"
+
+[[patches]]
+id = "onnxruntime-1.20.0-arm-cpuidinfo-bounds-check"
+patch = "onnxruntime/v1.20.0/0001-arm-cpuidinfo-linux-id-bounds-check.patch"
+patch_sha256 = "1d67d547a2e332883bcab5aed1e1ece2adb7f585de5f6f995d429ff488b2c290"
+reason = """
+The same CPUIDInfo::ArmLinuxInit() out-of-bounds write as the 1.21.1 entry. On a
+Jetson AGX Orin with cores 4-11 offline, onnxruntime 1.20.0 reads CPU ids 8, 9 and
+10 for its first 4 cores and writes them into a 4-entry vector the first time a
+CPU kernel runs. It does not abort, so the heap corruption is silent. cpuid_info.cc
+is byte-identical in v1.20.0 and v1.21.1, so the file digests match that entry.
+"""
+used_by = ["docker/dockerfiles/Dockerfile.onnx.jetson.6.2.0"]
+
+[patches.source]
+repository = "https://github.com/microsoft/onnxruntime.git"
+ref = "v1.20.0"
+# Also the commit the Dockerfile's NVIDIA/onnxruntime fallback fetches.
+commit = "c4fb724e810bb496165b9015c77f402727392933"
+
+[patches.upstream]
+kind = "backport"
+pull_request = "https://github.com/microsoft/onnxruntime/pull/28344"
+commit = "d11354992bbd78999dcce356a6f41157d2143c12"
+issue = "https://github.com/microsoft/onnxruntime/issues/24092"
+first_release = "v1.27.0"
+scope = "cpuid_info.cc hunk only; the cpuid_info_vendor.cc and test hunks change code v1.20.0 does not have"
+
+[[patches.files]]
+path = "onnxruntime/core/common/cpuid_info.cc"
+before_sha256 = "16c434a9f6a3cd9597bd068c7981fd041db3d669c7e87ec500af650c8fd44830"
+after_sha256 = "32a0592ed477e13f7bcaeb23050c944739995529f072ab6d9e04cb32cb2c7e04"
