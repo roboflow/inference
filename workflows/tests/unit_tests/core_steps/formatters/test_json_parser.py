@@ -250,3 +250,70 @@ def test_block_run_when_multiple_jsons_in_markdown_provided() -> None:
         "a": "1",
         "b": "2",
     }
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "```\n{answer}\n```",
+        "```javascript\n{answer}\n```",
+        "```json\n{answer}",
+        "{answer}\n```",
+        "Here is the result:\n{answer}",
+        "{answer}\nLet me know if you need anything else.",
+        "Based on image [1]: {answer}",
+        "Sure!\n```\n{answer}\n```\nDone.",
+    ],
+)
+def test_block_run_when_llm_answer_is_not_clean_json(template: str) -> None:
+    # given
+    answer = json.dumps({"plate": "KA01", "tags": ["a", "b"], "box": {"x": 1}})
+    raw_json = template.replace("{answer}", answer)
+    block = JSONParserBlockV1()
+
+    # when
+    result = block.run(raw_json=raw_json, expected_fields=["plate", "tags", "box"])
+
+    # then
+    assert result == {
+        "error_status": False,
+        "plate": "KA01",
+        "tags": ["a", "b"],
+        "box": {"x": 1},
+    }
+
+
+@pytest.mark.parametrize(
+    "raw_json",
+    [
+        '[{"a": "1"}]',
+        'Result: [{"a": "1"}]',
+        '```\n[{"a": "1"}]\n```',
+        'Result: {"a": "1"}, {"a": "2"}',
+        '{"a": "1"}\n{"a": "2',
+        '```json\n{"a": "1", "b": {"c": 2}, "d": "cut o',
+        "```json\nno answer\n```",
+        '{"a": ' * 100_000,
+    ],
+)
+def test_block_run_when_llm_answer_has_no_single_complete_object(raw_json: str) -> None:
+    # given
+    block = JSONParserBlockV1()
+
+    # when
+    result = block.run(raw_json=raw_json, expected_fields=["a"])
+
+    # then
+    assert result == {"error_status": True, "a": None}
+
+
+def test_block_run_when_value_in_valid_json_contains_markdown_block() -> None:
+    # given
+    raw_json = json.dumps({"a": "```{}```"})
+    block = JSONParserBlockV1()
+
+    # when
+    result = block.run(raw_json=raw_json, expected_fields=["a"])
+
+    # then
+    assert result == {"error_status": False, "a": "```{}```"}

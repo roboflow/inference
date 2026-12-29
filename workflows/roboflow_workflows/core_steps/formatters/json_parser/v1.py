@@ -1,9 +1,10 @@
 import json
 import logging
 import re
-from typing import List, Literal, Optional, Tuple, Type, Union
+from typing import Any, List, Literal, Optional, Tuple, Type, Union
 
 from pydantic import AfterValidator, ConfigDict, Field
+from roboflow_workflows.core_steps.common.vlm_json import extract_json_object
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -44,6 +45,10 @@ This block parses JSON strings and extracts specified fields as individual outpu
    **Handles raw JSON strings:**
    - If no markdown blocks are found, attempts to parse the entire string as JSON
    - Supports standard JSON format strings
+
+   **Handles other LLM/VLM response formats:**
+   - If the above fails, looks for one JSON object in a code block with another tag or no tag, next to a stray ``` line, or with text around it
+   - Responses that are cut off, contain a list, or contain several objects outside code blocks are reported as errors
 3. Parses JSON content:
    - Uses Python's JSON parser to convert the string into a JSON object/dictionary
    - Handles parsing errors gracefully (returns None for all fields if parsing fails)
@@ -122,7 +127,7 @@ class BlockManifest(WorkflowBlockManifest):
     )
     type: Literal["roboflow_core/json_parser@v1"]
     raw_json: Union[str, Selector(kind=[LANGUAGE_MODEL_OUTPUT_KIND])] = Field(
-        description='JSON string to parse. Can be raw JSON string (e.g., \'{"key": "value"}\') or JSON wrapped in Markdown code blocks (e.g., ```json {"key": "value"} ```). Markdown-wrapped JSON is common in LLM/VLM responses. If multiple markdown JSON blocks are present, only the first block is parsed. The string is parsed using Python\'s JSON parser, and specified fields are extracted as outputs.',
+        description='JSON string to parse. Can be raw JSON string (e.g., \'{"key": "value"}\') or JSON wrapped in Markdown code blocks (e.g., ```json {"key": "value"} ```). Markdown-wrapped JSON is common in LLM/VLM responses. Text around a single JSON object is ignored. If multiple markdown JSON blocks are present, only the first block is parsed. The string is parsed using Python\'s JSON parser, and specified fields are extracted as outputs.',
         examples=[
             "$steps.lmm.output",
             "$inputs.config",
@@ -198,15 +203,9 @@ def string2json(
     expected_fields: List[str],
 ) -> Tuple[bool, dict]:
     json_blocks_found = JSON_MARKDOWN_BLOCK_PATTERN.findall(raw_json)
-    if len(json_blocks_found) == 0:
-        return try_parse_json(raw_json, expected_fields=expected_fields)
-    first_block = json_blocks_found[0]
-    return try_parse_json(first_block, expected_fields=expected_fields)
-
-
-def try_parse_json(content: str, expected_fields: List[str]) -> Tuple[bool, dict]:
+    content = json_blocks_found[0] if json_blocks_found else raw_json
     try:
-        parsed_data = json.loads(content)
+        parsed_data = load_json(content, raw_json=raw_json)
         result = {}
         all_fields_find = True
         for field in expected_fields:
@@ -220,3 +219,13 @@ def try_parse_json(content: str, expected_fields: List[str]) -> Tuple[bool, dict
             f"Error type: {error.__class__.__name__}. Details: {error}"
         )
         return True, {field: None for field in expected_fields}
+
+
+def load_json(content: str, *, raw_json: str) -> Any:
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        parsed_data = extract_json_object(raw_json)
+        if parsed_data is None:
+            raise
+        return parsed_data

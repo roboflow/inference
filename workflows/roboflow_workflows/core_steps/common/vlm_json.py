@@ -44,6 +44,36 @@ def extract_json_payload(raw: Optional[str]) -> Tuple[bool, JsonPayload]:
     return True, {}
 
 
+def extract_json_object(raw: str) -> Optional[dict]:
+    """Extract the single JSON object from an LLM / VLM answer.
+
+    Accepts an object in a fenced block with any tag, next to stray fence
+    lines, or with text around it. Unlike ``extract_json_payload``, it never
+    returns a list, such as one nested in the object.
+
+    Args:
+        raw: Text returned by the model.
+
+    Returns:
+        The object, or None when the answer is a list, is cut off, or holds
+        several objects.
+    """
+    for candidate in _candidate_texts(raw):
+        payload = _try_parse_json(candidate)
+        if payload is not None:
+            return payload if isinstance(payload, dict) else None
+
+    stripped = FENCE_LINE_PATTERN.sub("", raw)
+    text_before, _, _ = stripped.partition("{")
+    _, _, text_after = stripped.rpartition("}")
+    if text_before.rstrip().endswith("[") or "{" in text_after:
+        return None  # an entry of a list, or followed by a cut-off object
+
+    payload = _parse_outermost(stripped, opening="{", closing="}")
+
+    return payload
+
+
 def coerce_classification_payload(payload: JsonPayload) -> Optional[dict]:
     """Return a dict payload for the classifier, or None when the shape is unusable.
 
