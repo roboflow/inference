@@ -107,11 +107,23 @@ def _options(
     return options
 
 
+def _preserve_bearer_auth(
+    request: requests.PreparedRequest,
+) -> requests.PreparedRequest:
+    # An explicit auth hook keeps requests from replacing the Authorization
+    # header with .netrc credentials while retaining proxy and CA settings.
+    return request
+
+
 @wrap_errors
 def _request(method: str, url: str, *, timeout: float, **kwargs: Any) -> dict[str, Any]:
     try:
         response = _get_thread_local_requests_session().request(
-            method, url, timeout=timeout, **_options(**kwargs)
+            method,
+            url,
+            timeout=timeout,
+            auth=_preserve_bearer_auth,
+            **_options(**kwargs),
         )
     except requests.RequestException:
         raise CloudStreamingError("Cloud Streaming transport error") from None

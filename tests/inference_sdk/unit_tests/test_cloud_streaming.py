@@ -2,7 +2,7 @@
 
 import asyncio
 import inspect
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -265,6 +265,7 @@ async def test_v1_operation(client, operation, method, path, args, kwargs, query
         method,
         "https://api.roboflow.eu/warehouse/" + path,
         headers=expected_headers,
+        auth=ANY,
         timeout=30,
         params=query,
         json=args[-1] if args and isinstance(args[-1], dict) else None,
@@ -281,6 +282,7 @@ async def test_v1_operation(client, operation, method, path, args, kwargs, query
     ) as send_async:
         assert await async_method(*args, **kwargs) == {"ok": True}
     expected = {**send.call_args.kwargs, "timeout": aiohttp.ClientTimeout(total=30)}
+    expected.pop("auth")
     send_async.assert_called_once_with(*send.call_args.args, **expected)
 
 
@@ -633,3 +635,26 @@ async def test_async_invalid_idempotency_key_does_not_create_job(client):
                 "camera", {"workflowUrl": "demo"}, idempotency_key="bad"
             )
         send.assert_not_called()
+
+
+def test_sync_bearer_credentials_take_precedence_over_netrc(
+    client, tmp_path, monkeypatch
+):
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        "machine api.roboflow.eu login local password example\n"
+        "machine processor.example login local password example\n"
+    )
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+
+    # Let requests prepare both requests, including its normal auth selection.
+    with patch(
+        "requests.Session.send",
+        side_effect=[_response(_GRANT), _response({"cursor": 1, "events": [{}]})],
+    ) as send:
+        next(client.iter_live_results("job"))
+
+    subscribe, poll = (call.args[0] for call in send.call_args_list)
+    assert subscribe.headers["Authorization"] == "Bearer private-key"
+    assert poll.headers["Authorization"] == "Bearer feed-only"
