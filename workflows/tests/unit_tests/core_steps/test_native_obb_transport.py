@@ -838,8 +838,7 @@ def test_ordinary_detection_boundaries_reject_native_payloads(empty, boundary):
     payload = response()
     if empty:
         payload["predictions"] = []
-    error = ValueError if boundary == "converter" else RuntimeInputError
-    with pytest.raises(error, match="oriented_object_detection_prediction"):
+    with pytest.raises(RuntimeInputError, match="oriented_object_detection_prediction"):
         if boundary == "converter":
             convert_inference_detections_batch_to_sv_detections([payload])
         elif boundary.startswith("tensor"):
@@ -2281,3 +2280,57 @@ def test_native_model_block_remote_step_calls_the_hosted_api(monkeypatch):
     )
     assert calls["configuration"].client_downsizing_disabled is True
     assert len(output["predictions"]) == 2
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
+    """A wrong model choice is the caller's error, so it must not become HTTP 500."""
+    from unittest.mock import MagicMock
+
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.object_detection import v1
+    from roboflow_workflows.errors import RuntimeInputError, WorkflowError
+    from roboflow_workflows.execution_engine.entities.base import (
+        Batch,
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    model_manager = MagicMock()
+    model_manager.run_object_detection.return_value = [payload]
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    block = v1.RoboflowObjectDetectionModelBlockV1(
+        model_manager=model_manager,
+        api_key="key",
+        step_execution_mode=StepExecutionMode.LOCAL,
+    )
+
+    with pytest.raises(RuntimeInputError) as error:
+        block.run(
+            images=Batch([image], indices=[(0,)]),
+            model_id="workspace/project/1",
+            class_agnostic_nms=False,
+            class_filter=None,
+            confidence=0.4,
+            iou_threshold=0.3,
+            max_detections=300,
+            max_candidates=3000,
+            disable_active_learning=True,
+            active_learning_target_dataset=None,
+        )
+
+    # The Execution Engine re-raises a WorkflowError as it is; any other error
+    # is wrapped into StepExecutionError, which the server reports as HTTP 500.
+    assert isinstance(error.value, WorkflowError)
+    assert not isinstance(error.value, ValueError)
+    assert error.value.public_message == (
+        "Native oriented detections require the "
+        "oriented_object_detection_prediction kind and the "
+        "Oriented Object Detection model block."
+    )
