@@ -102,6 +102,22 @@ def _wrapped(angle: float) -> float:
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 
+def _min_rotated_area(points: np.ndarray) -> float:
+    # The smallest rectangle has a side along a hull edge, and every hull edge
+    # is a pair of the points: trying every pair direction finds it.
+    minimum = math.inf
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            d = points[j] - points[i]
+            length = float(np.hypot(d[0], d[1]))
+            if length == 0:
+                continue
+            u = d / length
+            n = np.array([-u[1], u[0]])
+            minimum = min(minimum, np.ptp(points @ u) * np.ptp(points @ n))
+    return float(minimum)
+
+
 # A corner of a model box moves by at most: the centre error (2 px on x and
 # on y), half of the side errors (1 px along and 1 px across) and the angle
 # error times the distance from the centre (half the diagonal).
@@ -455,16 +471,16 @@ def test_offset_merge_and_classes_replacement_on_whole_image_model_output(
             f"EXPECTED corner {corner} outside the merged box {merged['obb']}"
         )
     # the two boxes do not overlap, so the merged box holds both areas; it is
-    # the smallest rotated box, not the upright one: for these two boxes the
-    # rotated box is about 93 % of the upright one (94 % in the worst case
-    # within the reference tolerances), so an upright result fails the 0.98 bound
+    # the smallest rotated box around the 8 same-run model corners (the 1e-3
+    # relative margin is rounding only)
     merged_area = merged["obb"][2] * merged["obb"][3]
     assert merged_area >= sum(
         row["obb"][2] * row["obb"][3] for row in model_rows.values()
     )
-    upright_extent = model_corners.max(axis=0) - model_corners.min(axis=0)
-    assert merged_area <= 0.98 * upright_extent[0] * upright_extent[1], (
-        f"merged box {merged['obb']} is not smaller than the upright box"
+    minimum_area = _min_rotated_area(model_corners)
+    assert merged_area <= minimum_area * (1 + 1e-3), (
+        f"merged box area {merged_area} exceeds the smallest rotated box "
+        f"area {minimum_area}"
     )
 
     # Detections Classes Replacement v2: the fixed label replaces the class of
@@ -580,26 +596,19 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
             assert _outside_distance(rolled_up_forklift["obb"], corner) <= 1e-3, (
                 f"forklift copy corner {corner} outside the rolled-up box"
             )
-    # Roll-Up v2 gives the smallest rotated box around the copies: a box on the
-    # axes of the first copy that holds all 8 corners is one candidate, so the
-    # smallest box is not larger (the 1e-3 relative margin is rounding only)
-    theta = whole_image_rows["forklift"]["obb"][4]
-    axes = np.array(
-        [[math.cos(theta), math.sin(theta)], [-math.sin(theta), math.cos(theta)]]
-    )
+    # Roll-Up v2 gives the smallest rotated box around the 8 corners of the
+    # two copies (the 1e-3 relative margin is rounding only)
     copy_corners = np.concatenate(
         [
             _corners(whole_image_rows["forklift"]["obb"]),
             _corners(forklift_in_image),
         ]
     )
-    projected = copy_corners @ axes.T
-    candidate_extent = projected.max(axis=0) - projected.min(axis=0)
-    candidate_area = candidate_extent[0] * candidate_extent[1]
+    minimum = _min_rotated_area(copy_corners)
     rolled_up_area = rolled_up_forklift["obb"][2] * rolled_up_forklift["obb"][3]
-    assert rolled_up_area <= candidate_area + 1e-3 * candidate_area, (
-        f"rolled-up forklift area {rolled_up_area} exceeds the box on the first "
-        f"copy's axes ({candidate_area})"
+    assert rolled_up_area <= minimum * (1 + 1e-3), (
+        f"rolled-up forklift area {rolled_up_area} exceeds the smallest rotated "
+        f"box area {minimum}"
     )
     assert rolled_up_forklift["confidence"] == pytest.approx(
         max(
