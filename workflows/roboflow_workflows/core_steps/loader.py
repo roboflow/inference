@@ -419,6 +419,14 @@ else:
         DetectionsClassesReplacementBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_classes_replacement.v2 import (
+        DetectionsClassesReplacementBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_classes_replacement.v2_tensor import (
+        DetectionsClassesReplacementBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
         DetectionsConsensusBlockV1,
     )
@@ -436,12 +444,28 @@ else:
         DetectionsListRollUpBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_list_rollup.v2 import (
+        DetectionsListRollUpBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_list_rollup.v2_tensor import (
+        DetectionsListRollUpBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_stitch.v1 import (
         DetectionsStitchBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor import (
         DetectionsStitchBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_stitch.v2 import (
+        DetectionsStitchBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_stitch.v2_tensor import (
+        DetectionsStitchBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -1267,6 +1291,14 @@ else:
         DetectionOffsetBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detection_offset.v2 import (
+        DetectionOffsetBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detection_offset.v2_tensor import (
+        DetectionOffsetBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.detections_combine.v1 import (
         DetectionsCombineBlockV1,
     )
@@ -1295,6 +1327,14 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.detections_merge.v2_tensor import (
         DetectionsMergeBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v3 import (
+        DetectionsMergeBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v3_tensor import (
+        DetectionsMergeBlockV3,
     )
 
 from roboflow_workflows.core_steps.transformations.detections_transformation.v1 import (
@@ -1928,6 +1968,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         DynamicCropBlockV2,
         DetectionsFilterBlockV1,
         DetectionOffsetBlockV1,
+        DetectionOffsetBlockV2,
         PerClassConfidenceFilterBlockV1,
         DepthEstimationBlockV1,
         RoboflowVisualSearchBlockV1,
@@ -1955,11 +1996,13 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ImageStackBlockV1,
         ImageStackBlockV2,
         DetectionsClassesReplacementBlockV1,
+        DetectionsClassesReplacementBlockV2,
         ExpressionBlockV1,
         PropertyDefinitionBlockV1,
         StringTemplateBlockV1,
         DimensionCollapseBlockV1,
         DetectionsListRollUpBlockV1,
+        DetectionsListRollUpBlockV2,
         FirstNonEmptyOrDefaultBlockV1,
         CurrentTimeBlockV1,
         AnthropicClaudeBlockV1,
@@ -1981,6 +2024,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
         DetectionsMergeBlockV2,
+        DetectionsMergeBlockV3,
         ByteTrackerBlockV2,
         CacheGetBlockV1,
         CacheSetBlockV1,
@@ -2001,6 +2045,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         DetectionsConsensusBlockV1,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
+        DetectionsStitchBlockV2,
         OverlapAnalysisBlockV1,
         DistanceMeasurementBlockV1,
         DetectionsNearestNeighborBlockV1,
