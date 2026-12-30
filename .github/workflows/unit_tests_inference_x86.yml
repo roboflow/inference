@@ -10,10 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       run_stream_benchmark_checks:
-        description: "Run stream pipeline benchmark harness tests (manual dispatch only)"
-        required: false
-        default: false
+        description: Run the stream pipeline benchmark harness tests
         type: boolean
+        default: false
 
 concurrency:
   # One live run per workflow per ref. A newer push to the same PR, or a newer
@@ -87,7 +86,7 @@ jobs:
         timeout-minutes: 30
         # The CPU dependency profile does not install SAM3/SAM3D extras.
         run: python -m pytest -n auto --dist loadfile -m "not sam3_extras" tests/inference/unit_tests tests/unit/core/cache/test_air_gapped.py
-      - name: 🧪 Development Profiling Tests
+      - name: Development profiling tests
         timeout-minutes: 5
         run: python -m pytest tests/development/profiling
       - name: 🧪 Stream Pipeline Benchmark Harness Tests

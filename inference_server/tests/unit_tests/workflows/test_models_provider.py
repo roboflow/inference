@@ -2029,3 +2029,24 @@ def test_instance_segmentation_step_ignores_an_unknown_mask_decode_mode(monkeypa
     )
 
     assert result is not None
+
+
+def test_tensor_native_oriented_preserves_heading_and_model_options():
+    bridge = _oriented_bridge()
+    provider = GatewayModelsProvider(bridge, api_key="req-key")
+    results = provider.run_tensor_native_inference(
+        "obb/1",
+        images=[torch.zeros((3, 4, 6), dtype=torch.uint8)],
+        input_color_format="rgb",
+        confidence=0.6,
+        max_detections=3,
+        output_device="cpu",
+    )
+    assert bridge.calls[0][1:3] == (
+        "infer",
+        {"input_color_format": "rgb", "confidence": 0.6, "max_detections": 3},
+    )
+    assert isinstance(results[0], OrientedDetections)
+    assert results[0].obb[:, 4].tolist() == [0.25, -2.5]
+    assert results[0].heading.tolist() == [False, True]
+    assert results[0].image_metadata["native_obb"]

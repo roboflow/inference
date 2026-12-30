@@ -57,9 +57,14 @@ def _assert_no_secret_and_sanitized_reference_present(caplog) -> None:
     )
 
 
-def test_selected_hardware_decoder_log_is_sanitized(monkeypatch, caplog) -> None:
+@pytest.mark.parametrize("legacy_tensor_enabled", [False, True])
+def test_selected_hardware_decoder_log_is_sanitized(
+    monkeypatch, caplog, legacy_tensor_enabled
+) -> None:
     # given: the tensor path selects a hardware decoder for a credentialed URL
-    monkeypatch.setattr(video_source, "ENABLE_TENSOR_DATA_REPRESENTATION", True)
+    monkeypatch.setattr(
+        video_source, "ENABLE_TENSOR_DATA_REPRESENTATION", legacy_tensor_enabled
+    )
     monkeypatch.setattr(
         discoverability, "build_hw_producer", lambda *args, **kwargs: _DummyProducer()
     )

@@ -732,3 +732,33 @@ def test_importing_host_first_keeps_server_workflows_configuration():
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("override", [None, "direct", "mmp"])
+def test_v2_inherits_host_gateway_unless_overridden(
+    gateway, collectors, monkeypatch, override
+):
+    selected = []
+
+    def resolve(*, name=None):
+        selected.append(name or os.environ[configuration.INFERENCE_GATEWAY_ENV])
+        return gateway
+
+    monkeypatch.setenv(configuration.INFERENCE_GATEWAY_ENV, "mmp")
+    monkeypatch.setattr(configuration, "ENABLE_WORKFLOWS_V2_VIDEO", True)
+    monkeypatch.setattr(configuration, "WORKFLOWS_V2_VIDEO_GATEWAY", override)
+    monkeypatch.setattr(streams_host.gateway_resolver, "resolve_gateway", resolve)
+    host = ServerPipelineHost(gateway_kind="direct")
+    try:
+        host.prepare_workflow(
+            workflow_specification=dict(INLINE_SPECIFICATION, version="2.0"),
+            workspace_name=None,
+            workflow_id=None,
+            workflow_version_id=None,
+            api_key="key-1",
+            profiler=_RecordingProfiler(),
+        )
+    finally:
+        host.close()
+
+    assert selected == [override or "mmp"]

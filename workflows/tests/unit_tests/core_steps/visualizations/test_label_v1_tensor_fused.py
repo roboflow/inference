@@ -17,24 +17,31 @@ import logging
 
 import numpy as np
 import pytest
-import roboflow_workflows.core_steps.visualizations.label.v1_tensor as label_v1_tensor
 import torch
+from roboflow_workflows.core_steps.visualizations.common import label_sprites
 from roboflow_workflows.core_steps.visualizations.common.device_staging import (
     PinnedSlabRing,
 )
-from roboflow_workflows.core_steps.visualizations.label.v1_tensor import (
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
     _FUSED_MAX_LABELS,
     _LABEL_BLOCK,
-    LabelVisualizationBlockV1,
     _is_solid_rectangle,
     _LabelSprite,
-    _measure_label,
     _pack_label_rectangles,
     _paste_label_sprites_fused,
     _paste_label_sprites_torch,
-    _render_label_sprite,
     _SpriteColorAtlas,
     gpu_paste_label_sprites,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    measure_label as _measure_label,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    render_label_sprite as _render_label_sprite,
+)
+from roboflow_workflows.core_steps.visualizations.label import v1_tensor
+from roboflow_workflows.core_steps.visualizations.label.v1_tensor import (
+    LabelVisualizationBlockV1,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
@@ -45,7 +52,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from inference_models.models.base.object_detection import Detections
 
 requires_fused_kernel = pytest.mark.skipif(
-    not torch.cuda.is_available() or label_v1_tensor._LABEL_ROW_LAUNCHER is None,
+    not torch.cuda.is_available() or label_sprites._LABEL_ROW_LAUNCHER is None,
     reason="requires CUDA and Triton",
 )
 
@@ -156,14 +163,14 @@ def emulated_fused_paste(monkeypatch) -> _EmulatingLauncher:
     """Route CPU pastes of solid sprites through the fused paste's host and
     device halves, with the NumPy kernel model in place of Triton."""
     launcher = _EmulatingLauncher()
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", launcher)
-    monkeypatch.setattr(label_v1_tensor, "frame_fits_fused_kernel", lambda scene: True)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", launcher)
+    monkeypatch.setattr(label_sprites, "frame_fits_fused_kernel", lambda scene: True)
     return launcher
 
 
 @pytest.fixture
 def torch_paste_only(monkeypatch) -> None:
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", None)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", None)
 
 
 def _sprite(label: str = "ab", background_bgr=(0, 0, 255), border_radius: int = 0):
@@ -288,11 +295,11 @@ def test_fused_paste_reproduces_the_torch_paste_for_a_whole_block_run(
     # given
     boxes, class_id, overrides = _block_scenario(scenario)
     detections = _detections(boxes, class_id)
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", None)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", None)
     expected = _run_block(detections, **overrides)
     launcher = _EmulatingLauncher()
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", launcher)
-    monkeypatch.setattr(label_v1_tensor, "frame_fits_fused_kernel", lambda scene: True)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", launcher)
+    monkeypatch.setattr(label_sprites, "frame_fits_fused_kernel", lambda scene: True)
 
     # when
     annotated = _run_block(detections, **overrides)
@@ -448,13 +455,13 @@ def test_atlas_keeps_earlier_sprites_until_it_is_full(monkeypatch) -> None:
     assert torch.equal(buffer, torch.cat([first.colors_dev, second.colors_dev]))
 
     # over the bound: the atlas restarts from the frame's sprites alone
-    monkeypatch.setattr(label_v1_tensor, "_COLOR_ATLAS_MAX_SPRITES", 2)
+    monkeypatch.setattr(label_sprites, "_COLOR_ATLAS_MAX_SPRITES", 2)
     buffer, offsets, total = atlas.locate([third, second], device)
     assert offsets == {id(third): 0, id(second): 3 * third.pixel_count}
     assert torch.equal(buffer, torch.cat([third.colors_dev, second.colors_dev]))
 
-    monkeypatch.setattr(label_v1_tensor, "_COLOR_ATLAS_MAX_SPRITES", 64)
-    monkeypatch.setattr(label_v1_tensor, "_COLOR_ATLAS_MAX_BYTES", 1)
+    monkeypatch.setattr(label_sprites, "_COLOR_ATLAS_MAX_SPRITES", 64)
+    monkeypatch.setattr(label_sprites, "_COLOR_ATLAS_MAX_BYTES", 1)
     buffer, offsets, total = atlas.locate([first], device)
     assert buffer is first.colors_dev and offsets == {id(first): 0}
 
@@ -475,7 +482,7 @@ def test_block_hands_its_ring_and_atlas_to_the_paste(monkeypatch) -> None:
         seen.update(ring=table_ring, atlas=color_atlas)
         return scene
 
-    monkeypatch.setattr(label_v1_tensor, "gpu_paste_label_sprites", _spy)
+    monkeypatch.setattr(v1_tensor, "gpu_paste_label_sprites", _spy)
     block = LabelVisualizationBlockV1()
     boxes, class_id, _ = _block_scenario("apart")
 
@@ -587,7 +594,7 @@ def test_rounded_sprites_keep_the_torch_paste(emulated_fused_paste) -> None:
 
 def test_cpu_scene_never_reaches_the_fused_paste(monkeypatch) -> None:
     launcher = _FailingLauncher()
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", launcher)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", launcher)
     sprites, origins = [_sprite("ab")], [(5, 5)]
     expected = _paste_label_sprites_torch(_random_scene(), _placed(sprites, origins))
 
@@ -652,21 +659,21 @@ def test_failed_launch_falls_back_to_the_torch_paste_and_stays_off(
 ) -> None:
     # given - a launcher whose kernel cannot be compiled
     launcher = _FailingLauncher()
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", launcher)
-    monkeypatch.setattr(label_v1_tensor, "frame_fits_fused_kernel", lambda scene: True)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", launcher)
+    monkeypatch.setattr(label_sprites, "frame_fits_fused_kernel", lambda scene: True)
     sprites = [_sprite("ab"), _sprite("cdef", (0, 255, 0))]
     origins = [(5, 5), (20, 15)]
     expected = _paste_label_sprites_torch(_random_scene(), _placed(sprites, origins))
-    monkeypatch.setattr(label_v1_tensor.logger, "propagate", False)
-    label_v1_tensor.logger.addHandler(caplog.handler)
+    monkeypatch.setattr(label_sprites.logger, "propagate", False)
+    label_sprites.logger.addHandler(caplog.handler)
 
     # when - two frames
     try:
-        with caplog.at_level(logging.WARNING, logger=label_v1_tensor.logger.name):
+        with caplog.at_level(logging.WARNING, logger=label_sprites.logger.name):
             first = gpu_paste_label_sprites(_random_scene(), sprites, origins)
             second = gpu_paste_label_sprites(_random_scene(), sprites, origins)
     finally:
-        label_v1_tensor.logger.removeHandler(caplog.handler)
+        label_sprites.logger.removeHandler(caplog.handler)
 
     # then - both frames are pasted by the torch paste, the kernel was tried
     # once, and the failure is logged once
@@ -699,9 +706,9 @@ def test_fused_kernel_matches_the_torch_paste_on_cuda(
     # given
     boxes, class_id, overrides = _block_scenario(scenario)
     detections = _detections(boxes, class_id, device="cuda")
-    launcher = label_v1_tensor._LABEL_ROW_LAUNCHER
+    launcher = label_sprites._LABEL_ROW_LAUNCHER
     with monkeypatch.context() as torch_only:
-        torch_only.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", None)
+        torch_only.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", None)
         expected = _run_block(detections, device="cuda", **overrides)
     launched = _count_launches(launcher)
 
@@ -738,7 +745,7 @@ def test_fused_kernel_matches_the_torch_paste_for_many_overlapping_labels(
     expected = _paste_label_sprites_torch(
         _random_scene(1080, 1920, "cuda"), _placed(sprites, origins)
     )
-    launched = _count_launches(label_v1_tensor._LABEL_ROW_LAUNCHER)
+    launched = _count_launches(label_sprites._LABEL_ROW_LAUNCHER)
 
     try:
         annotated = gpu_paste_label_sprites(
@@ -748,7 +755,7 @@ def test_fused_kernel_matches_the_torch_paste_for_many_overlapping_labels(
             table_ring=PinnedSlabRing(),
         )
     finally:
-        del label_v1_tensor._LABEL_ROW_LAUNCHER.launch
+        del label_sprites._LABEL_ROW_LAUNCHER.launch
 
     assert len(launched) == 1
     assert torch.equal(annotated, expected)

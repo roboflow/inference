@@ -27,11 +27,11 @@ from typing import Optional
 
 import numpy as np
 import pytest
-import roboflow_workflows.core_steps.visualizations.label.v1_tensor as label_v1_tensor
 import torch
 from roboflow_workflows.core_steps.common.tensor_native import (
     attach_native_detection_metadata,
 )
+from roboflow_workflows.core_steps.visualizations.common import label_sprites
 from roboflow_workflows.core_steps.visualizations.label.v1_tensor import (
     LabelVisualizationBlockV1,
 )
@@ -48,7 +48,7 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.object_detection import Detections
 
 requires_fused_kernel = pytest.mark.skipif(
-    not torch.cuda.is_available() or label_v1_tensor._LABEL_ROW_LAUNCHER is None,
+    not torch.cuda.is_available() or label_sprites._LABEL_ROW_LAUNCHER is None,
     reason="requires CUDA and Triton",
 )
 
@@ -299,7 +299,7 @@ def test_cold_cache_label_run_stages_every_upload_non_blocking(monkeypatch) -> N
     # The torch paste is pinned: with CUDA and Triton the block takes the
     # fused paste, which stages no flat-index templates (its cold run is
     # audited by the test below).
-    monkeypatch.setattr(label_v1_tensor, "_LABEL_ROW_LAUNCHER", None)
+    monkeypatch.setattr(label_sprites, "_LABEL_ROW_LAUNCHER", None)
     block = LabelVisualizationBlockV1()
     detections = _mirrored_od_detections()
     image = _tensor_image()
@@ -331,7 +331,7 @@ def test_cold_cache_fused_label_run_stages_every_upload_non_blocking() -> None:
     block = LabelVisualizationBlockV1()
     detections = _mirrored_od_detections(device="cuda")
     image = _tensor_image(device="cuda")
-    launcher = label_v1_tensor._LABEL_ROW_LAUNCHER
+    launcher = label_sprites._LABEL_ROW_LAUNCHER
     launched = []
     original_launch = launcher.launch
     launcher.launch = lambda *args: (launched.append(args[0]), original_launch(*args))

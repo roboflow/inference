@@ -239,15 +239,15 @@ def _build_default_producer(
 ) -> VideoFrameProducer:
     """Pick the decoder for a plain (non-callable, non-test-pattern) source reference.
 
-    When ``ENABLE_TENSOR_DATA_REPRESENTATION`` is on, hardware decoders are discovered
-    and verified at runtime. ``output_tensor`` selects the representation requested by
-    the consumer. Construction failures fall back to the general cv2 decoder.
+    Tensor consumers, including V2, always probe for hardware decoding. The
+    legacy tensor switch also enables discovery for other consumers.
+    Construction failures fall back to the general cv2 decoder.
     """
     # Log surfaces only ever see the sanitized reference / redacted error text:
     # camera references embed `user:password@` credentials, and GStreamer error
     # reprs embed the full launch string carrying the same URL.
     display_reference = sanitize_source_reference(str(stream_reference))
-    if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    if not output_tensor and not ENABLE_TENSOR_DATA_REPRESENTATION:
         logger.debug(
             "Using legacy decoder for source " f"reference: {display_reference}"
         )
@@ -509,10 +509,26 @@ class VideoSource:
         self._last_frame_timestamp: int = time.time_ns()
         self._fps: Optional[float] = None
         self._is_file: Optional[bool] = None
+        self._release_error: Optional[str] = None
 
     @property
     def source_id(self) -> Optional[int]:
         return self._source_id
+
+    @property
+    def release_error(self) -> Optional[str]:
+        """Return the latest producer release failure observed by this source.
+
+        A successful release or restart does not erase a previous failure.
+        Reading this observation does not wait for startup or cleanup; callers
+        must finish cleanup before treating ``None`` as a clean release.
+        Existing status events and exception behavior are unchanged.
+
+        Returns:
+            Exception type and credential-redacted message, or ``None`` if no
+            producer release failure has been observed during this object's life.
+        """
+        return self._release_error
 
     @lock_state_transition
     def restart(
@@ -839,6 +855,9 @@ class VideoSource:
         try:
             self._video.release()
         except Exception as error:  # noqa: BLE001
+            self._release_error = redact_credentials_in_text(
+                f"{type(error).__name__}: {error}"
+            )
             logger.warning(
                 "Could not release video source: "
                 f"{redact_credentials_in_text(str(error))}"

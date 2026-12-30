@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 from pydantic import ConfigDict, Field, PositiveInt, model_validator
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.tensor_native import (
+    attach_keypoints_to_bboxes_metadata,
     attach_native_detection_metadata,
     build_native_key_points,
     native_detections_from_inference_predictions,
@@ -433,7 +434,7 @@ class RoboflowKeypointDetectionModelBlockV3(WorkflowBlock):
                 prediction_type=PREDICTION_TYPE,
                 inference_id=inference_id,
             )
-            _attach_keypoints_to_bboxes_metadata(
+            attach_keypoints_to_bboxes_metadata(
                 detections=detections,
                 key_points=key_points,
                 key_points_classes=key_points_classes,
@@ -568,50 +569,6 @@ def _filter_classes_native(
     return take_prediction_by_mask((key_points, detections), keep)
 
 
-def _attach_keypoints_to_bboxes_metadata(
-    detections: Detections,
-    key_points: KeyPoints,
-    key_points_classes: List[List[str]],
-) -> None:
-    """Flatten each instance's keypoints into the bbox ``Detections`` metadata under
-    the four keys the tensor serialiser reads. ``key_points_classes`` is indexed by
-    *object* class id (``K`` varies per class); keypoints with ``confidence <= 0.0``
-    are dropped, mirroring the numpy adapter's ``model_keypoints_to_response``.
-
-    Must run after ``attach_native_detection_metadata`` so ``bboxes_metadata`` exists.
-    """
-    bboxes_metadata = detections.bboxes_metadata
-    if bboxes_metadata is None:
-        return
-    xy = key_points.xy.detach().cpu().tolist()
-    confidence = key_points.confidence.detach().cpu().tolist()
-    object_class_ids = [
-        int(value) for value in key_points.class_id.detach().cpu().tolist()
-    ]
-    for index, entry in enumerate(bboxes_metadata):
-        instance_xy = xy[index]
-        instance_confidence = confidence[index]
-        object_class_id = object_class_ids[index]
-        keypoint_class_names = key_points_classes[object_class_id]
-        kept_class_id: List[int] = []
-        kept_class_name: List[str] = []
-        kept_confidence: List[float] = []
-        kept_xy: List[List[float]] = []
-        for keypoint_class_id, ((x, y), conf, keypoint_class_name) in enumerate(
-            zip(instance_xy, instance_confidence, keypoint_class_names)
-        ):
-            if conf <= 0.0:
-                continue
-            kept_class_id.append(int(keypoint_class_id))
-            kept_class_name.append(str(keypoint_class_name))
-            kept_confidence.append(float(conf))
-            kept_xy.append([float(x), float(y)])
-        entry[KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS] = kept_class_id
-        entry[KEYPOINTS_CLASS_NAME_KEY_IN_SV_DETECTIONS] = kept_class_name
-        entry[KEYPOINTS_CONFIDENCE_KEY_IN_SV_DETECTIONS] = kept_confidence
-        entry[KEYPOINTS_XY_KEY_IN_SV_DETECTIONS] = kept_xy
-
-
 def _attach_remote_keypoints_to_bboxes_metadata(
     detections: Detections,
     detection_dicts: List[dict],
@@ -681,3 +638,7 @@ def _native_key_points_from_inference_predictions(
         per_instance_keypoint_class_names=per_instance_keypoint_class_names,
         device=device,
     )
+
+
+# Keep the original module spelling for V1 callers.
+_attach_keypoints_to_bboxes_metadata = attach_keypoints_to_bboxes_metadata

@@ -17,15 +17,16 @@ import logging
 import numpy as np
 import pytest
 import torch
-from roboflow_workflows.core_steps.visualizations.bounding_box import (
-    v1_tensor as bounding_box_v1_tensor,
-)
+from roboflow_workflows.core_steps.visualizations.bounding_box import v1_tensor
 from roboflow_workflows.core_steps.visualizations.bounding_box.v1_tensor import (
+    BoundingBoxVisualizationBlockV1,
+)
+from roboflow_workflows.core_steps.visualizations.common import box_bands
+from roboflow_workflows.core_steps.visualizations.common.box_bands import (
     _BAND_BLOCK,
     _FUSED_MAX_BOXES,
     _FUSED_MAX_THICKNESS,
     _NOTHING_TO_PAINT,
-    BoundingBoxVisualizationBlockV1,
     _draw_boxes_torch,
     _fused_box_draw_applies,
     _pack_box_bands,
@@ -43,7 +44,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from inference_models.models.base.object_detection import Detections
 
 requires_fused_kernel = pytest.mark.skipif(
-    not torch.cuda.is_available() or bounding_box_v1_tensor._BOX_BAND_LAUNCHER is None,
+    not torch.cuda.is_available() or box_bands._BOX_BAND_LAUNCHER is None,
     reason="requires CUDA and Triton",
 )
 
@@ -217,9 +218,9 @@ def emulated_fused_path(monkeypatch) -> _EmulatingLauncher:
     """Route square-cornered CPU calls through the fused painter's host and
     device halves, with the NumPy kernel model in place of Triton."""
     launcher = _EmulatingLauncher()
-    monkeypatch.setattr(bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", launcher)
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", launcher)
     monkeypatch.setattr(
-        bounding_box_v1_tensor,
+        box_bands,
         "_fused_box_draw_applies",
         lambda scene, boxes, thickness, roundness: (
             launcher.usable and not roundness > 0 and boxes >= 1
@@ -394,9 +395,9 @@ def test_fused_path_does_not_launch_when_nothing_is_paintable(
 
 def test_pack_raises_when_a_band_escapes_the_frame(monkeypatch) -> None:
     # given - clip bounds computed for a larger frame than the one painted
-    correct_constants = bounding_box_v1_tensor._band_constants
+    correct_constants = box_bands._band_constants
     monkeypatch.setattr(
-        bounding_box_v1_tensor,
+        box_bands,
         "_band_constants",
         lambda thickness, height, width: correct_constants(
             thickness, height + 50, width + 50
@@ -436,9 +437,7 @@ class _CudaSceneStub:
 
 
 def test_fused_painter_applies_only_to_what_the_kernel_covers(monkeypatch) -> None:
-    monkeypatch.setattr(
-        bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", _EmulatingLauncher()
-    )
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", _EmulatingLauncher())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     scene = _CudaSceneStub()
 
@@ -467,18 +466,18 @@ def test_fused_painter_does_not_apply_without_a_usable_launcher(monkeypatch) -> 
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     scene = _CudaSceneStub()
 
-    monkeypatch.setattr(bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", None)
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", None)
     assert not _fused_box_draw_applies(scene, 10, 2, 0.0)  # no Triton
 
     disabled = _EmulatingLauncher()
     disabled.disable("simulated failure")
-    monkeypatch.setattr(bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", disabled)
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", disabled)
     assert not _fused_box_draw_applies(scene, 10, 2, 0.0)
 
 
 def test_cpu_scene_never_reaches_the_fused_painter(monkeypatch) -> None:
     launcher = _FailingLauncher()
-    monkeypatch.setattr(bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", launcher)
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", launcher)
     xyxy = _scenario("overlapping", 240, 320)
     colors = _colors(len(xyxy))
     expected = _draw_boxes_torch(_random_scene(240, 320), xyxy, colors, 2)
@@ -505,27 +504,25 @@ def test_failed_launch_falls_back_to_the_torch_painter_and_stays_off(
 ) -> None:
     # given - a launcher whose kernel cannot be compiled
     launcher = _FailingLauncher()
-    monkeypatch.setattr(bounding_box_v1_tensor, "_BOX_BAND_LAUNCHER", launcher)
+    monkeypatch.setattr(box_bands, "_BOX_BAND_LAUNCHER", launcher)
     monkeypatch.setattr(
-        bounding_box_v1_tensor,
+        box_bands,
         "_fused_box_draw_applies",
         lambda scene, boxes, thickness, roundness: launcher.usable,
     )
     xyxy = _scenario("overlapping", 240, 320)
     colors = _colors(len(xyxy))
     expected = _draw_boxes_torch(_random_scene(240, 320), xyxy, colors, 2)
-    monkeypatch.setattr(bounding_box_v1_tensor.logger, "propagate", False)
-    bounding_box_v1_tensor.logger.addHandler(caplog.handler)
+    monkeypatch.setattr(box_bands.logger, "propagate", False)
+    box_bands.logger.addHandler(caplog.handler)
 
     # when - two frames
     try:
-        with caplog.at_level(
-            logging.WARNING, logger=bounding_box_v1_tensor.logger.name
-        ):
+        with caplog.at_level(logging.WARNING, logger=box_bands.logger.name):
             first = gpu_draw_boxes(_random_scene(240, 320), xyxy, colors, 2)
             second = gpu_draw_boxes(_random_scene(240, 320), xyxy, colors, 2)
     finally:
-        bounding_box_v1_tensor.logger.removeHandler(caplog.handler)
+        box_bands.logger.removeHandler(caplog.handler)
 
     # then - both frames are painted by the torch painter, the kernel was
     # tried once, and the failure is logged once
@@ -545,7 +542,7 @@ def test_block_hands_its_staging_ring_to_the_painter(monkeypatch) -> None:
         seen["ring"] = staging_ring
         return scene
 
-    monkeypatch.setattr(bounding_box_v1_tensor, "gpu_draw_boxes", _spy)
+    monkeypatch.setattr(v1_tensor, "gpu_draw_boxes", _spy)
     block = BoundingBoxVisualizationBlockV1()
     image = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="p"),
@@ -595,7 +592,7 @@ def test_fused_kernel_matches_the_torch_painter_on_cuda(
     xyxy = _scenario(scenario, height, width)
     colors = _colors(len(xyxy))
     expected = _draw_boxes_torch(_cuda_scene(height, width), xyxy, colors, thickness)
-    launcher = bounding_box_v1_tensor._BOX_BAND_LAUNCHER
+    launcher = box_bands._BOX_BAND_LAUNCHER
     launched = []
     original_launch = launcher.launch
     launcher.launch = lambda *args: (launched.append(args[0]), original_launch(*args))
@@ -635,7 +632,7 @@ def test_fused_kernel_matches_the_torch_painter_for_many_overlapping_boxes(
 
     annotated = gpu_draw_boxes(_cuda_scene(1080, 1920), xyxy, colors, 2)
 
-    assert bounding_box_v1_tensor._BOX_BAND_LAUNCHER.usable
+    assert box_bands._BOX_BAND_LAUNCHER.usable
     assert torch.equal(annotated, expected)
 
 
@@ -674,7 +671,7 @@ def test_fused_kernel_paints_a_frame_that_is_a_slice_of_a_batch() -> None:
 
 @requires_fused_kernel
 def test_direct_launch_and_normal_entry_paint_the_same_pixels() -> None:
-    launcher = bounding_box_v1_tensor._BOX_BAND_LAUNCHER
+    launcher = box_bands._BOX_BAND_LAUNCHER
     xyxy = _scenario("overlapping", 240, 320)
     colors = _colors(len(xyxy))
     gpu_draw_boxes(_cuda_scene(240, 320), xyxy, colors, 2)  # resolves the kernel

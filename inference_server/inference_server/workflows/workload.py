@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -23,7 +23,10 @@ from roboflow_workflows.execution_engine.introspection.workload import (
     describe_workflow_workload,
 )
 from roboflow_workflows.execution_engine.introspection.workload_entities import (
+    GraphEdge,
+    StepMetadata,
     WorkflowIntrospection,
+    WorkflowSummary,
 )
 
 from inference_models.weights_providers.roboflow import (
@@ -40,6 +43,44 @@ logger = logging.getLogger(__name__)
 # Everything else (an explicit third-party model reference) is reported as
 # `unavailable` WITHOUT a call - the inventory entry itself is kept.
 ROBOFLOW_PROVIDER = "roboflow"
+
+
+class V2GraphNode(BaseModel):
+    """Graph vertex including V2 pulse domains and nested workflow boundaries."""
+
+    type: Literal["graph_node_v1"] = "graph_node_v1"
+    id: str = Field(description="Canonical selector or scoped port identifier.")
+    kind: Literal[
+        "input",
+        "step",
+        "output",
+        "source",
+        "operator",
+        "boundary",
+        "handler",
+        "event",
+        "output_group",
+    ] = Field(description="Role of the vertex in the compiled graph.")
+
+
+class V2Workload(BaseModel):
+    """Versioned V2 native discovery report for the workload routes."""
+
+    type: Literal["workflow_introspection_v2"] = Field(
+        default="workflow_introspection_v2", description="Native V2 workload schema."
+    )
+    execution_engine_version: str = Field(
+        default="2.0", description="Workflow definition version."
+    )
+    nodes: list[V2GraphNode] = Field(description="Compiled graph vertices.")
+    edges: list[GraphEdge] = Field(description="Distinct data and control connections.")
+    steps: list[StepMetadata] = Field(
+        description="Per-step workload and dimensionality."
+    )
+    summary: WorkflowSummary = Field(description="Model inventory and batch depths.")
+    report: dict = Field(
+        description="Discovered V2 resources, operations, restrictions and steps."
+    )
 
 
 class DescribeWorkloadRequest(BaseModel):
@@ -143,13 +184,26 @@ class RegistryModelMetadataProvider:
 
 def describe_workload(
     definition: dict, api_key: Optional[str]
-) -> WorkflowIntrospection:
+) -> Union[WorkflowIntrospection, V2Workload]:
     """Compile-time workload facts for `definition`.
 
     The api key is used for two things only: the `workflows_core.*` platform
     bindings the compiler needs to inline saved inner workflows, and the
     optional model metadata lookup.
     """
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
+        from inference_server.workflows import v2
+        from inference_server.workflows.v2_workload import describe_plan
+
+        result = describe_plan(
+            v2.inspect_plan(definition, api_key=api_key),
+            provider=RegistryModelMetadataProvider(api_key=api_key),
+        )
+        return result
+
     init_parameters: Dict[str, Any] = {
         "workflows_core.api_key": api_key,
         **host.workflows_platform_bindings(),

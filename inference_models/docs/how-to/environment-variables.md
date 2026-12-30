@@ -719,7 +719,11 @@ See [Inference-Path Optimization Architecture](../contributors/inference-path-op
 for the selection model and the complete RF-DETR execution flow.
 
 **`INFERENCE_MODELS_RFDETR_PREPROCESSOR`**
-Default: `auto` (prefers compatible Triton, then base)
+Object detection defaults to `auto` (prefers compatible Triton, then base).
+TensorRT instance segmentation defaults to `base`. Enabling the legacy
+`INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED` selects `triton-universal-v1`
+with exact uint8 normalization for segmentation, which can change rounding.
+An explicit preprocessor selection overrides that legacy default.
 
 Supported values: `base`, `auto`, `triton-universal-v1`, `pillow-simd-v1`.
 

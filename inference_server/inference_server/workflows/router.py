@@ -1,19 +1,22 @@
 import copy
 import gzip
+import json
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response
+from packaging.version import Version
 from pydantic import BaseModel
 from roboflow_workflows.execution_engine.core import (
     ExecutionEngine,
     get_available_versions,
 )
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
-from roboflow_workflows.execution_engine.introspection.workload_entities import (
-    WorkflowIntrospection,
-)
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
     load_workflow_blocks,
+)
+from roboflow_workflows.execution_engine.introspection.workload_entities import (
+    WorkflowIntrospection,
 )
 from roboflow_workflows.execution_engine.v1.compiler.syntactic_parser import (
     get_workflow_schema,
@@ -48,6 +51,7 @@ from inference_server.middlewares.model_load import REQUEST_WORKFLOW_ID
 from inference_server.usage.observer import request_observer
 from inference_server.usage.request_hook import report_request_usage
 from inference_server.workflows import execution, host, workload
+from inference_server.workflows.discovery import V2Interface
 from inference_server.workflows.errors import with_workflow_errors
 from inference_server.workflows.models_provider import GatewayModelsProvider
 
@@ -79,6 +83,19 @@ def _gzip_if_requested(
     return response
 
 
+def _interface(
+    definition: dict, api_key: Optional[str] = None
+) -> DescribeInterfaceResponse:
+    if configuration.ENABLE_WORKFLOWS_V2 and definition.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
+        from inference_server.workflows import v2
+
+        return v2.describe_interface(definition, api_key=api_key)
+    return describe_workflow_interface(definition=definition)
+
+
 async def _run_workflow(
     request: Request,
     workflow_request,
@@ -94,6 +111,21 @@ async def _run_workflow(
         if configuration.LAMBDA or configuration.GCP_SERVERLESS
         else background_tasks
     )
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
+        from inference_server.workflows import v2
+
+        result = await run_in_threadpool(
+            v2.execute,
+            specification,
+            payload=workflow_request,
+            provider=_models_provider(request, api_key),
+            background_tasks=sink_background_tasks,
+        )
+        return orjson_response(result)
+
     init_parameters = execution.build_init_parameters(
         provider=_models_provider(request, api_key),
         api_key=api_key,
@@ -118,7 +150,7 @@ async def _run_workflow(
 
 @router.post(
     "/{workspace_name}/workflows/{workflow_id}/describe_interface",
-    response_model=DescribeInterfaceResponse,
+    response_model=Union[V2Interface, DescribeInterfaceResponse],
     summary="Endpoint to describe interface of predefined workflow",
     description="Checks Roboflow API for workflow definition, once acquired - describes workflow inputs and outputs",
 )
@@ -141,13 +173,13 @@ async def describe_predefined_workflow_interface(
         workflow_version_id=workflow_request.workflow_version_id,
     )
     return await run_in_threadpool(
-        describe_workflow_interface, definition=specification
+        _interface, definition=specification, api_key=api_key
     )
 
 
 @router.post(
     "/workflows/describe_interface",
-    response_model=DescribeInterfaceResponse,
+    response_model=Union[V2Interface, DescribeInterfaceResponse],
     summary="Endpoint to describe interface of workflow given in request",
     description="Parses workflow definition and retrieves describes inputs and outputs",
 )
@@ -160,7 +192,7 @@ async def describe_workflow_specification_interface(
     if api_key is None:
         raise LegacyHTTPError(400, MISSING_API_KEY_MESSAGE)
     return await run_in_threadpool(
-        describe_workflow_interface, definition=workflow_request.specification
+        _interface, definition=workflow_request.specification, api_key=api_key
     )
 
 
@@ -168,7 +200,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
 
     @router.post(
         "/{workspace_name}/workflows/{workflow_id}/describe_workload",
-        response_model=WorkflowIntrospection,
+        response_model=Union[WorkflowIntrospection, workload.V2Workload],
         summary="[EXPERIMENTAL] Endpoint to describe compile-time workload of predefined workflow",
         description="[EXPERIMENTAL] Checks Roboflow API for workflow definition, once acquired - inspects it structurally "
         "and describes the graph, per-step work operations, restrictions, dependent resources and model "
@@ -181,7 +213,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
         workspace_name: str,
         workflow_id: str,
         workflow_request: workload.PredefinedWorkflowDescribeWorkloadRequest,
-    ) -> WorkflowIntrospection:
+    ) -> Union[WorkflowIntrospection, workload.V2Workload]:
         api_key = resolve_api_key(request, None, workflow_request.api_key)
         if api_key is None:
             raise LegacyHTTPError(400, MISSING_API_KEY_MESSAGE)
@@ -199,7 +231,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
 
     @router.post(
         "/workflows/describe_workload",
-        response_model=WorkflowIntrospection,
+        response_model=Union[WorkflowIntrospection, workload.V2Workload],
         summary="[EXPERIMENTAL] Endpoint to describe compile-time workload of workflow given in request",
         description="[EXPERIMENTAL] Parses and structurally inspects the workflow definition, describing the graph, "
         "per-step work operations, restrictions, dependent resources and model inventory. Nothing is "
@@ -209,7 +241,7 @@ if not configuration.DISABLE_WORKFLOW_WORKLOAD_ENDPOINTS:
     async def describe_workflow_specification_workload(
         request: Request,
         workflow_request: workload.WorkflowSpecificationDescribeWorkloadRequest,
-    ) -> WorkflowIntrospection:
+    ) -> Union[WorkflowIntrospection, workload.V2Workload]:
         # Same key contract as `describe_interface`: body or Bearer header, one
         # of the two is required. The key is also the credential the optional
         # model metadata lookup runs under.
@@ -314,7 +346,10 @@ async def infer_from_workflow(
 )
 @with_workflow_errors
 async def get_execution_engine_versions() -> ExecutionEngineVersions:
-    return ExecutionEngineVersions(versions=get_available_versions())
+    versions = get_available_versions()
+    if configuration.ENABLE_WORKFLOWS_V2:
+        versions = [*versions, "2.0"]
+    return ExecutionEngineVersions(versions=versions)
 
 
 def _enrich_with_air_gapped_info(
@@ -386,13 +421,14 @@ async def describe_blocks(
 
 @router.post(
     "/workflows/blocks/describe",
-    response_model=WorkflowsBlocksDescription,
+    response_model=Union[WorkflowsBlocksDescription, dict],
     summary="[EXPERIMENTAL] Endpoint to get definition of workflows blocks that are accessible",
     description="Endpoint provides detailed information about workflows building blocks that are "
     "accessible in the inference server. This information could be used to programmatically "
     "build / display workflows. Additionally - in request body one can specify list of "
     "dynamic blocks definitions which will be transformed into blocks and used to generate "
-    "schemas and definitions of connections",
+    "schemas and definitions of connections. Select execution_engine_version 2.0 "
+    "for the installed V2 catalogue and resource diagnostics.",
 )
 @with_workflow_errors
 async def describe_blocks_with_dynamic_definitions(
@@ -410,6 +446,10 @@ async def describe_blocks_with_dynamic_definitions(
     api_key = resolve_api_key(
         request, request.query_params.get("api_key"), body_api_key
     )
+    if requested_execution_engine_version in ("2.0", "2.0.0"):
+        if dynamic_blocks_definitions:
+            raise HTTPException(422, "V2 dynamic definitions are disabled.")
+        return await _v2_document(request, catalogue=True)
     result = await run_in_threadpool(
         describe_workflows_blocks,
         dynamic_blocks_definitions=dynamic_blocks_definitions,
@@ -422,24 +462,74 @@ async def describe_blocks_with_dynamic_definitions(
     return _gzip_if_requested(request, result)
 
 
+@lru_cache(maxsize=4)
+def _v2_payloads(*, video: bool, catalogue: bool) -> tuple[bytes, bytes]:
+    from inference_server.workflows import v2
+    from inference_server.workflows.schema import definition_schema
+
+    document = v2.catalogue_description(video=video)
+    if not catalogue:
+        document = {"schema": definition_schema(document)}
+    raw = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
+    return raw, gzip.compress(raw, compresslevel=4)
+
+
+async def _v2_document(request: Request, *, catalogue: bool) -> Response:
+    if not configuration.ENABLE_WORKFLOWS_V2:
+        raise HTTPException(422, "Workflows V2 is disabled.")
+    raw, compressed = await run_in_threadpool(
+        _v2_payloads,
+        video=configuration.ENABLE_STREAM_API
+        and configuration.ENABLE_WORKFLOWS_V2_VIDEO,
+        catalogue=catalogue,
+    )
+    headers = {"Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("Accept-Encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+        raw = compressed
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
+def _check_discovery_version(version: Optional[str]) -> None:
+    if version is None or not configuration.ENABLE_WORKFLOWS_V2:
+        return
+    try:
+        requested = Version(version)
+    except ValueError:
+        raise HTTPException(422, "Unknown workflow execution engine version.") from None
+    if requested.major != 1 or not any(
+        Version(candidate) >= requested for candidate in get_available_versions()
+    ):
+        raise HTTPException(422, "Unknown workflow execution engine version.")
+
+
 @router.get(
     "/workflows/definition/schema",
     response_model=WorkflowsBlocksSchemaDescription,
-    summary="Endpoint to fetch the workflows block schema",
-    description="Endpoint to fetch the schema of all available blocks. This information can be "
-    "used to validate workflow definitions and suggest syntax in the JSON editor.",
+    summary="Fetch the workflow definition schema for an execution engine",
+    description="Defaults to the V1 JSON Schema. Select 2.0 for V2 JSON Schema.",
 )
 @with_workflow_errors
 async def get_workflow_definition_schema(
     request: Request,
+    execution_engine_version: Optional[str] = Query(
+        None, description="Execution engine version, for example 2.0."
+    ),
 ) -> Union[WorkflowsBlocksSchemaDescription, Response]:
+    if configuration.ENABLE_WORKFLOWS_V2 and execution_engine_version in (
+        "2.0",
+        "2.0.0",
+    ):
+        return await _v2_document(request, catalogue=False)
+
+    _check_discovery_version(execution_engine_version)
     schema = await run_in_threadpool(get_workflow_schema)
     return _gzip_if_requested(request, WorkflowsBlocksSchemaDescription(schema=schema))
 
 
 @router.post(
     "/workflows/blocks/dynamic_outputs",
-    response_model=List[OutputDefinition],
+    response_model=Union[List[OutputDefinition], dict],
     summary="[EXPERIMENTAL] Endpoint to get definition of dynamic output for workflow step",
     description="Endpoint to be used when step outputs can be discovered only after "
     "filling manifest with data.",
@@ -447,7 +537,19 @@ async def get_workflow_definition_schema(
 @with_workflow_errors
 async def get_dynamic_block_outputs(
     step_manifest: Dict[str, Any],
-) -> List[OutputDefinition]:
+    execution_engine_version: Optional[str] = Query(
+        None, description="Select 2.0 for V2 output ports."
+    ),
+) -> Union[List[OutputDefinition], dict]:
+    if configuration.ENABLE_WORKFLOWS_V2 and execution_engine_version in (
+        "2.0",
+        "2.0.0",
+    ):
+        from inference_server.workflows import v2
+
+        return await run_in_threadpool(v2.dynamic_outputs, step_manifest)
+    _check_discovery_version(execution_engine_version)
+
     return await run_in_threadpool(_dynamic_block_outputs, step_manifest)
 
 
@@ -480,6 +582,19 @@ async def validate_workflow(
         description="Roboflow API Key that will be passed to the model during initialization for artifact retrieval",
     ),
 ) -> WorkflowValidationStatus:
+    if configuration.ENABLE_WORKFLOWS_V2 and specification.get("version") in (
+        "2.0",
+        "2.0.0",
+    ):
+        from inference_server.workflows import v2
+
+        await run_in_threadpool(
+            v2.inspect_plan,
+            specification,
+            api_key=resolve_api_key(request, api_key, None),
+        )
+        return WorkflowValidationStatus(status="ok")
+
     resolved_key = resolve_api_key(request, api_key, None)
     init_parameters = execution.build_init_parameters(
         provider=_models_provider(request, resolved_key),

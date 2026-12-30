@@ -7,6 +7,10 @@ powers [Roboflow Inference](https://github.com/roboflow/inference).  It can be
 installed independently for use in standalone pipelines or embedded in the
 full Inference server.
 
+The `roboflow_workflows.v2` Python API is **alpha**. Its contracts can change
+before general release. Server feature flags govern server execution only.
+See the [V2 migration guide](V2_MIGRATION.md) before changing a definition.
+
 ## Changelog and versions
 
 [CHANGELOG.md](CHANGELOG.md) records package changes, including an Execution

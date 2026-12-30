@@ -524,6 +524,27 @@ def test_backlog_over_the_cap_skips_to_the_newest_record(broker: FakeBroker) -> 
     assert follow_up["value"] == "m2499" and follow_up["is_new"] is False
 
 
+@pytest.mark.parametrize("newest_match", [9, 1498])
+def test_filtered_backlog_keeps_the_newest_match_across_both_passes(
+    broker: FakeBroker, newest_match: int
+) -> None:
+    broker.create_topic(TOPIC)
+    block = KafkaConsumerBlockV1()
+    run(block, key_filter="cam-1")
+    for offset in range(1500):
+        key = "cam-1" if offset < 10 or offset == newest_match else "other"
+        broker.produce(TOPIC, f"m{offset}", key=key)
+
+    result = run(block, key_filter="cam-1")
+
+    assert result["key"] == "cam-1"
+    assert result["offset"] == newest_match
+    assert result["is_new"] is True
+    assert result["error_status"] is False
+    assert broker.consumers[0].assign_calls[-1] == [(0, 500)]
+    assert run(block, key_filter="cam-1")["is_new"] is False
+
+
 def test_backlog_under_the_cap_is_drained_normally(broker: FakeBroker) -> None:
     broker.produce(TOPIC, "seed")
     block = KafkaConsumerBlockV1()

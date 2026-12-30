@@ -234,6 +234,11 @@ class GatewayModelsProvider:
         self._stream_frames: Dict[str, _StreamFrames] = {}
 
     @property
+    def api_key(self) -> Optional[str]:
+        """Return the credential bound to this request or video session."""
+        return self._api_key
+
+    @property
     def content_addressed_artifact_cache(self) -> Any:
         if not self._artifact_cache_resolved:
             self._artifact_cache = model_blob_cache.get_shared_model_blob_cache()
@@ -1087,7 +1092,13 @@ class GatewayModelsProvider:
     ) -> Any:
         raise LegacyHTTPError(501, f"{_SAM3_3D_UNAVAILABLE}.")
 
+    @property
+    def prefers_encoded_masks(self) -> bool:
+        """Prefer compact masks when the bridge serializes inference payloads."""
+        return not self._bridge.accepts_ndarray
+
     def run_tensor_native_inference(self, model_id: str, **kwargs: Any) -> Any:
+        output_device = kwargs.pop("output_device", None)
         key = self._key_for(model_id)
         route = self._resolve(model_id, key)
         if route.task_type not in SUPPORTED_TASK_TYPES:
@@ -1116,7 +1127,11 @@ class GatewayModelsProvider:
         result = assemble_native_result(
             route.task_type,
             raw,
-            environment.WORKFLOWS_IMAGE_TENSOR_DEVICE,
+            (
+                environment.WORKFLOWS_IMAGE_TENSOR_DEVICE
+                if output_device is None
+                else output_device
+            ),
             action=action,
             model_class_name=route.model_class_name,
         )
@@ -1132,6 +1147,37 @@ class GatewayModelsProvider:
         model = _ActionRecognitionModelProxy(self._bridge, route, key)
 
         return model
+
+    def resolved_model(self, model_id: str) -> dict:
+        """Return model provenance for the V1 response.
+
+        Args:
+            model_id: Authorized model identifier.
+
+        Returns:
+            Public model and package details for this route.
+        """
+        model = resolved_model_for(self._route_for(model_id))
+        return model.model_dump(exclude_none=True)
+
+    def post_process_capabilities(self, model_id: str) -> Optional[dict]:
+        """Get the authorized worker's named options, if reported."""
+        return self._route_for(model_id).post_process_capabilities
+
+    def model_class_name(self, model_id: str) -> Optional[str]:
+        """Return the backend class selected for an authorized model."""
+        return self._route_for(model_id).model_class_name
+
+    def task_type(self, model_id: str) -> str:
+        """Resolve the model task used to assemble native workflow batches.
+
+        Args:
+            model_id: Model identifier in the caller's credential scope.
+
+        Returns:
+            Task type of the resolved server route.
+        """
+        return self._route_for(model_id).task_type
 
     def get_class_names(self, model_id: str) -> List[str]:
         return list(self._route_for(model_id).class_names or [])

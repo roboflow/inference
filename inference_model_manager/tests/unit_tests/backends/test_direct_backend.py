@@ -388,3 +388,28 @@ class TestBackendStateVocabulary:
         finally:
             mm._backends.clear()
             mm.shutdown()
+
+
+def test_direct_stats_preserve_keyword_and_mask_support():
+    from unittest.mock import patch
+
+    from inference_model_manager.model_manager import ModelManager
+
+    class Model:
+        supported_mask_formats = {"dense", "grid"}
+
+        def post_process(self, batch, *, mask_format, **kwargs):
+            pass
+
+    manager = ModelManager()
+    try:
+        with patch(
+            "inference_models.models.auto_loaders.core.AutoModel.from_pretrained",
+            return_value=Model(),
+        ):
+            manager.load("seg/1", api_key="k", warmup_iters=0)
+        metadata = manager.stats()["models"][0]["post_process_capabilities"]
+        assert metadata["parameters"] == ["batch", "mask_format"]
+        assert metadata["mask_formats"] == ["dense", "grid"]
+    finally:
+        manager.shutdown()

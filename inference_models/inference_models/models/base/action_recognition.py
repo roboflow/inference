@@ -410,6 +410,36 @@ def _window_span_us(sampling: VideoSampling) -> Optional[int]:
     return window_us
 
 
+def planned_frame_count(
+    *, duration_us: int, source_fps: float, sampling: VideoSampling
+) -> int:
+    """Count sampled frames for one interval before allocating its index tuple.
+
+    Args:
+        duration_us: Interval duration rounded to whole microseconds.
+        source_fps: Original video frame rate.
+        sampling: Sampling settings used by plan_windows.
+
+    Returns:
+        Number of selected frames, including repeated frames.
+
+    Raises:
+        ValueError: If the requested sample count is unrepresentable.
+    """
+    rate = sampling.sample_fps
+    if sampling.max_frames is None:
+        rate = min(rate, source_fps)
+    nominal = duration_us / _MICROSECONDS * rate
+    if not math.isfinite(nominal):
+        raise ValueError("Sampling count exceeds finite sample budget")
+    count = round(nominal)
+    if sampling.max_frames is not None:
+        count = min(sampling.max_frames, count)
+    selected = max(1, sampling.min_frames, count)
+
+    return selected
+
+
 def _plan_interval(
     start_us: int,
     end_us: int,
@@ -437,14 +467,10 @@ def _plan_interval(
     span_us = end_us - start_us
     duration_seconds = span_us / _MICROSECONDS
     last_frame = frame_count - 1
-    floor = max(1, sampling.min_frames)
+    count = planned_frame_count(
+        duration_us=span_us, source_fps=source_fps, sampling=sampling
+    )
     if sampling.max_frames is not None:
-        count = max(
-            floor,
-            min(
-                sampling.max_frames, int(round(duration_seconds * sampling.sample_fps))
-            ),
-        )
         step_us = (
             _MICROSECONDS / sampling.sample_fps
             if sampling.fixed_sample_fps
@@ -464,7 +490,6 @@ def _plan_interval(
             duration_seconds=duration_seconds if sampling.fixed_sample_fps else None,
         )
     effective_fps = min(sampling.sample_fps, source_fps)
-    count = max(floor, int(round(duration_seconds * effective_fps)))
     step_us = _MICROSECONDS / effective_fps
     indices = tuple(
         min(
