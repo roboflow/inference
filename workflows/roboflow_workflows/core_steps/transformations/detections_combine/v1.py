@@ -151,6 +151,7 @@ class DetectionsCombineBlockV1(WorkflowBlock):
                 _combined_native_header,
                 _native_obb_in_frame,
                 _native_obb_to_sv,
+                align_native_obb_optional_values,
             )
 
             prediction_one = _native_obb_to_sv(prediction_one)
@@ -162,11 +163,15 @@ class DetectionsCombineBlockV1(WorkflowBlock):
             )
             result = prediction_one[:0]
             if len(prediction_one) or len(prediction_two):
+                # Inputs read from Workflow JSON can differ in the tracker id
+                # and the optional values of their rows.
                 result = sv.Detections.merge(
-                    [
-                        _native_obb_in_frame(prediction_one, header),
-                        _native_obb_in_frame(prediction_two, header),
-                    ]
+                    align_native_obb_optional_values(
+                        [
+                            _native_obb_in_frame(prediction_one, header),
+                            _native_obb_in_frame(prediction_two, header),
+                        ]
+                    )
                 )
             result.metadata = header
             return {"predictions": result}
