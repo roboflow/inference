@@ -32,9 +32,7 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.pro
 from roboflow_workflows.core_steps.models.workload_presets import (
     ROBOFLOW_INTERNAL_ENDPOINT_ONLY,
 )
-from roboflow_workflows.environment import (
-    WORKFLOWS_IMAGE_TENSOR_DEVICE,
-)
+from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     DETECTION_ID_KEY,
