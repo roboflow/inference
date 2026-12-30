@@ -13,9 +13,9 @@ from uuid import uuid4
 import cv2
 import numpy as np
 import supervision as sv
+import torch
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     _as_corners,
-    _host_float64,
     corners_to_xyxy,
 )
 from roboflow_workflows.errors import RuntimeInputError
@@ -57,9 +57,12 @@ NATIVE_OBB = "native_obb"
 # * a NumPy carrier, per row, in the data columns `prediction_type` and
 #   `inference_id`. Never in its header: `sv.Detections.merge` needs equal
 #   headers, and two predictions have two inference ids;
-# * a tensor carrier, per row as well, and once per image in its header, where
-#   the tensor siblings of the sink blocks read them. A carrier without rows
-#   has no row to take the id from, so its header states the type only;
+# * a tensor carrier, per row as well, and once per image in its header. A
+#   carrier without rows has no row to take the id from, so its header states
+#   the type only. The header id is the id of the first row when the carrier
+#   is built, and a block that removes rows keeps the header. So a block that
+#   needs the inference of a row reads the row (the tensor siblings of Custom
+#   Metadata and Model Monitoring Inference Aggregator do);
 # * a prediction without an inference id (a VLM answer, a workflow input
 #   without one, a carrier built outside this module) gets a fresh uuid4, as
 #   the outputs of the VLM detection formatters do. Every carrier then has the
@@ -140,7 +143,26 @@ _OPTIONAL_ROW_FIELDS = (
     ),
     (NEAREST_TARGET_DISTANCE_KEY, NEAREST_TARGET_DISTANCE_KEY, float),
 )
-_OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS)
+# The detection a row was made from. A block that makes one output row from
+# one input row and gives it a new detection id (Detection Offset v2) states
+# the previous detection id of the row under this key: a data column on a
+# NumPy carrier, a per-row entry on a tensor carrier.
+# `serialise_native_obb` writes the value as the `parent_id` of the row, as
+# the JSON of ordinary detections does. A row without the value keeps the
+# parent of the image frame there, as before.
+# It is a value of its own because the per-row `parent_id` cannot hold it: the
+# header owns the image frame, so every conversion writes the frame parent to
+# that column (see `_native_obb_in_frame`), and Detections Consensus compares
+# the frame parent of its inputs there.
+# Like the optional values above, a row either has the value or holds `None`.
+SOURCE_DETECTION_ID_KEY = "source_detection_id"
+# Header mark of a NumPy carrier whose rows can state a source detection.
+# `sv.Detections.merge` needs equal columns, so `_native_obb_in_frame` gives a
+# carrier that joins such a frame the column, holding `None`.
+_ROWS_STATE_SOURCE_DETECTION_KEY = "_native_obb_rows_state_source_detection"
+_OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS) + (
+    SOURCE_DETECTION_ID_KEY,
+)
 
 
 def _vector_length(value):
@@ -382,7 +404,12 @@ def native_obb_from_inference(response):
         },
     )
     if parent_ids and all(parent_ids):
+        # The parent of the image frame is read as before: `_native_obb_to_sv`
+        # takes it from the first row. Rows that name different parents also
+        # state them as the source detection of each row.
         result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
+        if len(set(parent_ids)) > 1:
+            result.data[SOURCE_DETECTION_ID_KEY] = np.asarray(parent_ids, dtype=str)
     tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
     if any(value is not None for value in tracker_ids):
         result.tracker_id = _optional_column(tracker_ids)
@@ -465,6 +492,9 @@ def serialise_native_obb(detections):
         Native response with the source mapping for crop-local coordinates.
         Nonrectangular warps explicitly emit quadrilaterals. A row also holds
         the optional values a block added to it (see ``_OPTIONAL_ROW_FIELDS``).
+        The ``parent_id`` of a row is the parent of the image frame, or the
+        source detection that a block stated for the row
+        (``SOURCE_DETECTION_ID_KEY``).
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -503,7 +533,9 @@ def serialise_native_obb(detections):
             row.update(geometry_type="quadrilateral", corners=corners.tolist())
         else:
             row["obb"] = rectangle
-        if "parent_id" in data:
+        if SOURCE_DETECTION_ID_KEY in optional[i]:
+            row["parent_id"] = str(optional[i][SOURCE_DETECTION_ID_KEY])
+        elif "parent_id" in data:
             row["parent_id"] = str(data["parent_id"][i])
         if TRACKER_ID_KEY in optional[i]:
             row[TRACKER_ID_KEY] = int(optional[i][TRACKER_ID_KEY])
@@ -712,6 +744,8 @@ def _native_obb_to_sv(detections):
     for key, value in stated.items():
         if key not in result.data:
             result.data[key] = np.asarray([value] * len(result), dtype=str)
+    if SOURCE_DETECTION_ID_KEY in result.data:
+        result.metadata[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
     for key in _NATIVE_FRAME_KEYS:
@@ -735,6 +769,13 @@ def _native_obb_in_frame(detections, metadata):
     for key in _NATIVE_FRAME_KEYS:
         if key in metadata:
             data[key] = np.asarray([metadata[key]] * len(detections))
+    if (
+        metadata.get(_ROWS_STATE_SOURCE_DETECTION_KEY)
+        and SOURCE_DETECTION_ID_KEY not in data
+    ):
+        # Another carrier of this frame states source detections. Hold the
+        # column as well, so that `sv.Detections.merge` can join the two.
+        data[SOURCE_DETECTION_ID_KEY] = np.full(len(detections), None, dtype=object)
     result = replace(detections, data=data, metadata=metadata)
     return result
 
@@ -913,6 +954,8 @@ def set_native_projection(
 def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
     """Keep the first input's lineage and reconcile the shared source dimensions."""
     header = {**first, "class_heading": class_heading}
+    if second.get(_ROWS_STATE_SOURCE_DETECTION_KEY):
+        header[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     left, right = _original_image(first), _original_image(second)
     if left and right and left != right:
         # Older crop JSON only reported local dimensions. For matching projections
@@ -1142,7 +1185,7 @@ def replace_native_corners(detections, corners):
         result.xyxy = bounds.astype(np.promote_types(result.xyxy.dtype, np.float32))
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(detections, dropped=HOST_MIRROR_KEYS)
@@ -1331,7 +1374,7 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
             result.metadata["class_names"] = class_names
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(
@@ -1356,103 +1399,3 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         },
         bboxes_metadata=entries,
     )
-
-
-def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
-    """Check the rules every block output with oriented detections must keep.
-
-    This is a test helper. No block calls it, so it adds nothing to any
-    execution path. It lives in this module, next to the carrier it describes,
-    because both test trees (the package tests under ``workflows/tests`` and the
-    server tests under ``tests/workflows``) and plugin authors can import it
-    from the installed package; the two test trees cannot import each other.
-    The rules:
-
-    1. the value is a native oriented carrier, also when it has zero rows, and
-       its header holds ``native_obb`` (True), ``class_heading`` (a dict) and
-       ``image_dimensions``;
-    2. every row has corners, and ``xyxy`` equals their upright bounds within
-       ``atol`` pixels;
-    3. every row's ``heading`` equals ``class_heading`` of its class;
-    4. in tensor mode, a per-box host mirror of ``xyxy`` or of the class id
-       equals the tensor it mirrors (visualization blocks read the mirror);
-    5. the carrier can leave the workflow and come back: ``serialise_native_obb``
-       accepts it, the payload matches ``OrientedWorkflowInferenceResponse`` and
-       ``native_obb_from_inference`` reads it. This is the second half of plan
-       test T4, so a block test needs no separate serialization check;
-    6. the carrier states its prediction type and its inference id: a NumPy
-       carrier in the two data columns, a tensor carrier at least the type in
-       its header. A block that rebuilds a carrier must carry them over.
-
-    Args:
-        detections: A block output in either representation.
-        atol: Tolerance in pixels for the bounds in rules 2 and 4.
-
-    Raises:
-        AssertionError: Listing every broken rule.
-    """
-    if not is_native_obb(detections):
-        raise AssertionError("not a native oriented detections carrier")
-    is_sv = isinstance(detections, sv.Detections)
-    header = detections.metadata if is_sv else (detections.image_metadata or {})
-    problems = []
-    if header.get(NATIVE_OBB) is not True:
-        problems.append(f"header `{NATIVE_OBB}` is not True")
-    class_heading = header.get("class_heading")
-    if not isinstance(class_heading, dict):
-        problems.append("header `class_heading` is not a dict")
-        class_heading = {}
-    if header.get("image_dimensions") is None:
-        problems.append("header `image_dimensions` is missing")
-    stated = set(detections.data) if is_sv else set(header)
-    for key in (PREDICTION_TYPE_KEY,) + ((INFERENCE_ID_KEY,) if is_sv else ()):
-        if key not in stated:
-            problems.append(f"the carrier does not state `{key}`")
-    try:
-        corners = native_corners(detections)
-        names, headings, class_ids, _ = _native_rows(detections)
-    except (ValueError, KeyError, TypeError) as error:
-        problems.append(f"rows cannot be read: {error}")
-    else:
-        xyxy = _host_float64(detections.xyxy).reshape(-1, 4)
-        if not np.allclose(xyxy, corners_to_xyxy(corners), rtol=0.0, atol=atol):
-            problems.append("`xyxy` differs from the upright bounds of the corners")
-        for index, (name, heading) in enumerate(zip(names, headings)):
-            if name not in class_heading or class_heading[name] != bool(heading):
-                problems.append(
-                    f"row {index}: `heading` is {bool(heading)} but `class_heading` "
-                    f"of '{name}' is {class_heading.get(name)}"
-                )
-        from roboflow_workflows.core_steps.common.tensor_native import (
-            HOST_CLASS_ID_KEY,
-            HOST_XYXY_KEY,
-        )
-
-        rows = [] if is_sv else (detections.bboxes_metadata or [])
-        for index, entry in enumerate(rows):
-            if HOST_XYXY_KEY in entry and not np.allclose(
-                entry[HOST_XYXY_KEY], xyxy[index], rtol=0.0, atol=atol
-            ):
-                problems.append(f"row {index}: stale host mirror of `xyxy`")
-            if entry.get(HOST_CLASS_ID_KEY, class_ids[index]) != class_ids[index]:
-                problems.append(f"row {index}: stale host mirror of `class_id`")
-    # Whatever a step raises is the finding, so every exception type is caught
-    # here; this is test-only code.
-    try:
-        from roboflow_workflows.core_steps.common.oriented_entities import (
-            OrientedWorkflowInferenceResponse,
-        )
-
-        payload = serialise_native_obb(detections)
-        OrientedWorkflowInferenceResponse.model_validate(payload)
-        native_obb_from_inference(payload)
-    except Exception as error:
-        problems.append(
-            "the carrier does not serialize and read back: "
-            f"{type(error).__name__}: {error}"
-        )
-    if problems:
-        raise AssertionError(
-            "Native oriented detections break the carrier rules:\n- "
-            + "\n- ".join(problems)
-        )

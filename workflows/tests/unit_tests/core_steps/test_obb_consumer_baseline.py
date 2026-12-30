@@ -42,6 +42,7 @@ import cv2
 import numpy as np
 import pytest
 import supervision as sv
+import torch
 from pydantic_core import PydanticUndefined
 from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
@@ -72,6 +73,11 @@ from roboflow_workflows.execution_engine.entities.base import (
     VideoMetadata,
     WorkflowImageData,
 )
+from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
+    sv_detections_to_native,
+)
+
+from inference_models.models.base.object_detection import Detections
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 HEIGHT, WIDTH = 300, 400
@@ -191,10 +197,6 @@ def _upright_twin(oriented):
     )
     if not TENSOR:
         return twin
-
-    import torch
-
-    from inference_models.models.base.object_detection import Detections
 
     header = {
         key: value
@@ -881,10 +883,6 @@ def _detections_list_rollup() -> dict:
     )
     parent.data["root_parent_dimensions"] = [(HEIGHT, WIDTH)]
     if TENSOR:
-        from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
-            sv_detections_to_native,
-        )
-
         parent = sv_detections_to_native(parent)
     # A box found in a 200x200 crop whose top-left corner is at (100, 50).
     child = _obb((100.0, 100.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f-0", "forklift"))
@@ -1470,8 +1468,6 @@ def _with_rewritten_bounds(source, **changes):
             else:
                 output.data[name] = np.asarray(value)
         return output
-
-    import torch
 
     grown = source.xyxy + torch.tensor([-10, -5, 10, 5], dtype=source.xyxy.dtype)
     fields = {"xyxy": grown}

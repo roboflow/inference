@@ -88,6 +88,12 @@ for contributor and maintainer responsibilities.
   came in with a `tracker_id` have the key and the others do not, as for other
   detections. With the default NumPy data representation these two blocks
   refuse such inputs, as before.
+- A Workflow input of kind `oriented_object_detection_prediction` whose
+  detections name different `parent_id` values now keeps the `parent_id` of
+  each detection in Workflow JSON. Before, every detection got the `parent_id`
+  of the first one. The image frame of such an input is read as before, so
+  blocks that compare the image of their inputs (for example Detections
+  Consensus) accept the same inputs as before.
 
 ### Fixed
 
@@ -115,10 +121,11 @@ for contributor and maintainer responsibilities.
   Detections Filter) and reads the `prediction_type` property gets
   `oriented-object-detection` where it got no value. Detections List Roll-Up v1
   labels its output `instance-segmentation`, as it does for every input that
-  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
-  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
-  report the inference id of the first input for all rows, as they do for
-  other detections.
+  states a type. After Detections Combine, Custom Metadata and Model
+  Monitoring Inference Aggregator use the inference id of each oriented
+  detection that reaches them, in both data representations: a detection that
+  a filter removed adds no inference id, and when no detection is left Custom
+  Metadata sends nothing.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the

@@ -11,6 +11,7 @@ import warnings
 import cv2
 import numpy as np
 import pytest
+import shapely
 import supervision as sv
 import torch
 from roboflow_workflows.core_steps.common.oriented import CORNERS, _corners
@@ -633,8 +634,6 @@ def test_oriented_iou_does_not_depend_on_row_order_or_object_identity() -> None:
 
 
 def test_oriented_iou_never_intersects_pairs_with_separate_bounds(monkeypatch) -> None:
-    import shapely
-
     calls = []
     intersection = shapely.intersection
 
