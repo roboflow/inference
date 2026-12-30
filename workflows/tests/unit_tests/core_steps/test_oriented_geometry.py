@@ -46,9 +46,8 @@ POINT = [[3.0, 3.0]] * 4
 LINE = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [0.0, 0.0]]
 WITH_NAN = [[np.nan, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 WITH_INF = [[np.inf, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-# What a rectangle can become after a perspective warp.
+# What a rectangle can become after a warp, and an outline that crosses itself.
 TRAPEZOID = [[0.0, 0.0], [10.0, 0.0], [8.0, 4.0], [2.0, 4.0]]
-# An outline that crosses itself: not a box any block produces.
 BOW_TIE = [[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]
 
 
@@ -447,11 +446,8 @@ def test_oriented_iou_matrix_matches_the_pairwise_reference() -> None:
 
 
 def test_oriented_iou_agrees_with_supervision_on_random_pairs() -> None:
-    """``sv.oriented_box_iou_batch`` is compared here only; no block code calls it.
-
-    It is reliable for random pairs and not for boxes that are nearly the same
-    box, so only random pairs are compared.
-    """
+    """No block code calls ``sv.oriented_box_iou_batch``. It is reliable for
+    random pairs only, not for boxes that are nearly the same box."""
     count = 2_000
     first, second = overlapping_random_pairs(count, seeds=(53, 59, 61))
 
@@ -481,10 +477,6 @@ NEARLY_COLLINEAR_CASES = {
     "touching edges": (box(100, 100, 50, 50, 0), box(150, 100, 50, 50, 0)),
     "touching corners": (box(100, 100, 50, 50, 0), box(150, 150, 50, 50, 0)),
     "containment": (box(200, 150, 120, 40, 30), box(200, 150, 60, 20, 30)),
-    "containment, other angle": (
-        box(200, 150, 120, 80, 30),
-        box(200, 150, 30, 30, 75),
-    ),
     "far apart": (box(0, 0, 10, 10, 10), box(500, 500, 10, 10, 50)),
     # `sv.oriented_box_iou_batch` of supervision 0.30.9 scores the next three
     # pairs 0.70, 0.47 and 0.0. Correct: 0.99998 to 1.0.

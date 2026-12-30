@@ -247,11 +247,6 @@ def test_native_corners_returns_a_copy_of_every_row(kind: str) -> None:
     )
 
 
-def test_native_corners_of_an_empty_carrier(kind: str) -> None:
-    assert native_corners(build(kind)).shape == (0, 4, 2)
-    assert native_corners(empty_native_like(build(kind, FORKLIFT))).shape == (0, 4, 2)
-
-
 def test_native_corners_rejects_rows_without_corners(kind: str) -> None:
     detections = build(kind, FORKLIFT, PALLET)
     if kind == "numpy":
@@ -398,6 +393,9 @@ def test_empty_native_like_of_an_empty_carrier(kind: str) -> None:
     result = empty_native_like(build(kind))
 
     assert len(result) == 0 and is_native_obb(result)
+    assert (
+        native_corners(result).shape == native_corners(build(kind)).shape == (0, 4, 2)
+    )
     assert_native_invariants(result)
 
 
@@ -621,10 +619,13 @@ def break_image_dimensions(detections) -> None:
 
 
 def break_bounds(detections) -> None:
-    if isinstance(detections, sv.Detections):
-        detections.xyxy = detections.xyxy + 5.0
-    else:
-        detections.xyxy = detections.xyxy + 5.0
+    detections.xyxy = detections.xyxy + 5.0
+
+
+def drop_prediction_type(detections) -> None:
+    # The NumPy carrier states it per row; the tensor carrier in its header.
+    stated = getattr(detections, "data", None) or detections.image_metadata
+    del stated["prediction_type"]
 
 
 def break_heading(detections) -> None:
@@ -658,6 +659,7 @@ def collapse_a_box(detections) -> None:
         (break_bounds, "`xyxy` differs from the upright bounds"),
         (break_heading, "row 0: `heading` is True but `class_heading`"),
         (break_corners, "rows cannot be read"),
+        (drop_prediction_type, "does not state `prediction_type`"),
         (collapse_a_box, "does not serialize and read back"),
     ],
 )

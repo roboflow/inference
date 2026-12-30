@@ -62,6 +62,7 @@ from roboflow_workflows.core_steps.common.utils import (
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
+    INFERENCE_ID_KEY,
     PREDICTION_TYPE_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -166,7 +167,10 @@ def _upright_twin(oriented):
         for key, value in source.data.items()
         if key not in (CORNERS, "heading", NATIVE_OBB)
     }
-    if not TENSOR:
+    if TENSOR:
+        # Ordinary tensor rows state no type and no inference id; the header does.
+        del data[PREDICTION_TYPE_KEY], data[INFERENCE_ID_KEY]
+    else:
         data[PREDICTION_TYPE_KEY] = np.array([UPRIGHT_PREDICTION_TYPE] * len(source))
     twin = sv.Detections(
         xyxy=source.xyxy.copy(),
@@ -1397,8 +1401,12 @@ def test_the_tilted_box_fixture(rows) -> None:
     assert ORIENTED_PREDICTION_TYPE not in json.dumps(
         [_stated_prediction_types(twin), sorted(_field_names(twin))]
     )
-    # The oriented input states no prediction type, in neither representation.
-    assert _stated_prediction_types(oriented) == {"header": None, "rows": None}
+    # The oriented input states its own type: per row, and in tensor mode also
+    # in the header (decision D3b).
+    assert _stated_prediction_types(oriented) == {
+        "header": ORIENTED_PREDICTION_TYPE if TENSOR else None,
+        "rows": [ORIENTED_PREDICTION_TYPE] * len(rows),
+    }
 
 
 def _with_rewritten_bounds(source, **changes):

@@ -61,6 +61,19 @@ for contributor and maintainer responsibilities.
   Detection Model) now returns an input error (HTTP 400) instead of a server
   error (HTTP 500). The message is unchanged. Behaviour with
   `ENABLE_TENSOR_DATA_REPRESENTATION` is unchanged.
+- Oriented detections now state their `prediction_type`
+  (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
+  other detections do. Custom Metadata no longer answers that it received no
+  inference ids for them, and Model Monitoring Inference Aggregator reports
+  their model type and inference id. A prediction without an inference id (a
+  VLM answer, a Workflow input without `inference_id`) gets a new one.
+  Workflow JSON for oriented detections is unchanged.
+  One case stops working, with the default NumPy data representation: a custom
+  or plugin block that builds oriented detections itself, without the
+  `prediction_type` and `inference_id` data columns, can no longer send them
+  to Detections Stitch v1 or Detections Consensus v1 together with detections
+  from a model. The step fails with `All data dictionaries must have the same
+  keys to merge`. Add the two columns in that block.
 
 ### Execution engine
 

@@ -21,7 +21,9 @@ from roboflow_workflows.core_steps.common.oriented_geometry import (
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
+    INFERENCE_ID_KEY,
     PERSPECTIVE_TRANSFORM_KEY,
+    PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
 )
@@ -31,6 +33,24 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
+# Prediction type and inference id (maintainer decision D3b, 2026-12-30).
+# Oriented detections built by this module state both, as ordinary ones do:
+# * a NumPy carrier, per row, in the data columns `prediction_type` and
+#   `inference_id`. Never in its header: `sv.Detections.merge` needs equal
+#   headers, and two predictions have two inference ids;
+# * a tensor carrier, per row as well, and once per image in its header, where
+#   the tensor siblings of the sink blocks read them. A carrier without rows
+#   has no row to take the id from, so its header states the type only;
+# * a prediction without an inference id (a VLM answer, a workflow input
+#   without one, a carrier built outside this module) gets a fresh uuid4, as
+#   the outputs of the VLM detection formatters do. Every carrier then has the
+#   same columns, which `sv.Detections.merge` requires;
+# * `serialise_native_obb` writes neither, so Workflow JSON is unchanged.
+# Accepted regression: a carrier built without the two columns outside this
+# module no longer merges directly with one built here (Detections Stitch v1,
+# Detections Consensus v1). `_native_obb_to_sv` adds the columns, so workflow
+# inputs and Detections Combine keep working for such a carrier.
+NATIVE_OBB_PREDICTION_TYPE = "oriented-object-detection"
 _MAX_TRANSFORM_COEFFICIENT = 1e12
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
@@ -178,6 +198,7 @@ def native_obb_from_inference(response):
         else np.empty((0, 4))
     )
     height, width = response["image"]["height"], response["image"]["width"]
+    inference_id = str(response.get(INFERENCE_ID_KEY) or uuid4())
     parent_ids = [row.get("parent_id") for row in rows]
     if any(value is not None for value in parent_ids) and any(
         not isinstance(value, str) or not value for value in parent_ids
@@ -195,6 +216,10 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
+            PREDICTION_TYPE_KEY: np.asarray(
+                [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
+            ),
+            INFERENCE_ID_KEY: np.asarray([inference_id] * len(rows), dtype=str),
         },
         metadata={
             NATIVE_OBB: True,
@@ -370,6 +395,10 @@ def deserialize_native_obb(parameter, detections):
     serialise_native_obb(result)
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         result = native_obb_to_tensor(result)
+    else:
+        # Header copies come from a tensor carrier; a NumPy carrier has none.
+        for key in (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY):
+            result.metadata.pop(key, None)
     return result
 
 
@@ -412,6 +441,10 @@ def native_obb_to_tensor(detections):
 
     detections = _native_obb_to_sv(detections)
     metadata = dict(detections.metadata)
+    # Once per image in the header as well; a value it already states is kept.
+    metadata.setdefault(PREDICTION_TYPE_KEY, NATIVE_OBB_PREDICTION_TYPE)
+    if len(detections):
+        metadata.setdefault(INFERENCE_ID_KEY, str(detections.data[INFERENCE_ID_KEY][0]))
     metadata["class_names"] = (
         {
             int(c): str(n)
@@ -435,12 +468,19 @@ def native_obb_to_tensor(detections):
 
 
 def _native_obb_to_sv(detections):
+    # A carrier, or a tensor row, that states no type or no inference id gets
+    # the oriented type and one id: that of the tensor header, or a fresh one.
+    header = getattr(detections, "image_metadata", None) or {}
+    stated = {
+        PREDICTION_TYPE_KEY: NATIVE_OBB_PREDICTION_TYPE,
+        INFERENCE_ID_KEY: str(header.get(INFERENCE_ID_KEY) or uuid4()),
+    }
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
     else:
         from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
-        entries = detections.bboxes_metadata or []
+        entries = [{**stated, **e} for e in detections.bboxes_metadata or []]
         # Device host mirrors are derived caches, not SV detection columns.
         keys = set().union(*(e.keys() for e in entries)).difference(HOST_MIRROR_KEYS)
         result = sv.Detections(
@@ -450,6 +490,9 @@ def _native_obb_to_sv(detections):
             data={key: np.asarray([e[key] for e in entries]) for key in keys},
             metadata=deepcopy(detections.image_metadata or {}),
         )
+    for key, value in stated.items():
+        if key not in result.data:
+            result.data[key] = np.asarray([value] * len(result), dtype=str)
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
     for key in _NATIVE_FRAME_KEYS:
@@ -1098,7 +1141,10 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     5. the carrier can leave the workflow and come back: ``serialise_native_obb``
        accepts it, the payload matches ``OrientedWorkflowInferenceResponse`` and
        ``native_obb_from_inference`` reads it. This is the second half of plan
-       test T4, so a block test needs no separate serialization check.
+       test T4, so a block test needs no separate serialization check;
+    6. the carrier states its prediction type and its inference id: a NumPy
+       carrier in the two data columns, a tensor carrier at least the type in
+       its header. A block that rebuilds a carrier must carry them over.
 
     Args:
         detections: A block output in either representation.
@@ -1120,6 +1166,10 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
         class_heading = {}
     if header.get("image_dimensions") is None:
         problems.append("header `image_dimensions` is missing")
+    stated = set(detections.data) if is_sv else set(header)
+    for key in (PREDICTION_TYPE_KEY,) + ((INFERENCE_ID_KEY,) if is_sv else ()):
+        if key not in stated:
+            problems.append(f"the carrier does not state `{key}`")
     try:
         corners = native_corners(detections)
         names, headings, class_ids, _ = _native_rows(detections)
