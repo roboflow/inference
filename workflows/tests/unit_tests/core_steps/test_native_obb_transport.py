@@ -28,6 +28,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     serialise_native_obb,
 )
 from roboflow_workflows.core_steps.common.oriented_entities import (
+    OrientedObjectDetectionInferenceResponse,
     OrientedObjectDetectionPrediction,
     OrientedQuadrilateralPrediction,
     OrientedWorkflowInferenceResponse,
@@ -4059,8 +4060,11 @@ def test_serialized_parent_id_is_the_source_detection_a_block_stated(tensor):
         "grown-plane0",
         "grown-stone1",
     ]
-    # Nothing else changes, and `parent_id` keeps its place in the row.
+    # The rows change in nothing else, and `parent_id` keeps its place in the
+    # row. The response states the parent of the image frame once (R18).
     unlinked = serialise_native_obb(_offset_like_v2(source, state_source=False))
+    assert payload.pop("frame_parent_id") == "image"
+    assert "frame_parent_id" not in unlinked
     assert _without(payload, "parent_id") == _without(unlinked, "parent_id")
     assert [list(row) for row in payload["predictions"]] == [
         list(row) for row in unlinked["predictions"]
@@ -4114,9 +4118,12 @@ def test_stated_source_detection_survives_filter_and_root_coordinates(tensor):
 
     assert _parent_ids(own) == _parent_ids(in_root) == ["stone1"]
     # Without a stated source the parent is the frame, as before: the crop in
-    # its own coordinates, the input image after the conversion.
+    # its own coordinates, the input image after the conversion. With a stated
+    # source the response names that frame in `frame_parent_id`.
     assert _parent_ids(serialise_native_obb(unlinked)) == ["crop-1"]
     assert _parent_ids(serialise_native_obb(to_root(unlinked))) == ["image"]
+    assert own["frame_parent_id"] == "crop-1"
+    assert in_root.pop("frame_parent_id") == "image"
     assert _without(in_root, "parent_id") == _without(
         serialise_native_obb(to_root(unlinked)), "parent_id"
     )
@@ -4280,11 +4287,29 @@ def test_stated_source_detections_survive_a_workflow_input(monkeypatch, tensor):
     assert _without(again, "obb") == _without(payload, "obb")
     for row, expected in zip(again["predictions"], payload["predictions"]):
         assert row["obb"] == pytest.approx(expected["obb"], abs=1e-9)
-    # The parent of the image frame is read as before, from the first row.
+    # The response states the parent of the image frame, so the frame comes
+    # back as well (finding R18). Before, it was read from the first row.
+    as_numpy = native_obb_to_sv(carrier)
+    assert as_numpy.metadata["parent_id"] == "image"
+    assert _row_values(as_numpy, "parent_id") == ["image", "image"]
+    assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_workflow_input_without_frame_parent_id_is_read_as_before(monkeypatch, tensor):
+    # A response written before `frame_parent_id` existed, or by hand: the
+    # parent of the image frame is the parent the first row names.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = serialise_native_obb(_offset_like_v2(_model_prediction()))
+    del payload["frame_parent_id"]
+
+    carrier = deserialize_native_obb("upload", payload)
+
     as_numpy = native_obb_to_sv(carrier)
     assert as_numpy.metadata["parent_id"] == "plane0"
     assert _row_values(as_numpy, "parent_id") == ["plane0", "plane0"]
     assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+    assert _parent_ids(serialise_native_obb(carrier)) == ["plane0", "stone1"]
 
 
 @pytest.mark.parametrize("tensor", [False, True])
@@ -4952,3 +4977,263 @@ def test_stitch_v1_workflow_of_json_crops_where_one_states_an_optional_value(
         assert [row.get(key, "no key") for row in rows] == _values_after_a_merge(
             key, stated_by, every_row_or_none=False if tensor else None
         )
+
+
+# --------------------------------------------------------------------------
+# Finding R18: Workflow JSON states the parent of the image frame
+# --------------------------------------------------------------------------
+# A row that states its source detection writes it as `parent_id`. The parent
+# of the image frame then has no place in the rows, so the response states it
+# once, in `frame_parent_id`. Detection Offset v2 lives in another pull
+# request; `_offset_like_v2` builds the carrier it builds.
+
+FRAME_PARENT_ID = "frame_parent_id"
+
+
+def _frame_and_sources(carrier):
+    """Read the parent of the image frame and the source detection of every row."""
+    as_numpy = native_obb_to_sv(carrier)
+    assert set(_row_values(as_numpy, "parent_id")) <= {as_numpy.metadata["parent_id"]}
+    sources = as_numpy.data.get(SOURCE_DETECTION_ID_KEY, [None] * len(as_numpy))
+    return as_numpy.metadata["parent_id"], list(sources)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+def test_offset_result_comes_back_from_json_with_its_frame_and_its_sources(
+    monkeypatch, tensor, rows
+):
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    source = _model_prediction(rows=rows)
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _offset_like_v2(source)
+    source_ids = ["plane0", "stone1"][rows]
+
+    payload = serialise_native_obb(grown)
+    replayed = deserialize_native_obb("upload", payload)
+
+    assert payload[FRAME_PARENT_ID] == "image"
+    assert _parent_ids(payload) == source_ids
+    assert list(payload) == [
+        "predictions",
+        "image",
+        "task_type",
+        "class_heading",
+        FRAME_PARENT_ID,
+    ]
+    OrientedWorkflowInferenceResponse.model_validate(payload)
+    # Both identities come back, also for one detection: nothing is derived
+    # from how many different parents the rows name.
+    assert _frame_and_sources(grown) == ("image", source_ids)
+    assert _frame_and_sources(replayed) == ("image", source_ids)
+    _assert_same_payload(payload, serialise_native_obb(replayed))
+    assert_native_invariants(replayed)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("grown_first", [True, False])
+def test_mixed_collection_comes_back_from_json_with_its_frame_and_its_sources(
+    monkeypatch, tensor, grown_first
+):
+    # Detections Combine joins a grown box with an untouched one. The row of
+    # the untouched box names the image frame; it states no source detection.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    grown = _model_prediction(rows=slice(0, 1))
+    untouched = _model_prediction(rows=slice(1, 2))
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        grown, untouched = native_obb_to_tensor(grown), native_obb_to_tensor(untouched)
+    grown = _offset_like_v2(grown)
+    inputs = (grown, untouched) if grown_first else (untouched, grown)
+    combined = module.DetectionsCombineBlockV1().run(*inputs)["predictions"]
+    expected = ["plane0", None] if grown_first else [None, "plane0"]
+
+    payload = serialise_native_obb(combined)
+    replayed = deserialize_native_obb("upload", payload)
+
+    assert payload[FRAME_PARENT_ID] == "image"
+    assert _parent_ids(payload) == [value or "image" for value in expected]
+    assert _frame_and_sources(replayed) == ("image", expected)
+    _assert_same_payload(payload, serialise_native_obb(replayed))
+    as_tensor = native_obb_to_tensor(native_obb_to_sv(replayed))
+    assert [SOURCE_DETECTION_ID_KEY in row for row in as_tensor.bboxes_metadata] == [
+        value is not None for value in expected
+    ]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_response_without_source_detections_states_no_frame_parent_id(tensor, empty):
+    # Responses that need no second identity stay byte-identical.
+    source = _model_prediction()
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _offset_like_v2(source)
+    carriers = [source, _offset_like_v2(source, state_source=False)]
+    if empty:
+        # No row is left to state a source detection.
+        carriers = [_keep_rows(carrier, []) for carrier in carriers + [grown]]
+
+    for carrier in carriers:
+        payload = serialise_native_obb(carrier)
+
+        assert list(payload) == ["predictions", "image", "task_type", "class_heading"]
+        assert FRAME_PARENT_ID not in json.dumps(payload)
+
+
+def test_workflow_input_reads_frame_parent_id_for_rows_with_and_without_parents():
+    def read(payload):
+        return _frame_and_sources(native_obb_from_inference(payload))
+
+    stated = {**response(), FRAME_PARENT_ID: "image"}
+    # Rows that name no parent belong to the stated frame.
+    assert read(stated) == ("image", [None, None])
+    # A row that names the frame itself states no source detection.
+    for row, parent in zip(stated["predictions"], ["image", "plane0"]):
+        row["parent_id"] = parent
+    assert read(stated) == ("image", [None, "plane0"])
+    for row in stated["predictions"]:
+        row["parent_id"] = "image"
+    carrier = native_obb_from_inference(stated)
+    assert SOURCE_DETECTION_ID_KEY not in carrier.data
+    assert FRAME_PARENT_ID not in serialise_native_obb(carrier)
+    # A response without rows is read as before.
+    empty = {**response(), "predictions": [], FRAME_PARENT_ID: "image"}
+    assert "parent_id" not in native_obb_from_inference(empty).metadata
+    assert set(native_obb_from_inference(empty).data) == set(
+        native_obb_from_inference({**response(), "predictions": []}).data
+    )
+
+
+@pytest.mark.parametrize("value", ["", 7, ["image"]])
+def test_workflow_input_rejects_a_frame_parent_id_that_is_not_a_name(value):
+    payload = {**response(), FRAME_PARENT_ID: value}
+
+    with pytest.raises(ValueError, match="frame_parent_id"):
+        native_obb_from_inference(payload)
+    with pytest.raises(ValueError, match="frame_parent_id"):
+        deserialize_native_obb("upload", payload)
+
+
+def test_workflow_schema_lists_frame_parent_id_as_an_optional_field():
+    field = OrientedWorkflowInferenceResponse.model_fields[FRAME_PARENT_ID]
+
+    assert not field.is_required() and field.default is None
+    assert field.description
+    schema = OrientedWorkflowInferenceResponse.model_json_schema()
+    assert FRAME_PARENT_ID in schema["properties"]
+    assert FRAME_PARENT_ID not in schema.get("required", [])
+    # The response of the model outside Workflows has no such field.
+    assert FRAME_PARENT_ID not in OrientedObjectDetectionInferenceResponse.model_fields
+    # A response without the field is still valid, with the field unset.
+    parsed = OrientedWorkflowInferenceResponse.model_validate(
+        serialise_native_obb(_model_prediction())
+    )
+    assert parsed.frame_parent_id is None
+
+
+def _whole_image_json(prefix, rows=slice(None)):
+    payload = _json_input_with_row_parents(prefix, ["image", "image"])
+    return {**payload, "predictions": payload["predictions"][rows]}
+
+
+def _with_whole_image_origin(payload):
+    """Add the lineage fields that ``_json_input_with_row_parents`` states.
+
+    Workflow JSON of oriented detections does not hold them, as on main, and
+    Detections Consensus v1 builds its output rows from them.
+    """
+    whole_image = {"offset_x": 0, "offset_y": 0, "width": 101, "height": 79}
+    lineage = {
+        "parent_origin": whole_image,
+        "root_parent_id": "image",
+        "root_parent_origin": whole_image,
+    }
+    return {
+        **payload,
+        "predictions": [{**row, **lineage} for row in payload["predictions"]],
+    }
+
+
+def _grown_input(rows, carrier):
+    """Build the Offset-like result of a Workflow input, as a carrier or as JSON."""
+    grown = _offset_like_v2(deserialize_native_obb("a", _whole_image_json("a", rows)))
+    if carrier == "json":
+        return _with_whole_image_origin(serialise_native_obb(grown))
+    return grown
+
+
+# The grown boxes overlap the boxes they were made from by 0.30 and 0.17.
+LOOSE_CONSENSUS_V1_STEP = {**CONSENSUS_V1_STEP, "iou_threshold": 0.1}
+
+
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+def test_consensus_v1_workflow_gives_the_same_for_an_offset_result_and_its_json(rows):
+    # Finding R18 through the Execution Engine, in the data representation the
+    # environment selects: the grown boxes and another prediction of the same
+    # image agree, also after the grown boxes went through JSON. Before, the
+    # replayed input named the first source detection as its image and
+    # Consensus refused it. One detection failed as well.
+    other = _whole_image_json("b", rows)
+    results = {
+        carrier: _run_two_json_inputs_through_filters(
+            LOOSE_CONSENSUS_V1_STEP, a=_grown_input(rows, carrier), b=other
+        )
+        for carrier in ("direct", "json")
+    }
+
+    def summary(result):
+        return [
+            (row["class"], row["parent_id"], row["x"], row["y"], row["confidence"])
+            for row in result["own"]["predictions"]
+        ]
+
+    assert [row[:2] for row in summary(results["direct"])] == [
+        ("plane", "image"),
+        ("stone", "image"),
+    ][rows]
+    assert summary(results["json"]) == summary(results["direct"])
+
+
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+@pytest.mark.parametrize("grown_first", [True, False])
+def test_combine_v1_workflow_gives_the_same_for_an_offset_result_and_its_json(
+    rows, grown_first
+):
+    # The untouched rows keep the image as their parent. Before, a replayed
+    # input gave them the first source detection of the grown rows.
+    step = {
+        "type": "roboflow_core/detections_combine@v1",
+        "prediction_one": "$steps.filter_a.predictions",
+        "prediction_two": "$steps.filter_b.predictions",
+    }
+    if not grown_first:
+        step["prediction_one"], step["prediction_two"] = (
+            step["prediction_two"],
+            step["prediction_one"],
+        )
+    other = _whole_image_json("b", rows)
+    results = {
+        carrier: _run_two_json_inputs_through_filters(
+            step, a=_grown_input(rows, carrier), b=other
+        )
+        for carrier in ("direct", "json")
+    }
+
+    sources, untouched = ["a-plane0", "a-stone1"][rows], ["image", "image"][rows]
+    expected = sources + untouched if grown_first else untouched + sources
+    for carrier, result in results.items():
+        assert _parent_ids(result["own"]) == expected, carrier
+        assert _parent_ids(result["parent"]) == expected, carrier
+        assert result["own"][FRAME_PARENT_ID] == "image", carrier
+    _assert_same_payload(results["direct"]["own"], results["json"]["own"])
+    # The mixed collection goes through JSON once more and still joins a third
+    # prediction of the image: every box of it has a match.
+    again = _run_two_json_inputs_through_filters(
+        LOOSE_CONSENSUS_V1_STEP,
+        a=_with_whole_image_origin(results["json"]["own"]),
+        b=_whole_image_json("c", rows),
+    )
+    assert _parent_ids(again["own"]) == untouched

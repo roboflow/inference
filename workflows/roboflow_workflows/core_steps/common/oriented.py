@@ -156,6 +156,14 @@ _OPTIONAL_ROW_FIELDS = (
 # the frame parent of its inputs there.
 # Like the optional values above, a row either has the value or holds `None`.
 SOURCE_DETECTION_ID_KEY = "source_detection_id"
+# Top-level key of a Workflow response: the parent of the image frame. The
+# rows that state a source detection write it as their `parent_id`, so the
+# frame parent has no place in them. `serialise_native_obb` writes the key only
+# when a row states a source detection; every other response is what it was.
+# `native_obb_from_inference` reads the frame parent from the key and the
+# source detections from the rows. A response without the key is read as
+# before: the frame parent is the `parent_id` of the first row.
+FRAME_PARENT_ID_KEY = "frame_parent_id"
 # Header mark of a NumPy carrier whose rows can state a source detection.
 # `sv.Detections.merge` needs equal columns, so `_native_obb_in_frame` gives a
 # carrier that joins such a frame the column, holding `None`.
@@ -320,6 +328,11 @@ def _rectangle(corners):
 def native_obb_from_inference(response):
     """Parse native tuples or ordered Workflow quadrilaterals without an AABB cast.
 
+    A response that states ``frame_parent_id`` gets that value as the parent
+    of its image frame; a row whose ``parent_id`` differs from it states the
+    detection it was made from (``SOURCE_DETECTION_ID_KEY``). Without the key
+    the parent of the image frame is the ``parent_id`` of the first row.
+
     Args:
         response: Native inference response dict, including image dimensions.
 
@@ -380,6 +393,11 @@ def native_obb_from_inference(response):
         not isinstance(value, str) or not value for value in parent_ids
     ):
         raise ValueError("Native OBB parent identity must be provided for every row")
+    frame_parent_id = response.get(FRAME_PARENT_ID_KEY)
+    if frame_parent_id is not None and (
+        not isinstance(frame_parent_id, str) or not frame_parent_id
+    ):
+        raise ValueError("Native OBB frame_parent_id must be a non-empty string")
 
     result = sv.Detections(
         xyxy=bounds,
@@ -403,7 +421,16 @@ def native_obb_from_inference(response):
             "image_dimensions": [height, width],
         },
     )
-    if parent_ids and all(parent_ids):
+    if rows and frame_parent_id is not None:
+        # The response states the parent of the image frame itself. A row that
+        # names another parent names the detection it was made from.
+        result.data["parent_id"] = np.asarray([frame_parent_id] * len(rows), dtype=str)
+        sources = [
+            None if value in (None, frame_parent_id) else value for value in parent_ids
+        ]
+        if any(value is not None for value in sources):
+            result.data[SOURCE_DETECTION_ID_KEY] = _optional_column(sources)
+    elif parent_ids and all(parent_ids):
         # The parent of the image frame is read as before: `_native_obb_to_sv`
         # takes it from the first row. Rows that name different parents also
         # state them as the source detection of each row.
@@ -494,7 +521,9 @@ def serialise_native_obb(detections):
         the optional values a block added to it (see ``_OPTIONAL_ROW_FIELDS``).
         The ``parent_id`` of a row is the parent of the image frame, or the
         source detection that a block stated for the row
-        (``SOURCE_DETECTION_ID_KEY``).
+        (``SOURCE_DETECTION_ID_KEY``). When a row states a source detection,
+        the response also holds the parent of the image frame under
+        ``frame_parent_id``; otherwise it has no such key.
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -553,6 +582,10 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
+    if "parent_id" in detections.metadata and any(
+        SOURCE_DETECTION_ID_KEY in values for values in optional
+    ):
+        result[FRAME_PARENT_ID_KEY] = str(detections.metadata["parent_id"])
     if "original_image" in detections.metadata:
         result["original_image"] = dict(detections.metadata["original_image"])
     if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:

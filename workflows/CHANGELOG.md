@@ -79,6 +79,20 @@ for contributor and maintainer responsibilities.
   of the first one. The image frame of such an input is read as before, so
   blocks that compare the image of their inputs (for example Detections
   Consensus) accept the same inputs as before.
+- Workflow JSON for oriented detections has a new optional top-level field,
+  `frame_parent_id`: the identity of the image or crop the detections were
+  made on. It is written only when the `parent_id` of a detection names
+  something else: the detection it was made from, when a block states one, or
+  the parent that a Workflow input named for that detection. Every other
+  response is the same as before. When the JSON is sent back as a Workflow
+  input of kind `oriented_object_detection_prediction`, the image is read from
+  `frame_parent_id` and each detection keeps its `parent_id`. So blocks that
+  compare the image of their inputs (for example Detections Consensus) accept
+  it together with other predictions of the same image, for one detection as
+  well as for many. Without the field, such JSON could not say which image it
+  belongs to: the `parent_id` of its first detection was taken as the image.
+  An input without the field is read as before, and the schema of the kind
+  lists the field as optional.
 
 ### Fixed
 
