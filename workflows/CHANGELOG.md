@@ -16,6 +16,29 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add `roboflow_core/size_measurement@v2`, `roboflow_core/mask_area_measurement@v2`,
+  `roboflow_core/distance_measurement@v2` and `roboflow_core/overlap_analysis@v2`.
+  They accept oriented detections (rotated boxes) and measure the rotated box
+  itself. For other detections each block gives the result of its v1. The v1
+  blocks are unchanged: for an oriented detection they still measure its
+  upright bounding box.
+  - Size Measurement v2 measures an oriented box along its own sides. The side
+    closer to horizontal is the width, as for masks.
+  - Mask Area Measurement v2 reports the area of the rotated box (4,800 px² for
+    a box of 120 × 40 px at any angle) and returns oriented detections. Later
+    steps can read `area_px` and `area_converted`, but Workflow JSON for
+    oriented detections does not include the two values.
+  - Distance Measurement v2 measures an oriented reference object along its
+    own sides, so the calibration does not depend on how the object is turned:
+    `reference_width` belongs to the box's own width and `reference_height`
+    to its other side. The gap between the two objects is measured as before,
+    between their bounding boxes along the selected axis.
+  - Overlap Analysis v2 compares an oriented detection by its four corners. A
+    pair whose bounding boxes overlap while the rotated boxes do not is not
+    reported.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object
