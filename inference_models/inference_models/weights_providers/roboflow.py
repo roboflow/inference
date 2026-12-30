@@ -15,6 +15,8 @@ from inference_models.configuration import (
     ROBOFLOW_API_HOST,
     ROBOFLOW_API_KEY,
     SECURE_GATEWAY,
+    WORKFLOW_API_BASE_URL,
+    WORKFLOW_WEIGHTS_HOST,
 )
 from inference_models.utils.secure_gateway import validate_secure_gateway_url
 
@@ -332,7 +334,26 @@ def get_one_page_of_model_metadata(
     headers = append_extra_headers(headers=headers, extra_headers=extra_headers)
     if not headers:
         headers = None
-    url = f"{ROBOFLOW_API_HOST}/models/v1/external/weights"
+    delegated = bool(api_key and api_key.startswith("wfgr_"))
+    if delegated:
+        try:
+            origin = urllib.parse.urlsplit(WORKFLOW_API_BASE_URL)
+        except ValueError:
+            raise ModelRetrievalError("Delegated model lookup unavailable") from None
+        if (
+            origin.scheme != "https"
+            or not origin.hostname
+            or origin.username is not None
+            or origin.query
+            or origin.fragment
+            or proxy_url_builder is not None
+            or WORKFLOW_WEIGHTS_HOST.rstrip("/") != WORKFLOW_API_BASE_URL.rstrip("/")
+            or not (headers or {}).get("X-Roboflow-Internal-Service-Secret")
+        ):
+            raise ModelRetrievalError("Delegated model lookup unavailable")
+
+    host = WORKFLOW_API_BASE_URL.rstrip("/") if delegated else ROBOFLOW_API_HOST
+    url = f"{host}/models/v1/external/weights"
     if proxy_url_builder:
         full_url = proxy_url_builder(url, query)
     else:
@@ -342,7 +363,10 @@ def get_one_page_of_model_metadata(
             full_url,
             headers=headers,
             timeout=API_CALLS_TIMEOUT,
+            **({"allow_redirects": False, "verify": True} if delegated else {}),
         )
+        if delegated and 300 <= response.status_code < 400:
+            raise ModelRetrievalError("Delegated model lookup redirected")
     except (OSError, Timeout, requests.exceptions.ConnectionError) as error:
         raise RetryError(
             message=f"Connectivity error",

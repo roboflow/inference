@@ -98,12 +98,16 @@ def test_headers_and_url_go_through_the_injected_client(monkeypatch) -> None:
     list are enough to drive the whole path. Executed GREEN against the
     codemod output while writing this plan (evidence E17).
     """
+    from roboflow_workflows.core_steps.models.foundation.segment_anything_common import (
+        proxy,
+    )
+
     from inference.core.workflows.core_steps.models.foundation.segment_anything3 import (
         v1,
     )
 
-    monkeypatch.setattr(v1, "ROBOFLOW_INTERNAL_SERVICE_NAME", None)
-    monkeypatch.setattr(v1, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    monkeypatch.setattr(proxy, "ROBOFLOW_INTERNAL_SERVICE_NAME", None)
+    monkeypatch.setattr(proxy, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
     client = RecordingPlatformClient(wrap_prefix="https://gateway.local/proxy?url=")
     kwargs = {name: None for name in v1.SegmentAnything3BlockV1.get_init_parameters()}
     kwargs["api_key"] = "rf-key"
@@ -117,7 +121,7 @@ def test_headers_and_url_go_through_the_injected_client(monkeypatch) -> None:
     response = mock.MagicMock()
     response.json.return_value = {"prompt_results": []}
     response.raise_for_status.return_value = None
-    with mock.patch.object(v1, "requests") as requests_mock:
+    with mock.patch.object(proxy, "requests") as requests_mock:
         requests_mock.post.return_value = response
         result = block.run_via_request(
             images=Batch.init(content=[image], indices=[(0,)]),
@@ -125,7 +129,7 @@ def test_headers_and_url_go_through_the_injected_client(monkeypatch) -> None:
             threshold=0.5,
         )
 
-    raw_url = f"{v1.API_BASE_URL}/inferenceproxy/seg-preview?api_key=rf-key"
+    raw_url = f"{proxy.API_BASE_URL}/inferenceproxy/seg-preview?api_key=rf-key"
     assert client.headers_calls == [{"Content-Type": "application/json"}]
     assert client.wrapped == [raw_url]
     assert requests_mock.post.call_args.args[0] == (

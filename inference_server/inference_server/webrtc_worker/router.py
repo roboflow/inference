@@ -8,6 +8,7 @@ import asyncio
 import contextvars
 import logging
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, FastAPI, Request
@@ -43,6 +44,7 @@ _REPORTED_FAILURES: Dict[str, Tuple[int, str]] = {
     "WorkflowSyntaxError": (400, "Workflow definition is invalid."),
     "WorkflowError": (500, "Workflow could not be started."),
     "MissingApiKeyError": (400, MISSING_API_KEY_MESSAGE),
+    "WorkflowUsageReportingUnavailable": (503, "Workflow usage reporting unavailable."),
     "RoboflowAPINotAuthorizedError": (401, UNAUTHORIZED_MESSAGE),
     "RoboflowAPINotNotFoundError": (404, NOT_FOUND_MESSAGE),
     "WebRTCConfigurationError": (400, "WebRTC configuration is invalid."),
@@ -155,6 +157,14 @@ async def initialise_webrtc_worker(
     if configuration.ALLOW_API_KEY_FROM_HEADERS:
         header_api_key = extract_bearer(request.headers.get("authorization", ""))
         payload.api_key = header_api_key or payload.api_key
+
+    expiry = getattr(request.state, "workflow_grant_expires_at", None)
+    if payload.api_key and payload.api_key.startswith("wfgr_"):
+        # Older streamvision packages cannot enforce the deadline.
+        bind = getattr(payload, "bind_workflow_grant", None)
+        if bind is None or not bind(expiry):
+            raise LegacyHTTPError(401, UNAUTHORIZED_MESSAGE)
+
     if _is_preview_request(request):
         payload.is_preview = True
 
@@ -164,6 +174,9 @@ async def initialise_webrtc_worker(
         modal_worker.start_worker,
         payload,
     )
+    if expiry is not None and expiry <= time.time():
+        raise LegacyHTTPError(401, UNAUTHORIZED_MESSAGE)
+
     if result.exception_type is not None or result.answer is None:
         logger.error(
             "WebRTC worker failed with %s", _loggable_failure(result, payload=payload)

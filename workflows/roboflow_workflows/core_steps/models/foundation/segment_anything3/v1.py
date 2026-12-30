@@ -3,7 +3,6 @@ from types import SimpleNamespace
 from typing import Any, List, Literal, Optional, Type, Union
 
 import numpy as np
-import requests
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows._compat_names import get_logger
@@ -25,17 +24,17 @@ from roboflow_workflows.core_steps.common.utils import (
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.prompts import (
     Sam3Prompt,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+    post_segmentation,
+)
 from roboflow_workflows.core_steps.models.workload_presets import (
     REQUIRES_GPU_FOR_LOCAL_EXECUTION,
     hosted_endpoint_disabled_by_flag,
 )
 from roboflow_workflows.environment import (
-    API_BASE_URL,
     CORE_MODEL_SAM3_ENABLED,
     HOSTED_CORE_MODEL_URL,
     LOCAL_INFERENCE_API_URL,
-    ROBOFLOW_INTERNAL_SERVICE_NAME,
-    ROBOFLOW_INTERNAL_SERVICE_SECRET,
     SAM3_EXEC_MODE,
     WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
     WORKFLOWS_REMOTE_API_TARGET,
@@ -528,9 +527,6 @@ class SegmentAnything3BlockV1(WorkflowBlock):
         if len(class_names) == 0:
             class_names.append(None)
 
-        endpoint = f"{API_BASE_URL}/inferenceproxy/seg-preview"
-        api_key = self._api_key
-
         for single_image in images:
             prompt_class_ids: List[Optional[int]] = []
             prompt_class_names: List[Optional[str]] = []
@@ -551,29 +547,15 @@ class SegmentAnything3BlockV1(WorkflowBlock):
             }
 
             try:
-                headers = {"Content-Type": "application/json"}
-                if ROBOFLOW_INTERNAL_SERVICE_NAME:
-                    headers["X-Roboflow-Internal-Service-Name"] = (
-                        ROBOFLOW_INTERNAL_SERVICE_NAME
-                    )
-                if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-                    headers["X-Roboflow-Internal-Service-Secret"] = (
-                        ROBOFLOW_INTERNAL_SERVICE_SECRET
-                    )
-
-                headers = self._platform_client.build_api_headers(
-                    explicit_headers=headers
+                resp_json = post_segmentation(
+                    self._platform_client,
+                    "inferenceproxy/seg-preview",
+                    self._api_key,
+                    payload,
                 )
-
-                response = requests.post(
-                    self._platform_client.wrap_url(f"{endpoint}?api_key={api_key}"),
-                    json=payload,
-                    headers=headers,
-                    timeout=60,
-                )
-                response.raise_for_status()
-                resp_json = response.json()
             except Exception:
+                if self._api_key and self._api_key.startswith("wfgr_"):
+                    raise
                 raise Exception(f"SAM3 request failed: {Exception}")
 
             class_predictions: List[InstanceSegmentationPrediction] = []

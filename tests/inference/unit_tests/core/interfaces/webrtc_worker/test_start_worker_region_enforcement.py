@@ -1,4 +1,4 @@
-"""Tests for region enforcement in the WebRTC worker spawn funnel.
+"""Tests for quota and region enforcement in the WebRTC worker spawn funnel.
 
 The Modal spawn is mocked so no Modal app deploy or network call happens.
 """
@@ -6,11 +6,12 @@ The Modal spawn is mocked so no Modal app deploy or network call happens.
 import asyncio
 import sys
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import inference.core.interfaces.webrtc_worker as webrtc_worker
+from inference.core.env import API_BASE_URL
 from inference.core.exceptions import WebRTCConfigurationError
 from inference.core.interfaces.stream_manager.manager_app.entities import (
     WebRTCOffer,
@@ -72,6 +73,72 @@ def _enter_modal_branch(monkeypatch):
         "inference.core.interfaces.webrtc_worker.request_utils.get_roboflow_workspace",
         lambda api_key: "workspace-from-api-key",
     )
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        (503, 503),
+        (429, 503),
+        (423, 423),
+        (404, 503),
+        (401, 401),
+        (403, 401),
+        (402, 402),
+        (200, 402),
+    ],
+)
+def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
+    monkeypatch, status, expected
+):
+    import requests_mock
+    from streamvision.webrtc_worker import watchdog
+
+    from inference.core.interfaces.http.error_handlers import (
+        with_route_exceptions_async,
+    )
+    from inference.core.interfaces.legacy_stream.host import LegacyPipelineHost
+    from inference.core.interfaces.webrtc_worker import utils
+    from inference.usage_tracking.plan_details import PlanDetails
+
+    _enter_modal_branch(monkeypatch)
+    monkeypatch.setattr(webrtc_worker, "WEBRTC_MODAL_USAGE_QUOTA_ENABLED", True)
+    monkeypatch.setattr(webrtc_worker, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
+    spawn = MagicMock()
+    stubs = _install_modal_stubs(monkeypatch, spawn)
+    stubs.is_over_quota = utils.is_over_quota
+    url = f"{API_BASE_URL.rstrip('/')}/usage/plan"
+    plans = PlanDetails(url, "", sqlite_cache_enabled=False)
+    monkeypatch.setattr(utils.usage_collector, "_plan_details", plans)
+    request = _build_request()
+    request.api_key = "wfgr_stream"
+    monkeypatch.setattr(watchdog, "WEBRTC_MODAL_USAGE_QUOTA_ENABLED", True)
+    monkeypatch.setattr(watchdog, "get_webrtc_worker_host", LegacyPipelineHost)
+    clock = MagicMock()
+    clock.sleep.side_effect = AssertionError(
+        "The first quota check must stop the session"
+    )
+    monkeypatch.setattr(watchdog, "time", clock)
+    stopped = MagicMock()
+    worker_watchdog = watchdog.Watchdog(
+        api_key=request.api_key, timeout_seconds=60, on_timeout=stopped
+    )
+    with requests_mock.Mocker() as api:
+        api.get(url, status_code=status, json={"over_quota": True})
+        response = asyncio.run(with_route_exceptions_async(start_worker)(request))
+        assert response.status_code == expected
+        spawn.assert_not_called()
+        stubs.register_webrtc_session.assert_not_called()
+        with patch.object(utils.logger, "warning") as warning:
+            worker_watchdog._watchdog_thread()
+        if expected != 402:
+            warning.assert_called_once_with(
+                "Stopping stream after a failed workflow usage plan check"
+            )
+        stopped.assert_called_once()
+        assert api.call_count == (1 if status == 200 else 2)
+        if expected != 402:
+            assert "over quota" not in stopped.call_args.kwargs["message"]
 
 
 def test_start_worker_preserves_client_region_when_enforce_disabled(

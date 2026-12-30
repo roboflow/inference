@@ -148,7 +148,10 @@ def test_run_routes_opt_in_without_changing_model_request(sample, monkeypatch, m
     monkeypatch.setattr(v3, "InferenceHTTPClient", MagicMock(return_value=client))
     response = MagicMock()
     response.json.return_value = payload
-    monkeypatch.setattr(v3.requests, "post", MagicMock(return_value=response))
+    monkeypatch.setattr(
+        "roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy.requests.post",
+        MagicMock(return_value=response),
+    )
     if mode == "local":
         block._step_execution_mode = StepExecutionMode.LOCAL
         block._model_manager.run_sam3_segmentation.return_value = [

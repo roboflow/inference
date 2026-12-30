@@ -1054,3 +1054,64 @@ def test_family_whose_backends_declare_different_actions_has_no_family_actions()
         families = model_stat._model_families()
 
     assert families[("fam", "vlm")] is None
+
+
+@pytest.mark.asyncio
+async def test_workflow_stat_does_not_reuse_grant_decisions():
+    params = CommonRequestParams(model_id="acme/1", api_key="wfgr_fresh")
+    with patch.object(
+        model_stat,
+        "_fetch_and_map",
+        side_effect=[
+            ModelStat("object-detection", "infer"),
+            PermissionError(),
+            ModelStat("object-detection", "infer"),
+        ],
+    ) as fetch:
+        first = await stat_model_details_while_checking_auth(
+            params, via_stat_route=True
+        )
+        with pytest.raises(PermissionError):
+            await stat_model_details_while_checking_auth(params, via_stat_route=True)
+        assert (
+            await stat_model_details_while_checking_auth(params, via_stat_route=True)
+            == first
+        )
+        assert fetch.await_count == 3
+
+
+@pytest.mark.parametrize("mode", ["other_origin", "no_tls", "gateway", "redirect"])
+def test_grant_model_lookup_requires_verified_direct_request(monkeypatch, mode):
+    base = "https://platform.example"
+    monkeypatch.setattr(model_stat.configuration, "API_BASE_URL", base)
+    monkeypatch.setattr(
+        model_stat.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    monkeypatch.setattr(
+        model_stat.configuration, "ROBOFLOW_API_VERIFY_SSL", mode != "no_tls"
+    )
+    monkeypatch.setattr(
+        model_stat,
+        "ROBOFLOW_API_HOST",
+        "https://other.example" if mode == "other_origin" else base + "/",
+    )
+    if mode == "gateway":
+        monkeypatch.setattr(
+            model_stat.platform_http, "wrap_url", lambda _: "https://gateway.example"
+        )
+    with rm.Mocker() as api:
+        api.get(rm.ANY, status_code=307, headers={"Location": "https://other.example"})
+        with pytest.raises(RuntimeError):
+            model_stat._get_model_stat(
+                "private/1",
+                "wfgr_test",
+                proxy_url_builder=lambda url, query: url,
+                deadline=time.monotonic() + 5,
+            )
+        assert api.call_count == int(mode == "redirect")
+        if api.called:
+            assert api.last_request.headers["Authorization"] == "Bearer wfgr_test"
+            assert (
+                api.last_request.headers["X-Roboflow-Internal-Service-Secret"]
+                == "internal"
+            )

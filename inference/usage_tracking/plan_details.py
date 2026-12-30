@@ -1,14 +1,22 @@
 import datetime
 import os
 import sqlite3
-from typing import Dict, Optional, Union
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
+from typing import Dict, NamedTuple, Optional, Union
+from weakref import WeakValueDictionary
 
 import requests
 from pydantic import BaseModel
 
-from inference.core.env import MODEL_CACHE_DIR, OFFLINE_MODE
+from inference.core.env import API_BASE_URL, MODEL_CACHE_DIR, OFFLINE_MODE
 from inference.core.logger import logger
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
+from inference.core.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 from inference.usage_tracking.payload_helpers import APIKey, APIKeyHash, sha256_hash
 from inference.usage_tracking.utils import (
     internal_service_secret_headers,
@@ -22,7 +30,15 @@ class WebRTCPlan(BaseModel):
     ram_mb: Optional[int] = None
 
 
+class _GrantPlan(NamedTuple):
+    fetched_at: datetime.datetime
+    valid_until: datetime.datetime
+    flags: Dict[str, Union[str, bool]]
+
+
 class PlanDetails(SQLiteWrapper):
+    _MAX_GRANT_PLANS = 64
+
     def __init__(
         self,
         api_plan_endpoint_url: str,
@@ -86,6 +102,14 @@ class PlanDetails(SQLiteWrapper):
         )
 
         self.api_keys_plans: Dict[APIKeyHash, Dict[str, Union[str, bool]]] = {}
+        # The WebRTC watchdog polls every second. Keep only a bounded set of
+        # plan snapshots by full grant digest, separate from persisted API keys.
+        self._grant_plans: OrderedDict[str, _GrantPlan] = OrderedDict()
+        self._grant_plans_lock = Lock()
+        self._grant_refresh_locks = WeakValueDictionary()
+        self._grant_ttl = datetime.timedelta(
+            seconds=min(api_plan_cache_ttl_seconds, 60)
+        )
         self._sqlite_cache_enabled = sqlite_cache_enabled
         if sqlite_cache_enabled:
             super().__init__(
@@ -121,12 +145,58 @@ class PlanDetails(SQLiteWrapper):
         return api_keys_plans
 
     def refresh_api_key_plan_cache(
-        self, api_key: APIKey, sqlite_connection: Optional[sqlite3.Connection] = None
+        self,
+        api_key: APIKey,
+        sqlite_connection: Optional[sqlite3.Connection] = None,
+        *,
+        date_time_now: Optional[datetime.datetime] = None,
     ) -> Dict[str, Union[str, bool]]:
+        """Fetch the current plan and update the appropriate cache.
+
+        Args:
+            api_key: API key or per-run workflow grant.
+            sqlite_connection: Optional connection for ordinary API key plans.
+            date_time_now: UTC time of the grant lookup.
+
+        Returns:
+            The fetched plan or cached flags. A grant without a usable quota
+            decision reports over_quota and a quota_error to block streaming.
+        """
+        if is_workflow_grant(api_key):
+            plan = self._grant_plan(api_key, now=date_time_now, force=True)
+        else:
+            plan = self._refresh_plan(api_key, sqlite_connection=sqlite_connection)
+        return plan
+
+    def _grant_plan(self, api_key, *, now, force):
+        digest = sha256_hash(api_key, length=64)
+        # The watchdog and usage sender can refresh the same grant. Serialize
+        # only these callers. The lock disappears when its last waiter exits.
+        with self._grant_plans_lock:
+            lock = self._grant_refresh_locks.setdefault(digest, Lock())
+        with lock:
+            checked_at = now or datetime.datetime.now(tz=datetime.timezone.utc)
+            with self._grant_plans_lock:
+                cached = self._grant_plans.get(digest)
+                # Touch a usable decision before releasing the cache lock. The
+                # usage sender can insert another grant during the HTTP refresh.
+                if cached and checked_at <= cached.fetched_at + 2 * self._grant_ttl:
+                    self._grant_plans.move_to_end(digest)
+                    if not force and checked_at <= cached.valid_until:
+                        plan = cached.flags.copy()
+                        return plan
+
+            plan = self._refresh_plan(
+                api_key, sqlite_connection=None, checked_at=checked_at
+            )
+            return plan
+
+    def _refresh_plan(self, api_key, *, sqlite_connection, checked_at=None):
         ssl_verify = ssl_verify_for_endpoint(self._api_plan_endpoint_url)
 
-        api_key_hash = sha256_hash(api_key, length=-1)
-        if api_key_hash in self.api_keys_plans:
+        grant = checked_at is not None
+        api_key_hash = sha256_hash(api_key, length=64 if grant else -1)
+        if not grant and api_key_hash in self.api_keys_plans:
             api_key_plan = self.api_keys_plans[api_key_hash]
         else:
             api_key_plan = {
@@ -139,20 +209,27 @@ class PlanDetails(SQLiteWrapper):
                 self._over_quota_col_name: self._over_quota_default,
             }
 
+        rate_limited = False
+        started = monotonic()
         try:
             if OFFLINE_MODE:
                 raise ConnectionError("OFFLINE_MODE is enabled")
+            if grant and not direct_workflow_endpoint(
+                API_BASE_URL, self._api_plan_endpoint_url, "usage/plan"
+            ):
+                raise ConnectionError("Delegated plan endpoint unavailable")
             secret_headers = internal_service_secret_headers(
                 self._api_plan_endpoint_url
             )
             response = requests.get(
                 self._api_plan_endpoint_url,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **secret_headers},
                 timeout=1,
-                allow_redirects=not secret_headers,
+                allow_redirects=not grant and not secret_headers,
             )
             if response.status_code != 200:
+                rate_limited = response.status_code == 429
                 logger.debug(
                     "Got %s from %s", response.status_code, self._api_plan_endpoint_url
                 )
@@ -164,11 +241,26 @@ class PlanDetails(SQLiteWrapper):
                     api_key_plan[self._is_pro_col_name] = False
                     api_key_plan[self._is_billed_col_name] = False
                     api_key_plan[self._over_quota_col_name] = True
+                    if grant and not rate_limited:
+                        if response.status_code in (401, 403):
+                            api_key_plan["quota_error"] = "denied"
+                        elif response.status_code == 423:
+                            api_key_plan["quota_error"] = "paused"
+                        elif response.status_code != 402:
+                            api_key_plan["quota_error"] = "unavailable"
+                        with self._grant_plans_lock:
+                            self._grant_plans.pop(api_key_hash, None)
+                        return api_key_plan
             else:
                 api_key_plan_from_api: Dict[str, bool] = response.json()
                 api_key_plan[self._is_enterprise_col_name] = api_key_plan_from_api.get(
                     self._is_enterprise_col_name, self._is_enterprise_default
                 )
+                # A partial response can classify usage without granting a stream.
+                if grant and not isinstance(
+                    api_key_plan_from_api.get(self._over_quota_col_name), bool
+                ):
+                    raise ValueError("Missing or invalid workflow quota decision")
                 api_key_plan[self._is_pro_col_name] = api_key_plan_from_api.get(
                     self._is_pro_col_name, self._is_pro_default
                 )
@@ -185,7 +277,7 @@ class PlanDetails(SQLiteWrapper):
                     tz=datetime.timezone.utc
                 ).strftime(format=self._ts_format)
         except requests.exceptions.JSONDecodeError:
-            logger.debug("Could not parse api key plan '%s'", response.content)
+            logger.debug("Could not parse api key plan")
         except Exception as exc:
             # The text of a rejected header error holds the header value.
             logger.debug(
@@ -193,6 +285,44 @@ class PlanDetails(SQLiteWrapper):
                 self._api_plan_endpoint_url,
                 type(exc).__name__,
             )
+
+        if grant:
+            with self._grant_plans_lock:
+                if api_key_plan[self._ts_col_name] != self._ts_default:
+                    self._grant_plans[api_key_hash] = _GrantPlan(
+                        checked_at, checked_at + self._grant_ttl, api_key_plan.copy()
+                    )
+                    self._grant_plans.move_to_end(api_key_hash)
+                    if len(self._grant_plans) > self._MAX_GRANT_PLANS:
+                        self._grant_plans.popitem(last=False)
+                    return api_key_plan
+
+                cached = self._grant_plans.get(api_key_hash)
+                # At most one extra interval from the successful lookup, even
+                # if every subsequent refresh is rate limited. The network wait
+                # counts against this deadline too.
+                finished_at = checked_at + datetime.timedelta(
+                    seconds=monotonic() - started
+                )
+                if cached and finished_at <= cached.fetched_at + 2 * self._grant_ttl:
+                    self._grant_plans.move_to_end(api_key_hash)
+                    if rate_limited:
+                        self._grant_plans[api_key_hash] = cached._replace(
+                            valid_until=cached.fetched_at + 2 * self._grant_ttl
+                        )
+                    plan = cached.flags.copy()
+                    return plan
+
+                # Keep the last plan classification for usage reports. An expired
+                # decision cannot authorize a stream or delay the next refresh.
+                if cached:
+                    # Evict stale metadata before an active stream's decision.
+                    self._grant_plans.move_to_end(api_key_hash, last=False)
+                    api_key_plan = cached.flags.copy()
+
+                api_key_plan[self._over_quota_col_name] = True
+                api_key_plan["quota_error"] = "unavailable"
+                return api_key_plan
 
         api_key_hash = api_key_plan[self._api_key_hash_col_name]
         self.api_keys_plans[api_key_hash] = api_key_plan
@@ -215,6 +345,17 @@ class PlanDetails(SQLiteWrapper):
         sqlite_connection: Optional[sqlite3.Connection] = None,
         date_time_now: Optional[datetime.datetime] = None,
     ) -> Dict[str, Union[str, bool]]:
+        """Read a plan, refreshing it when the configured TTL has elapsed.
+
+        Args:
+            api_key: API key or per-run workflow grant.
+            sqlite_connection: Optional connection for ordinary API key plans.
+            date_time_now: UTC time used to check freshness.
+
+        Returns:
+            Plan flags and metadata. A grant quota_error distinguishes a failed
+            check from an explicit over-quota decision.
+        """
         if not api_key:
             return {
                 self._ts_col_name: self._ts_default,
@@ -225,6 +366,10 @@ class PlanDetails(SQLiteWrapper):
                 self._is_billed_col_name: self._is_billed_default,
                 self._over_quota_col_name: self._over_quota_default,
             }
+
+        if is_workflow_grant(api_key):
+            plan = self._grant_plan(api_key, now=date_time_now, force=False)
+            return plan
 
         if date_time_now is None:
             date_time_now = datetime.datetime.now(tz=datetime.timezone.utc)
@@ -268,12 +413,19 @@ class PlanDetails(SQLiteWrapper):
         ssl_verify = ssl_verify_for_endpoint(self._webrtc_plans_endpoint_url)
 
         try:
-            if OFFLINE_MODE:
+            grant = is_workflow_grant(api_key)
+            if OFFLINE_MODE or (
+                grant
+                and not direct_workflow_endpoint(
+                    API_BASE_URL, self._webrtc_plans_endpoint_url, "webrtc_plans"
+                )
+            ):
                 return {}
             response = requests.get(
                 self._webrtc_plans_endpoint_url,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}"},
+                **({"allow_redirects": False} if grant else {}),
                 timeout=1,
             )
             if response.status_code != 200:

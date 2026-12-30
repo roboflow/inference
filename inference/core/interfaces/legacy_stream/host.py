@@ -120,13 +120,13 @@ class LegacyPipelineHost:
         return player
 
     def is_over_quota(self, api_key: Optional[str]) -> bool:
-        """Tell whether the API key's plan is over its usage quota.
+        """Check whether the session must stop under its usage plan.
 
         Args:
             api_key: API key of the session.
 
         Returns:
-            The over-quota flag of the key's plan.
+            True if usage is over quota or the grant cannot be verified.
         """
         from inference.core.interfaces.webrtc_worker import utils
 

@@ -1421,6 +1421,8 @@ def _build_cloud_request_headers(
     gateway, and access logs before any redaction could apply.
     """
     platform_client = resolve_platform_blocks_client(platform_client)
+    if api_key and api_key.startswith("wfgr_"):
+        raise ValueError("Workflow credentials cannot write Vision Events")
     headers = platform_client.build_api_headers(explicit_headers=explicit_headers)
     headers.setdefault("Authorization", f"Bearer {api_key}")
     return headers

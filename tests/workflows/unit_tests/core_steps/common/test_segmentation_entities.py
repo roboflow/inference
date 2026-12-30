@@ -23,6 +23,9 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common import (
+    proxy,
+)
 
 from inference.core.entities.responses import inference as server_inference
 from inference.core.entities.responses import sam2 as server_sam2
@@ -252,8 +255,7 @@ def _one_image_batch():
 
 
 def _run_remote_branch(branch, payload):
-    """`sdk` = run_remotely (InferenceHTTPClient.sam3_visual_segment, v1.py:411);
-    `proxy` = run_via_request (requests.post, v1.py:492)."""
+    """Exercise the SDK or the shared HTTP proxy with the same response."""
     if branch == "sdk":
         with patch.object(interactive_v1, "InferenceHTTPClient") as client_cls:
             client_cls.return_value.sam3_visual_segment.return_value = payload
@@ -271,7 +273,7 @@ def _run_remote_branch(branch, payload):
             )
     response = MagicMock()
     response.json.return_value = payload
-    with patch.object(interactive_v1.requests, "post", return_value=response):
+    with patch.object(proxy.requests, "post", return_value=response):
         block = interactive_v1.SegmentAnything3InteractiveBlockV1(
             model_manager=MagicMock(),
             api_key="k",

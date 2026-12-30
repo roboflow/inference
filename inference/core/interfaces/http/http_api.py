@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import concurrent
 import logging
@@ -232,7 +233,10 @@ from inference.core.env import (
     SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
+    WEBRTC_MODAL_TOKEN_ID,
+    WEBRTC_MODAL_TOKEN_SECRET,
     WEBRTC_WORKER_ENABLED,
+    WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED,
     WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE,
     WORKFLOWS_MAX_CONCURRENT_STEPS,
     WORKFLOWS_PROFILER_BUFFER_SIZE,
@@ -300,6 +304,11 @@ from inference.core.interfaces.http.request_metrics import (
 from inference.core.interfaces.http.video_processing import (
     infer_action_recognition_request,
 )
+from inference.core.interfaces.http.workflow_dispatch import (
+    has_workflow_credential,
+    inspect_dispatch_body,
+    resolve_dispatch,
+)
 from inference.core.interfaces.roboflow_platform_client import (
     install_workflows_platform_bindings,
 )
@@ -364,7 +373,9 @@ from inference.core.roboflow_api import (
     get_roboflow_workspace,
     get_roboflow_workspace_async,
     get_serverless_usage_check_async,
+    get_workflow_dispatch_authorization,
     get_workflow_specification,
+    post_to_roboflow_api,
     service_secret_is_valid,
     workspace_db_id_is_valid,
     workspace_id_is_valid,
@@ -390,6 +401,11 @@ from inference.core.utils.requests import (
     deduct_api_key_from_string,
 )
 from inference.core.utils.url_utils import get_secure_gateway_base_url, wrap_url
+from inference.core.workflow_credentials import (
+    WorkflowSegmentationError,
+    is_workflow_grant,
+    segmentation_payload,
+)
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.errors import (
     WorkflowBlockError,
@@ -515,6 +531,25 @@ def _get_request_param(
     key: str,
 ) -> Optional[Any]:
     return json_params.get(key, req_params.get(key))
+
+
+def _segmentation_refused(error: requests.HTTPError) -> None:
+    """Preserve the status without forwarding the upstream body to the caller.
+
+    Args:
+        error: Refusal returned to a direct SAM3 route.
+
+    Raises:
+        WorkflowSegmentationError: A safe failure for the direct HTTP caller.
+    """
+    raise WorkflowSegmentationError(error.response.status_code) from None
+
+
+# Workflow blocks use the platform client's typed authorization exceptions.
+# Only direct SAM3 routes translate the response to a public HTTP status here.
+_SEGMENTATION_REFUSALS = {
+    status: _segmentation_refused for status in (400, 401, 402, 403, 404, 423, 429)
+}
 
 
 def _is_non_billable_internal_request(
@@ -947,6 +982,18 @@ class HttpInterface(BaseInterface):
                     or scope_path.startswith("/_next/")
                 )
 
+                dispatch_body = {}
+                if (
+                    not skip_check or scope_path.startswith("/workflows/")
+                ) and inspect_dispatch_body(request.scope):
+                    try:
+                        parsed = await request.json()
+                        if isinstance(parsed, dict):
+                            dispatch_body = parsed
+                    except ValueError:
+                        pass
+                delegated = has_workflow_credential(request.scope, dispatch_body)
+
                 # for these routes we only want to auth if dynamic python modules are provided
                 if scope_path in [
                     "/workflows/blocks/describe",
@@ -959,14 +1006,13 @@ class HttpInterface(BaseInterface):
                         get_content_type(request) == "application/json"
                         and int(request.headers.get("content-length", 0)) > 0
                     ):
-                        json_params = await request.json()
-                        dynamic_blocks_definitions = json_params.get(
+                        dynamic_blocks_definitions = dispatch_body.get(
                             "dynamic_blocks_definitions", None
                         )
                         if not dynamic_blocks_definitions:
                             skip_check = True
 
-                if skip_check:
+                if skip_check and not delegated:
                     return await call_next(request)
 
                 def _authorization_error_response(
@@ -1021,14 +1067,10 @@ class HttpInterface(BaseInterface):
                             and get_content_type(request) == "application/json"
                             and int(request.headers.get("content-length", 0)) > 0
                         ):
-                            # have to try catch here, because some legacy endpoints that abuse Content-Type header but dont actually receive json
-                            try:
-                                json_params = await request.json()
-                            except Exception:
-                                pass
+                            json_params = dispatch_body
                         api_key = json_params.get("api_key", api_key)
 
-                        if api_key is None:
+                        if not isinstance(api_key, str):
                             if auth_span is not None:
                                 auth_span.set_attribute("http.status_code", 401)
                                 auth_span.set_attribute(
@@ -1045,7 +1087,9 @@ class HttpInterface(BaseInterface):
                             )
                         )
                         cache_key = (api_key, enforce_credits_verification)
-                        cache_entry = cached_api_keys.get(cache_key)
+                        cache_entry = (
+                            None if delegated else cached_api_keys.get(cache_key)
+                        )
                         workspace_id = None
                         workspace_db_id = None
                         cache_entry_needs_workspace_db_refresh = (
@@ -1061,7 +1105,72 @@ class HttpInterface(BaseInterface):
                                 "auth.enforce_credits_verification",
                                 enforce_credits_verification,
                             )
-                        if (
+                        if delegated:
+                            proof = request.headers.get("x-roboflow-workflow-dispatch")
+                            if not service_secret_is_valid(proof):
+                                return _authorization_error_response(
+                                    401, "Unauthorized api_key"
+                                )
+
+                            dispatch = resolve_dispatch(
+                                scope=request.scope,
+                                credential=api_key,
+                                body=dispatch_body,
+                                non_billable=not enforce_credits_verification,
+                            )
+                            if dispatch is None:
+                                return _authorization_error_response(
+                                    401, "Unauthorized api_key"
+                                )
+
+                            # The Modal quota watchdog needs session callbacks. A scoped
+                            # dispatch does not authorize those workspace-wide calls.
+                            modal_stream = (
+                                dispatch.operation == "stream"
+                                and WEBRTC_MODAL_TOKEN_ID
+                                and WEBRTC_MODAL_TOKEN_SECRET
+                            )
+                            if modal_stream and WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED:
+                                if auth_span is not None:
+                                    auth_span.set_attribute("http.status_code", 503)
+                                    auth_span.set_attribute(
+                                        "auth.result", "stream_quota_unavailable"
+                                    )
+                                return _authorization_error_response(
+                                    503, "Delegated stream admission unavailable"
+                                )
+
+                            # Stream workers check their own queue before starting.
+                            # Stopping a pipeline needs approval but creates no usage.
+                            if (
+                                dispatch.operation == "run"
+                                and not await asyncio.to_thread(
+                                    usage_collector.can_report_workflow_usage
+                                )
+                            ):
+                                if auth_span is not None:
+                                    auth_span.set_attribute("http.status_code", 503)
+                                    auth_span.set_attribute(
+                                        "auth.result", "usage_reporting_unavailable"
+                                    )
+                                return _authorization_error_response(
+                                    503, "Workflow usage reporting unavailable"
+                                )
+
+                            result = await get_workflow_dispatch_authorization(
+                                dispatch=dispatch
+                            )
+                            if result.status_code != 200:
+                                return _authorization_error_response(
+                                    result.status_code,
+                                    "Workflow authorization failed",
+                                )
+                            workspace_id = result.workspace_id
+                            if dispatch.operation == "stream":
+                                request.state.workflow_grant_expires_at = (
+                                    result.grant_expires_at
+                                )
+                        elif (
                             cache_entry
                             and cache_entry.expires_at >= time.time()
                             and not cache_entry_needs_workspace_db_refresh
@@ -1367,19 +1476,26 @@ class HttpInterface(BaseInterface):
                 api_key = req_params.get("api_key", None)
                 if api_key is None:
                     api_key = extract_api_key_from_headers(request.headers)
-                if (
+                use_body_key = (
                     api_key is None
                     and get_content_type(request) == "application/json"
                     and int(request.headers.get("content-length", 0)) > 0
-                ):
-                    # have to try catch here, because some legacy endpoints that abuse Content-Type header but dont actually receive json
+                )
+                # A route can read a different key than the one selected here.
+                # Preserve ordinary key precedence while refusing every grant.
+                if use_body_key or inspect_dispatch_body(request.scope):
                     try:
-                        json_params = await request.json()
-                    except Exception:
-                        pass
-                api_key = json_params.get("api_key", api_key)
+                        parsed = await request.json()
+                        if isinstance(parsed, dict):
+                            json_params = parsed
+                    except ValueError:
+                        pass  # Some legacy clients label binary data as JSON.
+                if use_body_key:
+                    api_key = json_params.get("api_key")
 
-                if api_key is None:
+                if api_key is None or has_workflow_credential(
+                    request.scope, json_params
+                ):
                     return _unauthorized_response("Unauthorized api_key")
 
                 cache_entry = cached_api_keys.get(api_key)
@@ -2912,11 +3028,31 @@ class HttpInterface(BaseInterface):
                     ):
                         request.is_preview = True
 
+                expiry = getattr(r.state, "workflow_grant_expires_at", None)
+                if request.api_key and request.api_key.startswith("wfgr_"):
+                    # Older streamvision packages cannot enforce the deadline.
+                    bind = getattr(request, "bind_workflow_grant", None)
+                    if bind is None or not bind(expiry):
+                        raise RoboflowAPINotAuthorizedError(
+                            "Invalid stream authorization"
+                        )
+
                 logger.debug("Received initialise_webrtc_worker request")
                 worker_result: WebRTCWorkerResult = await start_worker(
                     webrtc_request=request,
                 )
+                if expiry is not None and expiry <= time.time():
+                    raise RoboflowAPINotAuthorizedError("Stream authorization expired")
+
                 if worker_result.exception_type is not None:
+                    if (
+                        worker_result.exception_type
+                        == "WorkflowUsageReportingUnavailable"
+                    ):
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Workflow usage reporting unavailable.",
+                        )
                     if worker_result.exception_type == "WorkflowSyntaxError":
                         # Reconstruct exception from serialized worker result.
                         # We dynamically create an exception class to preserve
@@ -4176,6 +4312,14 @@ class HttpInterface(BaseInterface):
                         }
 
                         try:
+                            if is_workflow_grant(inference_request.api_key):
+                                result = post_to_roboflow_api(
+                                    endpoint="inferenceproxy/seg-preview",
+                                    api_key=inference_request.api_key,
+                                    payload=segmentation_payload(payload),
+                                    http_errors_handlers=_SEGMENTATION_REFUSALS,
+                                )
+                                return Sam3SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}
                             if ROBOFLOW_INTERNAL_SERVICE_NAME:
                                 headers["X-Roboflow-Internal-Service-Name"] = (
@@ -4204,6 +4348,11 @@ class HttpInterface(BaseInterface):
                             # The remote API returns the same structure as Sam3SegmentationResponse
                             return Sam3SegmentationResponse(**resp_json)
 
+                        except WorkflowSegmentationError as error:
+                            raise HTTPException(
+                                status_code=error.status_code,
+                                detail="Delegated segmentation refused",
+                            ) from None
                         except Exception as e:
                             # exception texts embed the request URL (and with it
                             # the resolved api_key) - redact before logging and
@@ -4319,6 +4468,14 @@ class HttpInterface(BaseInterface):
                         }
 
                         try:
+                            if is_workflow_grant(inference_request.api_key):
+                                result = post_to_roboflow_api(
+                                    endpoint="inferenceproxy/sam3-pvs",
+                                    api_key=inference_request.api_key,
+                                    payload=segmentation_payload(payload),
+                                    http_errors_handlers=_SEGMENTATION_REFUSALS,
+                                )
+                                return Sam2SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}
                             if ROBOFLOW_INTERNAL_SERVICE_NAME:
                                 headers["X-Roboflow-Internal-Service-Name"] = (
@@ -4346,6 +4503,11 @@ class HttpInterface(BaseInterface):
 
                             return Sam2SegmentationResponse(**resp_json)
 
+                        except WorkflowSegmentationError as error:
+                            raise HTTPException(
+                                status_code=error.status_code,
+                                detail="Delegated segmentation refused",
+                            ) from None
                         except Exception as e:
                             # exception texts embed the request URL (and with it
                             # the resolved api_key) - redact before logging and

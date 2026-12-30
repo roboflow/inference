@@ -1308,6 +1308,18 @@ def test_run_negative_cooldown_treated_as_disabled(mock_execute: MagicMock) -> N
 # === Roboflow API authentication ===
 
 
+def test_vision_events_refuses_workflow_grant_before_sending() -> None:
+    with patch.object(v1.requests, "post") as post:
+        error, message = _send_event(
+            "https://api.example",
+            "wfgr_scoped",
+            {},
+            platform_client=_headers_client({}),
+        )
+        assert error and "Vision Events" in message and "wfgr_" not in message
+        post.assert_not_called()
+
+
 def _headers_client(headers: dict) -> MagicMock:
     """A platform client whose header builder returns `headers`."""
     platform_client = MagicMock()
@@ -1558,7 +1570,9 @@ def test_execute_vision_event_sends_value_base_units(mock_send: MagicMock) -> No
     assert sent_payload["valueBaseUnits"] == -250
 
 
-@patch("roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1._send_local_event")
+@patch(
+    "roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1._send_local_event"
+)
 def test_execute_local_event_sends_value_base_units(mock_send: MagicMock) -> None:
     mock_send.return_value = (False, "ok", "")
 
@@ -1580,7 +1594,9 @@ def test_execute_local_event_sends_value_base_units(mock_send: MagicMock) -> Non
     assert "valueBaseUnits" not in payload
 
 
-@patch("roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1._send_local_event")
+@patch(
+    "roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1._send_local_event"
+)
 def test_execute_local_event_omits_unset_value_base_units(
     mock_send: MagicMock,
 ) -> None:

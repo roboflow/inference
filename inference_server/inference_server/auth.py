@@ -25,6 +25,7 @@ from yarl import URL
 
 from inference_server import configuration, platform_http
 from inference_server.errors import AuthBackendUnavailable
+from inference_server.workflow_credentials import is_workflow_grant
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,9 @@ async def validate_api_key(
     Results are cached in-memory with TTL. Concurrent misses on the same key
     share a single upstream request (single-flight).
     """
+    if is_workflow_grant(api_key):
+        return False, None
+
     url, request_kwargs, wrapped = _lookup_request(api_key, through_secure_gateway)
     key_hash = _key_hash(api_key)
     if wrapped:

@@ -24,7 +24,6 @@ import uuid
 from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 import numpy as np
-import requests
 from pycocotools import mask as mask_utils
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
@@ -40,17 +39,17 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything3.v1_tensor
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.prompts import (
     Sam3Prompt,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+    post_segmentation,
+)
 from roboflow_workflows.core_steps.models.workload_presets import (
     REQUIRES_GPU_FOR_LOCAL_EXECUTION,
     hosted_endpoint_disabled_by_flag,
 )
 from roboflow_workflows.environment import (
-    API_BASE_URL,
     CORE_MODEL_SAM3_ENABLED,
     HOSTED_CORE_MODEL_URL,
     LOCAL_INFERENCE_API_URL,
-    ROBOFLOW_INTERNAL_SERVICE_NAME,
-    ROBOFLOW_INTERNAL_SERVICE_SECRET,
     SAM3_EXEC_MODE,
     WORKFLOWS_IMAGE_TENSOR_DEVICE,
     WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
@@ -567,7 +566,6 @@ class SegmentAnything3BlockV2(WorkflowBlock):
         mask_representation: str,
     ) -> BlockResult:
         ensure_builtin_remote_execution_allowed("SAM3 inference proxy execution")
-        endpoint = f"{API_BASE_URL}/inferenceproxy/seg-preview"
         http_prompts = _build_http_prompts(class_names, per_class_confidence)
 
         results: List[dict] = []
@@ -578,28 +576,16 @@ class SegmentAnything3BlockV2(WorkflowBlock):
                 "output_prob_thresh": confidence,
                 "nms_iou_threshold": nms_iou_threshold if apply_nms else None,
             }
-            headers = {"Content-Type": "application/json"}
-            if ROBOFLOW_INTERNAL_SERVICE_NAME:
-                headers["X-Roboflow-Internal-Service-Name"] = (
-                    ROBOFLOW_INTERNAL_SERVICE_NAME
-                )
-            if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-                headers["X-Roboflow-Internal-Service-Secret"] = (
-                    ROBOFLOW_INTERNAL_SERVICE_SECRET
-                )
-            headers = self._platform_client.build_api_headers(explicit_headers=headers)
             try:
-                response = requests.post(
-                    self._platform_client.wrap_url(
-                        f"{endpoint}?api_key={self._api_key}"
-                    ),
-                    json=payload,
-                    headers=headers,
-                    timeout=60,
+                resp_json = post_segmentation(
+                    self._platform_client,
+                    "inferenceproxy/seg-preview",
+                    self._api_key,
+                    payload,
                 )
-                response.raise_for_status()
-                resp_json = response.json()
             except Exception as exc:
+                if self._api_key and self._api_key.startswith("wfgr_"):
+                    raise
                 raise Exception(f"SAM3 request failed: {exc}")
             results.append(
                 self._build_from_polygon_response(

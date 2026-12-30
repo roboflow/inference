@@ -66,3 +66,92 @@ def test_sam3_remote_proxy_keeps_tls_verification_when_platform_verification_is_
     assert response.status_code == 200, response.text
     (call_kwargs,) = calls
     assert call_kwargs.get("verify", True) is True
+
+
+@pytest.mark.parametrize("endpoint", ["seg-preview", "sam3-pvs"])
+def test_delegated_sam3_remote_request(monkeypatch, endpoint):
+    from inference_server.legacy import router
+
+    monkeypatch.setattr(
+        "inference_server.configuration.API_BASE_URL", "https://api.example.test/"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_NAME",
+        "serverless-inference",
+    )
+    calls = []
+
+    def post(url, headers=None, **kwargs):
+        calls.append((url, headers, kwargs))
+        return SimpleNamespace(status_code=200, json=lambda: {})
+
+    monkeypatch.setattr(platform_http.requests, "post", post)
+    payload = {
+        "image": _IMAGE,
+        "source": "test",
+        "source_info": "private",
+        "output_prob_thresh": None,
+        "format": None,
+        "prompts": [],
+    }
+    router._post_sam3_remote(endpoint, payload, "wfgr_grant", dict)
+    ((url, headers, kwargs),) = calls
+    assert url == f"https://api.example.test/inferenceproxy/{endpoint}"
+    assert headers["Authorization"] == "Bearer wfgr_grant"
+    assert headers[platform_http.INTERNAL_SERVICE_SECRET_HEADER] == "internal"
+    assert headers["X-Roboflow-Internal-Service-Name"] == "serverless-inference"
+    assert kwargs["json"] == {"image": _IMAGE, "prompts": []}
+    assert kwargs["verify"] and not kwargs["allow_redirects"]
+    with pytest.raises(ValueError):
+        router._post_sam3_remote(
+            endpoint,
+            {"image": {"type": "url", "value": "https://other.example"}},
+            "wfgr_grant",
+            dict,
+        )
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,inline",
+    [
+        (400, False),
+        (400, True),
+        (401, True),
+        (402, True),
+        (403, True),
+        (404, True),
+        (423, True),
+        (429, True),
+    ],
+)
+async def test_delegated_segmentation_preserves_refusals(monkeypatch, status, inline):
+    from fastapi import HTTPException
+
+    from inference_server.legacy import router
+
+    monkeypatch.setattr(
+        "inference_server.configuration.API_BASE_URL", "https://api.example.test"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(status_code=status, text="private")
+
+    monkeypatch.setattr(platform_http.requests, "post", post)
+    image = {"type": "url", "value": "https://other.example"} if not inline else _IMAGE
+    with pytest.raises(HTTPException) as exc:
+        await router._sam3_remote(
+            "sam3-pvs", {"image": image}, "wfgr_test", dict, "Segmentation failed"
+        )
+    assert exc.value.status_code == status
+    assert exc.value.detail == "Segmentation failed"
+    assert len(calls) == int(inline)

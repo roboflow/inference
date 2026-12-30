@@ -11,12 +11,6 @@ from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.segmentation_entities import (
     Sam2SegmentationPrediction,
 )
-from roboflow_workflows.core_steps.models.foundation.segment_anything3_interactive import (
-    v1 as sam3_interactive_v1,
-)
-from roboflow_workflows.core_steps.models.foundation.segment_anything3_interactive import (
-    v1_tensor as sam3_interactive_v1_tensor,
-)
 from roboflow_workflows.core_steps.models.foundation.segment_anything3_interactive.v1 import (
     BlockManifest,
     SegmentAnything3InteractiveBlockV1,
@@ -26,6 +20,9 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything3_interacti
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything3_interactive.v1_tensor import (
     SegmentAnything3InteractiveBlockV1 as TensorSegmentAnything3InteractiveBlockV1,
+)
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common import (
+    proxy,
 )
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
@@ -679,7 +676,7 @@ def test_run_via_request_with_polygons_sends_no_format(
 ) -> None:
     block = _local_block(model_manager=mock_model_manager)
 
-    with patch.object(sam3_interactive_v1, "requests") as requests_mock:
+    with patch.object(proxy, "requests") as requests_mock:
         requests_mock.post.return_value = _proxy_response(masks=TWO_REGION_POLYGONS)
         result = block.run_via_request(
             images=[mock_workflow_image_data],
@@ -700,7 +697,7 @@ def test_run_via_request_with_rle_output_asks_the_proxy_for_rle(
     rle = _coco_rle(_two_region_mask())
     block = _local_block(model_manager=mock_model_manager)
 
-    with patch.object(sam3_interactive_v1, "requests") as requests_mock:
+    with patch.object(proxy, "requests") as requests_mock:
         requests_mock.post.return_value = _proxy_response(masks=rle)
         result = block.run_via_request(
             images=[mock_workflow_image_data],
@@ -830,7 +827,7 @@ def _run_tensor_via_polygon_proxy(
     response.json.return_value = {
         "predictions": [{"confidence": 0.95, "masks": TWO_REGION_POLYGONS}]
     }
-    with patch.object(sam3_interactive_v1_tensor, "requests") as requests_mock:
+    with patch.object(proxy, "requests") as requests_mock:
         requests_mock.post.return_value = response
         result = block.run_via_request(
             images=[workflow_image],
@@ -993,3 +990,25 @@ def _assert_rle_output_of_a_crop_is_in_root_coordinates(
         mask_utils.decode(prediction["rle_mask"]).astype(bool), root_mask
     )
     assert serialized["image"] == {"width": 50, "height": 30}
+
+
+def test_delegated_interactive_sam3_preserves_platform_refusal(
+    mock_model_manager, mock_workflow_image_data
+):
+    client = MagicMock()
+    client.post.side_effect = PermissionError("denied")
+    block = SegmentAnything3InteractiveBlockV1(
+        model_manager=mock_model_manager,
+        api_key="wfgr_test",
+        step_execution_mode=StepExecutionMode.LOCAL,
+        platform_client=client,
+    )
+    with pytest.raises(PermissionError, match="denied"):
+        block.run_via_request(
+            images=[mock_workflow_image_data],
+            points=[[150, 125]],
+            boxes=None,
+            threshold=0.0,
+            multimask_output=True,
+        )
+    client.post.assert_called_once()

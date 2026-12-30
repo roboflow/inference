@@ -134,6 +134,7 @@ def _modal_method(run_modal_session):
         return "workspace-1"
 
     namespace.update(
+        WebRTCWorkerResult=WebRTCWorkerResult,
         logger=MagicMock(),
         reuse_resolved_workspace_id_for_webrtc_request=resolve_workspace,
         usage_collector=MagicMock(),
@@ -495,3 +496,83 @@ def test_modal_workflow_id_takes_precedence_over_specification_hash(
 
     assert run.call_args.kwargs["workflow_id"] == expected
     namespace["usage_collector"]._calculate_resource_hash.assert_not_called()
+
+
+def test_modal_worker_rechecks_the_issuer_deadline_before_startup():
+    run = MagicMock()
+    method = _modal_method(run)["rtc_peer_connection_modal"]
+    request = _request()
+    request.api_key = "wfgr_example"
+    for expiry in (None, 1):
+        queue = MagicMock()
+        method(_instance(), request, queue, workflow_grant_expires_at=expiry)
+        queue.put.assert_called_once_with(
+            WebRTCWorkerResult(
+                exception_type="RoboflowAPINotAuthorizedError",
+                error_message="Stream authorization expired",
+            ).model_dump(),
+            timeout=1,
+        )
+    run.assert_not_called()
+    method(_instance(), request, MagicMock(), workflow_grant_expires_at=4_000_000_000)
+    run.assert_called_once()
+    assert request._workflow_grant_expires_at == 4_000_000_000
+
+
+def test_modal_worker_checks_its_own_usage_destination_before_startup():
+    run = MagicMock()
+    namespace = _modal_method(run)
+    namespace["usage_collector"].can_report_workflow_usage.return_value = False
+    request = _request()
+    request.api_key = "wfgr_example"
+    queue = MagicMock()
+    namespace["rtc_peer_connection_modal"](
+        _instance(), request, queue, workflow_grant_expires_at=4_000_000_000
+    )
+    queue.put.assert_called_once_with(
+        WebRTCWorkerResult(
+            exception_type="WorkflowUsageReportingUnavailable",
+            error_message="Workflow usage reporting unavailable",
+        ).model_dump(),
+        timeout=1,
+    )
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("delegated", "available"),
+    [(False, False), (False, True), (True, False), (True, True)],
+)
+def test_cpu_worker_checks_its_own_usage_destination_before_startup(
+    monkeypatch, delegated, available
+):
+    from inference.core.interfaces.webrtc_worker import cpu
+    from inference.usage_tracking.collector import usage_collector
+
+    run = AsyncMock()
+    probe = MagicMock(return_value=available)
+    monkeypatch.setattr(cpu, "_add_browser_addresses", AsyncMock(return_value="offer"))
+    monkeypatch.setattr(cpu, "init_rtc_peer_connection_with_loop", run)
+    monkeypatch.setattr(cpu, "Watchdog", MagicMock())
+    monkeypatch.setattr(cpu.os, "_exit", MagicMock())
+    monkeypatch.setattr(usage_collector, "can_report_workflow_usage", probe)
+    request = _request()
+    if delegated:
+        request.api_key = "wfgr_example"
+        assert request.bind_workflow_grant(4_000_000_000)
+    pipe = MagicMock()
+    cpu.rtc_peer_connection_process(webrtc_request=request, answer_conn=pipe)
+    assert probe.call_count == int(delegated)
+    if not delegated or available:
+        run.assert_awaited_once()
+        assert run.await_args.kwargs["webrtc_request"] is request
+        pipe.send.assert_not_called()
+        return
+    pipe.send.assert_called_once_with(
+        WebRTCWorkerResult(
+            exception_type="WorkflowUsageReportingUnavailable",
+            error_message="Workflow usage reporting unavailable",
+        )
+    )
+    pipe.close.assert_called_once()
+    run.assert_not_called()

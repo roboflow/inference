@@ -40,6 +40,10 @@ from inference_server.usage.payload_helpers import (
     zip_usage_payloads,
 )
 from inference_server.usage.queues import UNCONFIRMED, PutUnconfirmed
+from inference_server.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +311,12 @@ def send_usage_payload(
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue
+        grant = is_workflow_grant(api_key)
+        if grant and not direct_workflow_endpoint(
+            configuration.API_BASE_URL, api_usage_endpoint_url, "usage/inference"
+        ):
+            api_keys_hashes_failed.add(api_key_hash)
+            continue
         if may_post is not None and not may_post():
             api_keys_hashes_failed.add(api_key_hash)
             continue
@@ -321,10 +331,11 @@ def send_usage_payload(
             response = requests.post(
                 api_usage_endpoint_url,
                 json=complete_workflow_payloads,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=REQUEST_TIMEOUT_S,
-                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
+                allow_redirects=not grant
+                and INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception as error:
             logger.debug(REQUEST_FAILED_LOG_LINE, type(error).__name__)
@@ -337,6 +348,34 @@ def send_usage_payload(
     return api_keys_hashes_failed
 
 
+def _zip_queued_payloads(
+    usage_payloads: List[APIKeyUsage], ordinary_hashes: Optional[frozenset[APIKeyHash]]
+) -> List[APIKeyUsage]:
+    # A timed-out grant submission might already have been counted. Keep its
+    # timestamps and counters intact even when the queue compacts a full batch.
+    ordinary = []
+    delegated = []
+    for payload in usage_payloads:
+        keys = {}
+        grants = {}
+        for key, rows in payload.items():
+            can_merge = (
+                key in ordinary_hashes
+                if ordinary_hashes is not None
+                else not key.startswith("wfgr_")
+            )
+            if can_merge:
+                keys[key] = rows
+            else:
+                grants[key] = rows
+        if grants:
+            delegated.extend(zip_usage_payloads([grants]))
+        if keys:
+            ordinary.append(keys)
+    # Drain the coalesced ordinary batch before the individually retried windows.
+    return zip_usage_payloads(ordinary) + delegated
+
+
 class Delivery:
     """Moves recorded rows from the pending list to the queue and to the platform.
 
@@ -344,7 +383,7 @@ class Delivery:
     collector, the pending list, the queue, or the sender that took it from the
     queue. A stage gives a row up only after the next one confirmed it, except
     rows counted as dropped and rows counted as unconfirmed, which are not kept.
-    A sender takes from the queue only rows whose API key hash it registered;
+    A sender takes from shared storage only rows whose API key hash it registered;
     a platform that does not accept its requests defers the sender thread with
     a doubling backoff capped at ``SEND_BACKOFF_CAP_S``, the rows staying queued.
     """
@@ -448,7 +487,7 @@ class Delivery:
         return threads
 
     def register_api_key(self, api_key: APIKey) -> APIKeyHash:
-        """Remember an API key and return the hash rows carry instead of it.
+        """Return the row key, registering it only when the queue stores hashes.
 
         Args:
             api_key: API key to register.
@@ -457,17 +496,21 @@ class Delivery:
             The key itself unless hashing is enabled, otherwise its SHA-256
             hexadecimal digest without the last character.
         """
+        # Memory and Redis already carry the key in the row. Retaining a
+        # second copy here would keep every workflow grant for the process lifetime.
+        if not self._api_keys_hashing_enabled:
+            return api_key
         with self._api_keys_lock:
             api_key_hash = self._hashed_api_keys.get(api_key)
             if not api_key_hash:
-                if self._api_keys_hashing_enabled:
-                    api_key_hash = sha256_hash(api_key, length=-1)
-                else:
-                    api_key_hash = api_key
+                api_key_hash = sha256_hash(api_key, length=-1)
                 self._hashed_api_keys[api_key] = api_key_hash
         return api_key_hash
 
-    def _api_keys_by_hash(self) -> Dict[APIKeyHash, APIKey]:
+    def _api_keys_by_hash(self) -> Optional[Dict[APIKeyHash, APIKey]]:
+        """Snapshot the lookup for hashed rows. Raw rows need no lookup."""
+        if not self._api_keys_hashing_enabled:
+            return None
         with self._api_keys_lock:
             api_keys = {
                 api_key_hash: api_key
@@ -475,6 +518,17 @@ class Delivery:
             }
 
         return api_keys
+
+    def _ordinary_hashes(self) -> Optional[frozenset[APIKeyHash]]:
+        if not self._api_keys_hashing_enabled:
+            return None
+        # After a restart an unknown SQLite hash could belong to a grant.
+        with self._api_keys_lock:
+            return frozenset(
+                digest
+                for key, digest in self._hashed_api_keys.items()
+                if not key.startswith("wfgr_")
+            )
 
     def _known_hashes(self) -> Set[APIKeyHash]:
         with self._api_keys_lock:
@@ -787,7 +841,7 @@ class Delivery:
 
         dumped = self._take_raw_queue_locked()
         try:
-            merged = zip_usage_payloads(usage_payloads=[*dumped, payload])
+            merged = _zip_queued_payloads([*dumped, payload], self._ordinary_hashes())
             stored = self._put(merged) if merged else True
         except BaseException:
             self._restore_taken_queue_locked(dumped)
@@ -921,13 +975,14 @@ class Delivery:
     ) -> bool:
         """Take payloads from the queue and post them, one request per API key.
 
-        Only rows whose API key hash this delivery registered are taken when
-        the queue can tell them apart; rows of other hashes are left for the
+        In a shared queue only rows whose API key hash this delivery
+        registered are taken. Rows of other hashes are left for the
         process that serves their key. The pass is bounded: it reads as many
         batches as the queue held when it started, and stops earlier when the
         queue runs empty, an empty batch is read or ``may_start`` refuses. Rows
-        not read stay queued. The payloads read are merged into one payload
-        per execution session, streams apart from images, with additional
+        not read stay queued. Ordinary keys are merged by execution session.
+        Workflow grants keep each queued window separate so retries have
+        stable counters. Both modes split streams from images, with additional
         payloads for rows closed by the list bound. Rows the platform did not
         accept go back to the queue while ``may_start`` allows queue writes,
         otherwise to the pending list. The pass is made whatever the backoff
@@ -944,7 +999,7 @@ class Delivery:
             True when no operation was refused by ``may_start``.
         """
         gate = _SendGate(may_start or _always)
-        known_hashes = self._known_hashes()
+        known_hashes = self._known_hashes() if self._api_keys_hashing_enabled else None
         with lock_guard(self._queue_lock, deadline) as held:
             if not held:
                 return False
@@ -968,7 +1023,7 @@ class Delivery:
     ) -> None:
         unsent = payloads
         try:
-            unsent = zip_usage_payloads(usage_payloads=payloads)
+            unsent = _zip_queued_payloads(payloads, self._ordinary_hashes())
             self._post_all(unsent, gate)
         finally:
             self._return_unsent(unsent, gate, deadline)
@@ -978,13 +1033,18 @@ class Delivery:
             configuration.TELEMETRY_API_USAGE_ENDPOINT_URL
         )
         ssl_verify = ssl_verify_for_endpoint(api_usage_endpoint_url)
-        hashes_to_api_keys = self._api_keys_by_hash()
+        registered_keys = self._api_keys_by_hash()
         secret_headers = usage_secret_headers(api_usage_endpoint_url)
         extra_headers = usage_request_headers(secret_headers)
 
         accepted = False
         rejected = False
         for payload in payloads:
+            hashes_to_api_keys = (
+                registered_keys
+                if registered_keys is not None
+                else {key: key for key in payload}
+            )
             attempted = {
                 api_key_hash
                 for api_key_hash in payload

@@ -67,7 +67,7 @@ async def start_worker(
                 "Modal not installed, please install it using 'pip install modal'"
             )
         if WEBRTC_MODAL_USAGE_QUOTA_ENABLED:
-            if is_over_quota(webrtc_request.api_key):
+            if is_over_quota(webrtc_request.api_key, raise_on_error=True):
                 logger.error("API key over quota")
                 raise CreditsExceededError("API key over quota")
 

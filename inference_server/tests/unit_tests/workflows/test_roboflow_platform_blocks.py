@@ -200,6 +200,151 @@ def test_workflow_fetch_does_not_forward_the_local_api_key() -> None:
     assert get.call_args.kwargs["url"] == f"{API_URL}/ws/workflows/wf"
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+        "apiproxy/openai/decisions",
+    ],
+)
+def test_workflow_grant_authenticates_direct_platform_calls(monkeypatch, endpoint):
+    monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", " internal "
+    )
+    with requests_mock.Mocker() as calls:
+        calls.register_uri(
+            requests_mock.ANY, requests_mock.ANY, json={"workspace": "owner"}
+        )
+        if endpoint:
+            host.PLATFORM_CLIENT.post(endpoint, "wfgr_scoped")
+        else:
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("wfgr_scoped") == "owner"
+        request = calls.last_request
+        if endpoint:
+            host.PLATFORM_CLIENT.post(endpoint, "ordinary")
+        else:
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("ordinary") == "owner"
+        ordinary = calls.last_request
+    assert "wfgr_" not in request.url
+    assert request.headers["Authorization"] == "Bearer wfgr_scoped"
+    assert (
+        request.headers[host.platform_http.INTERNAL_SERVICE_SECRET_HEADER] == "internal"
+    )
+    assert ordinary.qs["api_key"] == ["ordinary"]
+    assert "Authorization" not in ordinary.headers
+    assert host.platform_http.INTERNAL_SERVICE_SECRET_HEADER not in ordinary.headers
+
+
+def test_workspace_cache_only_reuses_ordinary_keys(monkeypatch):
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    with requests_mock.Mocker() as calls:
+        calls.register_uri(
+            requests_mock.ANY, requests_mock.ANY, json={"workspace": "owner"}
+        )
+
+        for _ in range(2):
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("ordinary") == "owner"
+        assert calls.call_count == 1
+        for _ in range(2):
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("wfgr_scoped") == "owner"
+        assert calls.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+    ],
+)
+def test_workflow_grant_rejects_redirects(monkeypatch, endpoint):
+    monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    with requests_mock.Mocker() as calls:
+        calls.register_uri(
+            requests_mock.ANY,
+            requests_mock.ANY,
+            status_code=307,
+            headers={"Location": "https://other.example/"},
+            json={"workspace": "other"},
+        )
+        with pytest.raises(RoboflowAPIUnsuccessfulRequestError):
+            if endpoint:
+                host.PLATFORM_CLIENT.post(endpoint, "wfgr_redirect")
+            else:
+                host.PLATFORM_CLIENT.get_roboflow_workspace("wfgr_redirect")
+        assert calls.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {
+            "API_BASE_URL": "http://api.example",
+            "API_PROXY_BASE_URL": "http://api.example",
+        },
+        {"ROBOFLOW_API_VERIFY_SSL": False},
+        {"API_PROXY_BASE_URL": "https://api.example.other.example"},
+        {"ROBOFLOW_INTERNAL_SERVICE_SECRET": "bad\nvalue"},
+        {"ROBOFLOW_INTERNAL_SERVICE_SECRET": ""},
+    ],
+)
+def test_workflow_grant_refuses_untrusted_platform_request(monkeypatch, settings):
+    monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    for key, value in settings.items():
+        monkeypatch.setattr(host.configuration, key, value)
+    with requests_mock.Mocker() as calls:
+        with pytest.raises(RoboflowAPIConnectionError):
+            host.PLATFORM_CLIENT.post("apiproxy/openai/decisions", "wfgr_denied")
+        assert not calls.called
+
+
+def test_workflow_grant_never_enters_metadata_query():
+    with requests_mock.Mocker() as calls:
+        calls.post(requests_mock.ANY, json={})
+        with pytest.raises(host.LegacyHTTPError) as exc:
+            host.PLATFORM_CLIENT.add_custom_metadata(
+                "wfgr_scoped", "workspace", ["item"], "field", "value"
+            )
+        assert exc.value.status_code == 403
+        with pytest.raises(host.LegacyHTTPError) as exc:
+            host.PLATFORM_CLIENT.register_image_at_roboflow(
+                "wfgr_scoped", "dataset", "item", b"data", "batch"
+            )
+        assert exc.value.status_code == 403
+        assert not calls.called
+
+
+def test_workflow_grant_never_uses_gateway(monkeypatch):
+    monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    client = host.PLATFORM_CLIENT
+    monkeypatch.setattr(
+        client, "wrap_url", lambda url: f"https://gateway.example/?url={url}"
+    )
+    with requests_mock.Mocker() as calls:
+        with pytest.raises(RoboflowAPIConnectionError):
+            client.post("apiproxy/google_vision_ocr", "wfgr_blocked")
+        with pytest.raises(RoboflowAPIConnectionError):
+            client.get_roboflow_workspace("wfgr_blocked")
+        assert not calls.called
+
+
 def test_get_workspace_goes_through_headers_and_url_wrapping() -> None:
     client = _RecordingPlatformClient()
 

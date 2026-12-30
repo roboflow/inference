@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 from uuid import uuid4
 
 from inference_sdk.config import execution_id
-from inference_server import configuration
+from inference_server import configuration, platform_http
 from inference_server.usage.delivery import (
     STOP_TIMEOUT_S,
     Delivery,
@@ -35,6 +35,7 @@ from inference_server.usage.payload_helpers import (
     sha256_hash,
 )
 from inference_server.usage.queues import MemoryQueue, RedisQueue, SQLiteQueue
+from inference_server.workflow_credentials import direct_workflow_endpoint
 
 try:
     from streamvision.stream.session import stream_session_id as _stream_session_id_var
@@ -170,6 +171,27 @@ class UsageCollector:
             resolve_host_in_background=self._resolve_system_info_in_background,
             host_values=self._host_values,
             api_keys_hashing_enabled=api_keys_hashing_enabled,
+        )
+
+    def can_report_workflow_usage(self) -> bool:
+        """Check the selected queue, including fallback to in-memory delivery.
+
+        Returns:
+            Whether this worker has a reporting secret and an available destination.
+        """
+        proof = platform_http.sendable_internal_service_secret()
+        if (
+            configuration.LEGACY_OFFLINE_MODE
+            or not proof
+            or proof != configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+        ):
+            return False
+        if isinstance(self._delivery.queue, RedisQueue):
+            return self._delivery.queue.is_available()
+        return direct_workflow_endpoint(
+            configuration.API_BASE_URL,
+            platform_http.wrap_url(configuration.TELEMETRY_API_USAGE_ENDPOINT_URL),
+            "usage/inference",
         )
 
     @property

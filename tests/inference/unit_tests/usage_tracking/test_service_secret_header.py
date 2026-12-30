@@ -133,6 +133,10 @@ def test_no_secret_header_when_secret_is_blank(monkeypatch, value):
 def test_unsendable_secret_does_not_stop_plan_and_usage_requests(
     monkeypatch, caplog, value
 ):
+    # Capture exactly once even if the suite already attaches caplog locally.
+    logger = logging.getLogger("inference")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
     monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
     roboflow_api.sendable_service_secret.cache_clear()
     caplog.set_level(logging.DEBUG)
@@ -277,3 +281,46 @@ def test_refused_row_is_queued_without_the_api_key_and_sent_once_on_retry(
     (row,) = accepted
     assert (row["api_key"], row["processed_frames"]) == ("fake-api-key", 3)
     assert "api_key_hash" not in row
+
+
+@pytest.mark.parametrize("target", OTHER_URLS + [USAGE_URL + "/unexpected"])
+def test_custom_usage_destination_retains_grant_for_a_direct_retry(target):
+    queue = _sqlite_queue()
+    collector = _queued_collector(queue)
+    collector._hashed_api_keys = {"wfgr_test": sha256_hash("fake-api-key")}
+    collector._settings.api_usage_endpoint_url = target
+    with mock.patch.object(
+        requests, "post", return_value=mock.Mock(status_code=200)
+    ) as post:
+        _flush(collector)
+        post.assert_not_called()
+        assert not queue.empty()
+        collector._settings.api_usage_endpoint_url = USAGE_URL
+        _flush(collector)
+        assert queue.empty()
+        post.assert_called_once()
+        assert post.call_args.kwargs["allow_redirects"] is False
+        assert post.call_args.kwargs["verify"] is True
+
+
+def test_grant_plan_lookups_stay_on_platform():
+    plans = PlanDetails(
+        "https://other.example/usage/plan",
+        "https://other.example/webrtc_plans",
+        sqlite_cache_enabled=False,
+    )
+    with mock.patch.object(requests, "get") as get:
+        assert plans.get_api_key_plan("wfgr_test")["quota_error"] == "unavailable"
+        assert not plans.get_webrtc_plans("wfgr_test")
+        get.assert_not_called()
+        plans = PlanDetails(
+            PLAN_URL, f"{API_BASE_URL}/webrtc_plans", sqlite_cache_enabled=False
+        )
+        get.return_value.status_code = 307
+        plans.get_api_key_plan("wfgr_test")
+        plans.get_webrtc_plans("wfgr_test")
+        assert get.call_count == 2
+        assert all(
+            not call.kwargs["allow_redirects"] and call.kwargs["verify"]
+            for call in get.call_args_list
+        )

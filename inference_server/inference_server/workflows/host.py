@@ -539,6 +539,9 @@ from inference_server.platform_http import (  # noqa: E402
     _add_params_to_url,
     _platform_request,
 )
+from inference_server.workflow_credentials import (  # noqa: E402
+    workflow_service_headers,
+)
 from inference_server.workflows import definition_cache  # noqa: E402
 from inference_server.workflows.errors import (  # noqa: E402
     MalformedRoboflowAPIResponseError,
@@ -783,6 +786,24 @@ def _api_url(path: str) -> str:
     return f"{configuration.API_BASE_URL.rstrip('/')}/{path}"
 
 
+def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> dict:
+    headers = workflow_service_headers(
+        grant=grant,
+        secret=platform_http.sendable_internal_service_secret(),
+        method=method,
+        api_base_url=configuration.API_BASE_URL,
+        url=url,
+        wrapped_url=wrapped_url,
+        verify_ssl=configuration.ROBOFLOW_API_VERIFY_SSL,
+    )
+    if not headers:
+        raise RoboflowAPIConnectionError(
+            "Cannot authorize a delegated platform request."
+        )
+
+    return headers
+
+
 def collect_system_info() -> dict:
     """Platform, architecture, hostname, IP, MAC and processor, best effort.
 
@@ -837,11 +858,16 @@ class ServerRoboflowPlatformClient:
         """
         _refuse_when_offline(operation="make API requests")
         url_params: List[Tuple[str, str]] = []
-        if api_key and api_key != "local":
+        grant = api_key if api_key and api_key.startswith("wfgr_") else None
+        if api_key and api_key != "local" and not grant:
             url_params.append(("api_key", api_key))
         if params:
             url_params.extend(params)
         base_url = _api_base_url_for_endpoint(endpoint)
+        if grant and base_url.rstrip("/") != configuration.API_BASE_URL.rstrip("/"):
+            raise RoboflowAPIConnectionError(
+                "Cannot send a delegated credential to an API proxy override."
+            )
         url = _add_params_to_url(
             url=f"{base_url.rstrip('/')}/{endpoint.strip('/')}",
             params=url_params,
@@ -853,13 +879,18 @@ class ServerRoboflowPlatformClient:
             if is_api_proxy_endpoint
             else API_REQUEST_TIMEOUT_S
         )
-        headers = self.build_api_headers(
-            explicit_headers=(
-                {CLIENT_TIMEOUT_HEADER: f"{timeout:g}"}
-                if is_api_proxy_endpoint
-                else None
-            )
-        )
+        explicit_headers = {}
+        if is_api_proxy_endpoint:
+            explicit_headers[CLIENT_TIMEOUT_HEADER] = f"{timeout:g}"
+        if grant and endpoint.strip("/").startswith("inferenceproxy/"):
+            timeout = 60
+            if configuration.ROBOFLOW_INTERNAL_SERVICE_NAME:
+                explicit_headers["X-Roboflow-Internal-Service-Name"] = (
+                    configuration.ROBOFLOW_INTERNAL_SERVICE_NAME
+                )
+        if grant:
+            explicit_headers.update(_workflow_headers(grant, "POST", url, wrapped_url))
+        headers = self.build_api_headers(explicit_headers=explicit_headers)
         try:
             for attempt in range(3):
                 response = _platform_request(
@@ -868,6 +899,7 @@ class ServerRoboflowPlatformClient:
                     json=payload,
                     headers=headers,
                     timeout=timeout,
+                    allow_redirects=not grant,
                 )
                 if (
                     endpoint.strip("/") != "apiproxy/google_vision_ocr"
@@ -960,8 +992,19 @@ class ServerRoboflowPlatformClient:
         return response
 
     def get_roboflow_workspace(self, api_key: str) -> str:
+        """Resolve the public workspace identifier for a credential.
+
+        Args:
+            api_key: API key or delegated workflow credential.
+
+        Returns:
+            The authorized workspace slug.
+        """
         if not api_key:
             raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
+        if api_key.startswith("wfgr_"):
+            return self._fetch_roboflow_workspace(api_key=api_key)
+
         cache_key = sha256(api_key.encode("utf-8")).hexdigest()
         with _WORKSPACE_CACHE_LOCK:
             cached_workspace_id = _WORKSPACE_CACHE.get(cache_key)
@@ -977,17 +1020,26 @@ class ServerRoboflowPlatformClient:
         # Guarded behind the cache lookup: the legacy server's `ttl_cache`
         # still answers for an already-resolved key while OFFLINE_MODE is on.
         _refuse_when_offline(operation="fetch workspace")
-        url = _add_params_to_url(
-            url=_api_url(""), params=[("api_key", api_key), ("nocache", "true")]
-        )
+        grant = api_key if api_key.startswith("wfgr_") else None
+        params = [("nocache", "true")]
+        if not grant:
+            params.insert(0, ("api_key", api_key))
+        url = _add_params_to_url(url=_api_url(""), params=params)
 
         def _call() -> dict:
+            wrapped_url = self.wrap_url(url)
+            headers = (
+                _workflow_headers(grant, "GET", url, wrapped_url) if grant else None
+            )
             response = requests.get(
-                url=self.wrap_url(url),
-                headers=self.build_api_headers(),
+                url=wrapped_url,
+                headers=self.build_api_headers(explicit_headers=headers),
                 timeout=API_REQUEST_TIMEOUT_S,
+                allow_redirects=not grant,
                 **platform_http.tls_verification_options(),
             )
+            if grant and 300 <= response.status_code < 400:
+                raise _unsuccessful_request_error(response.status_code)
             _api_key_safe_raise_for_status(response=response)
             return response.json()
 

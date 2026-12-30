@@ -29,6 +29,10 @@ from inference_server import configuration
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.platform_http import wrap_url
 from inference_server.usage.delivery import ssl_verify_for_endpoint
+from inference_server.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 from inference_server.workflows import host as workflows_host
 
 logger = logging.getLogger(__name__)
@@ -94,11 +98,17 @@ def get_webrtc_plans(api_key: str) -> Dict[str, WebRTCPlan]:
     try:
         base_url = configuration.METRICS_COLLECTOR_BASE_URL.rstrip("/")
         url = wrap_url(f"{base_url}/webrtc_plans")
+        grant = is_workflow_grant(api_key)
+        if grant and not direct_workflow_endpoint(
+            configuration.API_BASE_URL, url, "webrtc_plans"
+        ):
+            return {}
         response = requests.get(
             url,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=WEBRTC_PLANS_REQUEST_TIMEOUT_S,
-            verify=ssl_verify_for_endpoint(url),
+            verify=grant or ssl_verify_for_endpoint(url),
+            **({"allow_redirects": False} if grant else {}),
         )
         if response.status_code != 200:
             logger.debug("WebRTC plans request answered %s", response.status_code)
@@ -264,8 +274,13 @@ def _run_modal_worker(
             configuration.WEBRTC_MODAL_APP_NAME,
             webrtc_request.session_id,
         )
+        # A pre-deployed worker without deadline support must reject the call.
+        deadline = getattr(webrtc_request, "_workflow_grant_expires_at", None)
+        options = (
+            {"workflow_grant_expires_at": deadline} if deadline is not None else {}
+        )
         function_call = worker.rtc_peer_connection_modal.spawn(
-            webrtc_request=webrtc_request, q=q
+            webrtc_request=webrtc_request, q=q, **options
         )
         answer = _wait_for_answer(q, function_call=function_call)
 

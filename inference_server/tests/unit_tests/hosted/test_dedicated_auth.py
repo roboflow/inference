@@ -91,6 +91,23 @@ def test_skip_list(client, workspace_lookup, allow_list, method, path, skipped):
     assert workspace_lookup.calls == []
 
 
+@pytest.mark.parametrize(
+    "params, headers, body",
+    [
+        ({"api_key": "ordinary"}, {}, {"api_key": "wfgr_scoped"}),
+        ({"api_key": "ordinary"}, {"Authorization": "Bearer wfgr_scoped"}, {}),
+        ({}, {"Authorization": "Bearer ordinary"}, {"api_key": "wfgr_scoped"}),
+    ],
+)
+def test_dedicated_auth_rejects_mixed_workflow_keys(
+    client, workspace_lookup, allow_list, params, headers, body
+):
+    workspace_lookup.answers = {"ordinary": (True, "ws-a")}
+    response = client.post("/workflows/run", params=params, headers=headers, json=body)
+    assert response.status_code == 401
+    assert workspace_lookup.calls == []
+
+
 def test_api_key_precedence_query_over_bearer_over_body(
     client, workspace_lookup, allow_list
 ):

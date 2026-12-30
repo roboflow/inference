@@ -395,7 +395,7 @@ def test_lookup_exception_is_swallowed_into_unavailable(
 
 
 def test_failure_log_contains_neither_the_key_nor_the_workspace(
-    assume_identity_enabled, enrichment_enabled, registry_call, caplog
+    assume_identity_enabled, enrichment_enabled, registry_call, inference_caplog
 ) -> None:
     # given
     api_key = "super-secret-key"
@@ -405,7 +405,7 @@ def test_failure_log_contains_neither_the_key_nor_the_workspace(
 
     # when
     try:
-        with caplog.at_level(
+        with inference_caplog.at_level(
             logging.DEBUG, logger=workflows_workload_metadata.logger.name
         ):
             provider.resolve_model_metadata(
@@ -416,7 +416,7 @@ def test_failure_log_contains_neither_the_key_nor_the_workspace(
 
     # then - the message text must not carry the credential or the identity it
     # was keyed under
-    logged = "\n".join(record.getMessage() for record in caplog.records)
+    logged = "\n".join(record.getMessage() for record in inference_caplog.records)
     assert "my-project/3" in logged
     assert api_key not in logged
     assert "workspace-db-a" not in logged

@@ -49,6 +49,19 @@ Override API host URL (auto-set based on environment).
 export ROBOFLOW_API_HOST="https://api.roboflow.com"
 ```
 
+**`API_BASE_URL` and `PROJECT` for delegated Workflows**
+
+For a delegated run, `API_BASE_URL` selects the HTTPS endpoint that issued
+the credential. If unset, the worker selects the regional API using
+`ROBOFLOW_REGION` and `ROBOFLOW_ENVIRONMENT`. When the environment is unset,
+`PROJECT=roboflow-platform` or no project selects production. Other project
+names select staging.
+
+Leave `ROBOFLOW_API_HOST` unset or set it to the same endpoint as the issuer.
+Delegated package lookups require service authentication and refuse a conflicting
+host, gateway routing or redirects. Ordinary API keys use the existing
+`ROBOFLOW_API_HOST` setting.
+
 ### Model Cache
 
 **`INFERENCE_HOME`**  

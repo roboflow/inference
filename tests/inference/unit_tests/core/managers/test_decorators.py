@@ -2,6 +2,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from inference.core.exceptions import RoboflowAPINotAuthorizedError
+from inference.core.managers import base as manager_base
 from inference.core.managers.base import ModelManager
 from inference.core.managers.decorators import fixed_size_cache
 from inference.core.managers.decorators.base import ModelManagerDecorator
@@ -203,3 +205,28 @@ def test_fixed_size_cache_clear_passes_disk_cache_cleanup_to_models(
     # then
     model.clear_cache.assert_called_once_with(delete_from_disk=disk_cache_cleanup)
     assert model_manager.models() == {}
+
+
+@pytest.mark.parametrize("wrapper", [None, ModelManagerDecorator, WithFixedSizeCache])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_warm_manager_checks_grants_even_when_key_checks_are_optional(
+    monkeypatch, wrapper, enabled
+):
+    manager = ModelManager(model_registry=MagicMock())
+    manager._models = {"private/1": MagicMock()}
+    if wrapper:
+        manager = wrapper(manager)
+    authorize = MagicMock(side_effect=lambda **kw: kw["api_key"] == "ordinary")
+    for module in (manager_base, fixed_size_cache):
+        monkeypatch.setattr(module, "MODELS_CACHE_AUTH_ENABLED", enabled)
+        monkeypatch.setattr(module, "OFFLINE_MODE", False)
+        monkeypatch.setattr(module, "_check_if_api_key_has_access_to_model", authorize)
+
+    manager.add_model(model_id="private/1", api_key="ordinary")
+    if not enabled:
+        authorize.assert_not_called()
+    authorize.reset_mock()
+    with pytest.raises(RoboflowAPINotAuthorizedError):
+        manager.add_model(model_id="private/1", api_key="wfgr_denied")
+    authorize.assert_called_once()
+    assert authorize.call_args.kwargs["model_id"] == "private/1"

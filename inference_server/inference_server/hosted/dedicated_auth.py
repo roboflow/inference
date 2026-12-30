@@ -20,6 +20,10 @@ from inference_server.hosted.common import (
     resolve_api_key,
     send_with_workspace_header,
 )
+from inference_server.hosted.workflow_dispatch import (
+    has_workflow_credential,
+    inspect_dispatch_body,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -117,11 +121,15 @@ class DedicatedAuthMiddleware:
             if request.declares_oversized_body:
                 raise RequestBodyTooLarge()
             api_key = await resolve_api_key(request)
+            # A route can read a different key than the one selected here.
+            fields = request.json_params
+            if inspect_dispatch_body(scope):
+                fields = await request.json(record_params=False)
         except RequestBodyTooLarge:
             response = payload_too_large_response(request)
             await response(scope, request.receive, send)
             return
-        if api_key is None:
+        if api_key is None or has_workflow_credential(scope, fields):
             response = error_response(401, UNAUTHORIZED_MESSAGE)
             await response(scope, request.receive, send)
             return

@@ -11,6 +11,7 @@ from inference.core.managers.model_load_collector import request_model_ids
 from inference.core.models.embeddings import model_cache_key
 from inference.core.models.types import PreprocessReturnMetadata
 from inference.core.roboflow_api import ModelEndpointType
+from inference.core.workflow_credentials import is_workflow_grant
 
 
 class ModelManagerDecorator(ModelManager):
@@ -77,7 +78,7 @@ class ModelManagerDecorator(ModelManager):
         cache_id = model_cache_key(
             model_id_alias or model_id, required_capabilities, output_type
         )
-        if cache_id in self:
+        if not is_workflow_grant(api_key) and cache_id in self:
             self.model_manager.record_request_metadata(
                 model_id=cache_id,
                 original_model_id=model_id,

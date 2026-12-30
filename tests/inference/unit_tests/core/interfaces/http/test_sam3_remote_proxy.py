@@ -170,3 +170,114 @@ def test_concept_segment_forwards_the_default_format(remote_client) -> None:
     (call,) = proxy.calls
     assert call["json"]["format"] == "polygon"
     assert call["json"]["nms_iou_threshold"] is None
+
+
+@pytest.mark.parametrize(
+    "route, endpoint, prompts, body",
+    [
+        ("visual_segment", "sam3-pvs", [], _visual_body(POLYGON_MASK)),
+        (
+            "concept_segment",
+            "seg-preview",
+            [{"type": "text", "text": "cat"}],
+            _concept_body(POLYGON_MASK),
+        ),
+    ],
+)
+def test_delegated_segmentation_uses_service_headers(
+    remote_client, monkeypatch, route, endpoint, prompts, body
+):
+    from inference.core import roboflow_api
+
+    client, install_proxy = remote_client
+    monkeypatch.setattr(roboflow_api, "API_BASE_URL", API_BASE_URL)
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    monkeypatch.setattr(
+        roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_NAME", "serverless-inference"
+    )
+    proxy = install_proxy(body=body)
+    response = client.post(
+        f"/sam3/{route}",
+        json={"api_key": "wfgr_test", "image": IMAGE, "prompts": prompts},
+    )
+    assert response.status_code == 200
+    (call,) = proxy.calls
+    assert call["url"] == f"{API_BASE_URL}/inferenceproxy/{endpoint}"
+    assert call["headers"]["Authorization"] == "Bearer wfgr_test"
+    assert call["headers"]["X-Roboflow-Internal-Service-Secret"] == "internal"
+    assert call["headers"]["X-Roboflow-Internal-Service-Name"] == "serverless-inference"
+    assert not call["allow_redirects"] and call["verify"]
+    assert call["json"]["image"] == IMAGE
+    assert None not in call["json"].values()
+    assert "source" not in call["json"] and "source_info" not in call["json"]
+
+
+@pytest.mark.parametrize(
+    "status,inline",
+    [
+        (400, False),
+        (400, True),
+        (401, True),
+        (402, True),
+        (403, True),
+        (404, True),
+        (423, True),
+        (429, True),
+    ],
+)
+@pytest.mark.parametrize(
+    "route,endpoint",
+    [("visual_segment", "sam3-pvs"), ("concept_segment", "seg-preview")],
+)
+def test_delegated_segmentation_preserves_refusals(
+    remote_client, monkeypatch, requests_mock, status, inline, route, endpoint
+):
+    from inference.core import roboflow_api
+
+    client, _ = remote_client
+    monkeypatch.setattr(roboflow_api, "API_BASE_URL", API_BASE_URL)
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    requests_mock.post(
+        f"{API_BASE_URL}/inferenceproxy/{endpoint}", status_code=status, text="private"
+    )
+    image = {"type": "url", "value": "https://other.example"} if not inline else IMAGE
+    body = {"api_key": "wfgr_test", "image": image}
+    if route == "concept_segment":
+        body["prompts"] = [{"type": "text", "text": "cat"}]
+    response = client.post(f"/sam3/{route}", json=body)
+    assert response.status_code == status
+    assert "private" not in response.text and "wfgr_" not in response.text
+    assert requests_mock.call_count == int(inline)
+
+
+@pytest.mark.parametrize(
+    "status,error",
+    [
+        (401, "RoboflowAPINotAuthorizedError"),
+        (402, "PaymentRequiredError"),
+        (403, "RoboflowAPIForbiddenError"),
+    ],
+)
+def test_seg_preview_workflow_keeps_typed_platform_errors(
+    monkeypatch, requests_mock, status, error
+):
+    from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+        post_segmentation,
+    )
+
+    from inference.core import roboflow_api
+    from inference.core.interfaces.roboflow_platform_client import (
+        ServerRoboflowPlatformClient,
+    )
+
+    monkeypatch.setattr(roboflow_api, "API_BASE_URL", API_BASE_URL)
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    requests_mock.post(f"{API_BASE_URL}/inferenceproxy/seg-preview", status_code=status)
+    with pytest.raises(getattr(roboflow_api, error)):
+        post_segmentation(
+            ServerRoboflowPlatformClient(),
+            "inferenceproxy/seg-preview",
+            "wfgr_test",
+            {"image": IMAGE},
+            allow_empty_on_error=True,
+        )

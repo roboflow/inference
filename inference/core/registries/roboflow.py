@@ -7,8 +7,6 @@ import stat
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple, Union
 
-from cachetools.func import ttl_cache
-
 from inference.core.cache import cache
 from inference.core.cache.lru_cache import LRUCache
 from inference.core.cache.model_artifacts import (
@@ -29,8 +27,6 @@ from inference.core.env import (
     ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES,
     CACHE_METADATA_LOCK_TIMEOUT,
     LAMBDA,
-    MODELS_CACHE_AUTH_CACHE_MAX_SIZE,
-    MODELS_CACHE_AUTH_CACHE_TTL,
     MODELS_CACHE_AUTH_ENABLED,
     OFFLINE_MODE,
     SAM3_FINE_TUNED_MODELS_ENABLED,
@@ -53,6 +49,7 @@ from inference.core.roboflow_api import (
     MODEL_VARIANT_KEY,
     PROJECT_TASK_TYPE_KEY,
     ModelEndpointType,
+    cache_ordinary_api_keys,
     get_model_metadata_from_inference_models_registry,
     get_roboflow_dataset_type,
     get_roboflow_instant_model_data,
@@ -61,6 +58,7 @@ from inference.core.roboflow_api import (
 )
 from inference.core.utils.file_system import dump_json_atomic, read_json
 from inference.core.utils.roboflow import get_model_id_chunks
+from inference.core.workflow_credentials import is_workflow_grant
 from inference.models.aliases import resolve_roboflow_model_alias
 from inference.usage_tracking.model_types import (
     normalize_model_latency_ms,
@@ -375,7 +373,7 @@ def _check_if_api_key_has_access_to_model(
     )
 
 
-@ttl_cache(ttl=MODELS_CACHE_AUTH_CACHE_TTL, maxsize=MODELS_CACHE_AUTH_CACHE_MAX_SIZE)
+@cache_ordinary_api_keys
 def _check_if_api_key_has_access_to_model_cached(
     api_key: str,
     model_id: str,
@@ -559,7 +557,7 @@ def _resolve_model_type(
         task_type, model_type = GENERIC_MODELS[dataset_id]
         return task_type, model_type, _coded_model_variant(model_id=model_id), None
 
-    if MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE:
+    if is_workflow_grant(api_key) or (MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE):
         if not _check_if_api_key_has_access_to_model(
             api_key=api_key,
             model_id=model_id,

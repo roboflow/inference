@@ -1,8 +1,9 @@
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -15,6 +16,7 @@ from inference_server.hosted.assume_identity import (
 )
 from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
 from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.usage.collector import UsageCollector
 
 UNAUTHORIZED = {"status": 401, "message": "Unauthorized api_key"}
 SERVERLESS_UNAUTHORIZED = {
@@ -850,3 +852,346 @@ def test_declared_oversized_request_is_413_before_the_usage_check(
     assert response.status_code == 413
     assert response.json() == {"message": "Request payload too large."}
     assert platform.calls == []
+
+
+def _dispatch_request():
+    return {
+        "headers": {
+            "X-Roboflow-Workflow-Dispatch": "dispatcher",
+            "X-Roboflow-Workflow-Id": "a",
+        },
+        "json": {
+            "api_key": "wfgr_example",
+            "workflow_id": "a",
+            "specification": {"steps": []},
+        },
+    }
+
+
+def _approval(**changes):
+    return _ok_payload(
+        workflowGrant={
+            "workflowId": "a",
+            "operation": "run",
+            "expiresAt": int(time.time()) + 60,
+            **changes,
+        }
+    )
+
+
+@pytest.fixture
+def dispatcher(monkeypatch, client):
+    monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
+    monkeypatch.setattr(configuration, "REDIS_HOST", None)
+    monkeypatch.setattr(
+        configuration,
+        "TELEMETRY_API_USAGE_ENDPOINT_URL",
+        f"{configuration.API_BASE_URL.rstrip('/')}/usage/inference",
+    )
+    client.app.state.usage_collector = UsageCollector()
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
+
+
+@pytest.mark.parametrize("proof", [None, "  ", "invalid\nheader", " padded "])
+def test_delegated_worker_needs_reporting_proof(client, dispatcher, monkeypatch, proof):
+    collector = client.app.state.usage_collector
+    assert collector.can_report_workflow_usage()
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", proof)
+    assert not collector.can_report_workflow_usage()
+
+
+def test_dispatch_rechecks_after_success_denial_and_expiry(
+    client, platform, dispatcher, monkeypatch
+):
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN", "token"
+    )
+    platform.answer = [
+        (200, _approval()),
+        (401, {}),
+        (200, _approval(expiresAt=int(time.time()))),
+        (402, {"error": "wfgr_example"}),
+        (200, _approval()),
+    ]
+    calls = [client.post("/workflows/run", **_dispatch_request()) for _ in range(5)]
+    assert [r.status_code for r in calls] == [200, 401, 401, 402, 200]
+    assert "wfgr_example" not in calls[3].text
+    assert calls[0].json()["workspace_db_id"] is None
+    assert calls[0].json()["enforce"] is True
+    assert json.loads(calls[0].json()["body"]) == _dispatch_request()["json"]
+    assert not serverless_auth._cache
+    assert len(platform.calls) == 5
+    for method, url, options in platform.calls:
+        assert method == "get"
+        assert url.endswith("/serverless/usage-check?nocache=true")
+        assert options["allow_redirects"] is False
+        headers = options["headers"]
+        assert headers["Authorization"] == "Bearer wfgr_example"
+        assert headers["X-Roboflow-Internal-Service-Secret"] == "issuer"
+        assert headers["X-Roboflow-Workflow-Id"] == "a"
+        assert headers["X-Roboflow-Workflow-Operation"] == "run"
+        assert "dispatcher" not in headers.values()
+
+
+@pytest.mark.parametrize(
+    "field", ["proof", "wrong", "id", "query", "bearer", "billing", "route", "method"]
+)
+def test_dispatch_denied_before_cached_success(
+    client, dispatcher, platform, monkeypatch, field
+):
+    key = ("wfgr_example", True)
+    serverless_auth._cache[key] = serverless_auth.AuthorizationCacheEntry(
+        expires_at=float("inf"), workspace_id="other", workspace_db_id="other-db"
+    )
+    request = _dispatch_request()
+    if field == "proof":
+        request["headers"].pop("X-Roboflow-Workflow-Dispatch")
+    elif field == "wrong":
+        request["headers"]["X-Roboflow-Workflow-Dispatch"] = "other"
+    elif field == "id":
+        request["json"]["workflow_id"] = "b"
+    elif field == "query":
+        request["params"] = {"api_key": "other"}
+    elif field == "bearer":
+        request["headers"]["Authorization"] = "Bearer other"
+    elif field == "billing":
+        request["params"] = {"countinference": "false", "service_secret": "dispatcher"}
+    response = client.request(
+        "GET" if field == "method" else "POST",
+        "/infer/x" if field == "route" else "/workflows/run",
+        **request,
+    )
+    assert response.status_code == 401
+    assert not platform.calls
+
+
+@pytest.mark.parametrize(
+    "status,payload,expected",
+    [
+        (200, _ok_payload(), 401),
+        (200, _approval(operation="stream"), 401),
+        (200, _approval(workflowId="b"), 401),
+        (200, {**_approval(), "workspaceId": None}, 401),
+        (200, {**_approval(), "underCap": False}, 401),
+        (200, [], 401),
+        (302, {}, 503),
+        (503, {}, 503),
+    ],
+)
+def test_dispatch_requires_issuer_approval(
+    client, platform, dispatcher, status, payload, expected
+):
+    platform.answer = (status, payload)
+    response = client.post("/workflows/run", **_dispatch_request())
+    assert response.status_code == expected
+    assert len(platform.calls) == 1
+    assert not serverless_auth._cache
+
+
+def test_dispatch_describe_checks_even_without_dynamic_blocks(
+    client, platform, workspace_lookup, dispatcher
+):
+    platform.answer = [(200, _approval(operation="describe")), (401, {})]
+    request = _dispatch_request()
+    request["params"] = {"countinference": "false", "service_secret": "dispatcher"}
+    request["json"] = {"api_key": "wfgr_example", "dynamic_blocks_definitions": []}
+    first = client.post("/workflows/blocks/describe", **request)
+    second = client.post("/workflows/blocks/describe", **request)
+    assert first.status_code == 200 and first.json()["enforce"] is False
+    assert second.status_code == 401
+    assert not workspace_lookup.calls
+    assert not serverless_auth._cache
+
+
+@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls", "usage"])
+def test_dispatch_requires_direct_authenticated_issuer(
+    client, platform, dispatcher, monkeypatch, invalid
+):
+    if invalid == "usage":
+        monkeypatch.setattr(
+            configuration,
+            "TELEMETRY_API_USAGE_ENDPOINT_URL",
+            "https://telemetry.example",
+        )
+    elif invalid == "http":
+        monkeypatch.setattr(configuration, "API_BASE_URL", "http://api.example.com")
+    elif invalid == "tls":
+        monkeypatch.setattr(configuration, "ROBOFLOW_API_VERIFY_SSL", False)
+    elif invalid == "gateway":
+        monkeypatch.setattr(
+            platform_http, "wrap_url", lambda _: "https://gateway.example"
+        )
+    else:
+        monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not platform.calls
+
+
+def test_dispatch_inspection_preserves_ordinary_key_billing(
+    client, platform, workspace_lookup, dispatcher
+):
+    platform.answer = (200, _ok_payload())
+    request = dict(
+        headers={"Authorization": "Bearer ordinary"},
+        json={"service_secret": "dispatcher", "countinference": False},
+    )
+    for _ in range(2):
+        result = client.post("/workflows/run", **request)
+        assert result.status_code == 200
+        assert result.json()["enforce"] is True
+    assert len(platform.calls) == 1
+    assert not workspace_lookup.calls
+
+
+@pytest.mark.parametrize(
+    "path,operation",
+    [
+        ("/initialise_webrtc_worker", "stream"),
+        ("/inference_pipelines/pipe-1/terminate", "terminate"),
+        ("/sam3/concept_segment", "sam3/concept_segment"),
+        ("/sam3/visual_segment", "sam3/visual_segment"),
+    ],
+)
+def test_dispatch_checks_related_operations(
+    client, platform, dispatcher, workspace_lookup, path, operation
+):
+    platform.answer = [(200, _approval(operation=operation)), (200, _approval())]
+    request = _dispatch_request()
+    if operation == "stream":
+        request["json"] = {
+            "api_key": "wfgr_example",
+            "workflow_configuration": {"workflow_specification": {"steps": []}},
+        }
+    else:
+        request["headers"]["Authorization"] = "Bearer wfgr_example"
+        request["json"] = {}
+    if operation.startswith("sam3/"):
+        request["params"] = {"countinference": "false", "service_secret": "dispatcher"}
+
+    assert client.post(path, **request).status_code == 200
+    assert client.post(path, **request).status_code == 401
+    assert not workspace_lookup.calls
+    assert not serverless_auth._cache
+
+
+def test_dispatch_rejects_hidden_grant_without_dispatch_header(client, platform):
+    request = _dispatch_request()
+    request["headers"] = {"Authorization": "Bearer ordinary"}
+    assert client.post("/workflows/run", **request).status_code == 401
+    assert not platform.calls
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "application/json",
+        "Application/JSON",
+        "application/vnd.test+json; charset=utf-8",
+        None,
+    ],
+)
+def test_serverless_dispatch_inspects_every_json_credential(
+    client, platform, media_type
+):
+    response = client.post(
+        "/workflows/run?api_key=ordinary",
+        content=json.dumps(_dispatch_request()["json"]),
+        headers={"Content-Type": media_type} if media_type else {},
+    )
+    assert response.status_code == 401
+    assert not platform.calls
+
+
+def test_dispatch_invalid_issuer_json_is_unavailable(client, dispatcher, monkeypatch):
+    def malformed():
+        raise ValueError("invalid JSON")
+
+    monkeypatch.setattr(
+        platform_http,
+        "_platform_request",
+        lambda *args, **kwargs: SimpleNamespace(status_code=200, json=malformed),
+    )
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not serverless_auth._cache
+
+
+@pytest.mark.parametrize("included", [False, True])
+def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform, included):
+    app = FastAPI()
+    router = APIRouter() if included else app
+
+    @router.post("/workflows/run")
+    async def workflow():
+        pytest.fail("A conflicting credential must not reach the workflow")
+
+    @router.post("/{dataset_id}/{version_id}")
+    async def image(request: Request):
+        return {"size": len(await request.body())}
+
+    if included:
+        app.include_router(router)
+    app.add_middleware(ServerlessAuthMiddleware)
+    platform.answer = (200, _ok_payload())
+
+    decoded = []
+    decode = serverless_auth.HostedRequest.json
+
+    async def track_json(self, *args, **kwargs):
+        decoded.append(True)
+        return await decode(self, *args, **kwargs)
+
+    monkeypatch.setattr(serverless_auth.HostedRequest, "json", track_json)
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.post(
+                "/dataset/1?api_key=ordinary",
+                headers={"Content-Type": "application/json"},
+                content=b"aW1hZ2U=",
+            )
+            assert response.json() == {"size": 8}
+        assert not decoded
+        conflict = client.post(
+            "/workflows/run?api_key=ordinary", json=_dispatch_request()["json"]
+        )
+        assert conflict.status_code == 401
+        assert len(decoded) == 1
+    assert len(platform.calls) == 1
+
+
+def test_dispatch_with_redis_does_not_use_the_local_sender(
+    client, platform, dispatcher, monkeypatch
+):
+    monkeypatch.setattr(configuration, "REDIS_HOST", "redis")
+    from unittest.mock import Mock
+
+    redis_client = Mock()
+    redis_client.ping.return_value = True
+    client.app.state.usage_collector = UsageCollector(redis_client=redis_client)
+    monkeypatch.setattr(
+        configuration, "TELEMETRY_API_USAGE_ENDPOINT_URL", "https://telemetry.example"
+    )
+    platform.answer = (200, _approval())
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
+    assert len(platform.calls) == 1
+    redis_client.ping.side_effect = ConnectionError()
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert len(platform.calls) == 1
+
+
+def test_dispatch_rechecks_the_selected_queue_after_redis_fallback(
+    client, platform, dispatcher, monkeypatch
+):
+    def unavailable():
+        raise ImportError()
+
+    monkeypatch.setattr(configuration, "REDIS_HOST", "redis")
+    monkeypatch.setattr(
+        "inference_server.usage.queues._build_redis_client", unavailable
+    )
+    monkeypatch.setattr(
+        configuration, "TELEMETRY_API_USAGE_ENDPOINT_URL", "https://telemetry.example"
+    )
+    client.app.state.usage_collector = UsageCollector()
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not platform.calls

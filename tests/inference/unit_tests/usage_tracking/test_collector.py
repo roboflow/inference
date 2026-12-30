@@ -16,7 +16,7 @@ import pytest
 import requests
 
 from inference.core import roboflow_api
-from inference.core.env import LAMBDA
+from inference.core.env import API_BASE_URL, LAMBDA
 from inference.core.exceptions import (
     RoboflowAPIForbiddenError,
     RoboflowAPINotAuthorizedError,
@@ -47,6 +47,9 @@ from inference.usage_tracking.payload_helpers import (
     sha256_hash,
     zip_usage_payloads,
 )
+from inference.usage_tracking.plan_details import PlanDetails
+from inference.usage_tracking.redis_queue import RedisQueue
+from inference.usage_tracking.sqlite_queue import SQLiteQueue
 from inference_sdk.config import outbound_service_secret
 from inference_sdk.http.errors import HTTPCallErrorError
 
@@ -83,6 +86,145 @@ def inherited_suppression():
         yield
     finally:
         usage_billing_suppressed.reset(token)
+
+
+@pytest.fixture
+def memory_collector(usage_collector_with_mocked_threads):
+    collector = usage_collector_with_mocked_threads
+    collector._queue = Queue()
+    collector._api_keys_hashing_enabled = False
+    collector._system_info = {
+        "hostname": "host",
+        "ip_address_hash": "ip",
+        "is_gpu_available": False,
+    }
+    collector._plan_details = PlanDetails(
+        api_plan_endpoint_url="https://example.com/plan",
+        webrtc_plans_endpoint_url="https://example.com/webrtc_plans",
+        sqlite_cache_enabled=False,
+    )
+    return collector
+
+
+@pytest.mark.parametrize(
+    "capacity", [10, 1, None], ids=["flush", "queue-full", "sqlite"]
+)
+def test_workflow_grants_keep_retry_rows_separate_until_accepted(
+    memory_collector, capacity, tmp_path, monkeypatch
+):
+    collector = memory_collector
+    # The global fixture disables real telemetry via an HTTP discard endpoint.
+    # These patched requests exercise the direct HTTPS path.
+    monkeypatch.setattr(
+        collector._settings, "api_usage_endpoint_url", f"{API_BASE_URL}/usage/inference"
+    )
+    collector._plan_details._api_plan_endpoint_url = f"{API_BASE_URL}/usage/plan"
+    db_file = tmp_path / "usage.db"
+    if capacity is None:
+        collector._queue = SQLiteQueue(db_file_path=str(db_file))
+        collector._api_keys_hashing_enabled = True
+    else:
+        collector._queue.maxsize = capacity
+    attempts = []
+    delegated = []
+
+    def record(key, frames):
+        collector.record_usage(
+            source="",
+            category="workflows",
+            resource_id="test-workflow",
+            resource_details={"billable": True},
+            api_key=key,
+            frames=frames,
+            execution_duration=frames / 8,
+        )
+
+    def post(url, **kwargs):
+        (row,) = kwargs["json"]
+        key = row["api_key"]
+        attempts.append(
+            (
+                kwargs["headers"]["Authorization"],
+                row["processed_frames"],
+                row["enterprise"],
+            )
+        )
+        if key == "wfgr_pending" and row["processed_frames"] == 2:
+            record(key, 3)  # The next window starts before this one is accepted.
+        if key == "wfgr_retry":
+            delegated.append(row)
+            if len(delegated) == 1:
+                raise requests.Timeout()
+        if key == "ordinary-key" and row["processed_frames"] == 1:
+            return mock.Mock(status_code=500)
+        return mock.Mock(status_code=200)
+
+    record("ordinary-key", 1)
+    record("wfgr_pending", 2)
+    record("wfgr_retry", 7)
+    with mock.patch.object(requests, "get") as plan, mock.patch.object(
+        requests, "post", side_effect=post
+    ):
+        plan.return_value.status_code = 200
+        plan.return_value.json.return_value = {"is_enterprise": False}
+        collector.push_usage_payloads()
+        if capacity is None:
+            stored = db_file.read_bytes()
+            assert b"wfgr_" not in stored
+            assert sha256_hash("wfgr_retry", length=-1).encode() in stored
+        record("wfgr_retry", 4)
+        record("ordinary-key", 5)
+        collector.push_usage_payloads()
+
+    # A backlog of grant retries must not jump ahead of the ordinary report.
+    assert attempts[0][0] == "Bearer ordinary-key"
+    assert sorted(attempts) == [
+        ("Bearer ordinary-key", 1, False),
+        ("Bearer ordinary-key", 6, False),
+        ("Bearer wfgr_pending", 2, False),
+        ("Bearer wfgr_pending", 3, False),
+        ("Bearer wfgr_retry", 4, False),
+        ("Bearer wfgr_retry", 7, False),
+        ("Bearer wfgr_retry", 7, False),
+    ]
+    first, retry, fresh = delegated
+    assert retry == first
+    assert fresh["exec_session_id"] == first["exec_session_id"]
+    assert fresh["execution_duration"] == 0.5
+    assert collector._queue.empty()
+    assert not collector._usage
+    if capacity is not None:
+        assert not collector._hashed_api_keys
+    assert set(collector._resource_details) == {"ordinary-key"}
+    assert set(collector._plan_details.api_keys_plans) == {
+        sha256_hash("ordinary-key", length=-1)
+    }
+
+
+def test_redis_handoff_does_not_retain_workflow_grants(memory_collector):
+    redis_cache = mock.Mock()
+    pipeline = redis_cache.client.pipeline.return_value
+    pipeline.execute.return_value = [True, True]
+    memory_collector._queue = RedisQueue(redis_cache=redis_cache)
+    memory_collector.record_usage(
+        source="", category="workflows", resource_id="test", api_key="wfgr_redis"
+    )
+    memory_collector.push_usage_payloads()
+
+    payload = json.loads(pipeline.set.call_args.kwargs["value"])
+    assert set(payload) == {"wfgr_redis"}
+    assert not memory_collector._hashed_api_keys
+
+
+def test_redis_errors_do_not_log_workflow_grants():
+    redis_cache = mock.Mock()
+    redis_cache.client.pipeline.side_effect = RuntimeError("wfgr_test")
+    queue = RedisQueue(redis_cache=redis_cache)
+    with mock.patch("inference.usage_tracking.redis_queue.logger.error") as error:
+        queue.put({"wfgr_test": object()})
+        queue.put({"wfgr_test": {}})
+    assert error.call_count == 2
+    assert "wfgr_test" not in str(error.call_args_list)
 
 
 def test_create_empty_usage_dict(usage_collector_with_mocked_threads):
@@ -3071,8 +3213,19 @@ def test_send_usage_payload_retries_401_that_does_not_name_the_credential(
     assert warnings.records == []
 
 
+@pytest.mark.parametrize("sqlite", [False, True], ids=["memory", "sqlite"])
+@pytest.mark.parametrize(
+    ("revoked", "transient"),
+    [("revoked-api-key", "transient-api-key"), ("wfgr_revoked", "wfgr_transient")],
+    ids=["ordinary", "workflow"],
+)
 def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures(
-    usage_collector_with_mocked_threads,
+    memory_collector,
+    tmp_path,
+    monkeypatch,
+    sqlite,
+    revoked,
+    transient,
 ):
     """Regression: a payload recorded under a revoked API key used to be
     re-enqueued after every 401, so the process POSTed it to the usage endpoint
@@ -3080,9 +3233,14 @@ def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures
     go back on the queue.
     """
     # given
-    collector = usage_collector_with_mocked_threads
-    collector._queue = Queue()
-    for api_key in ("revoked-api-key", "transient-api-key"):
+    collector = memory_collector
+    monkeypatch.setattr(
+        collector._settings, "api_usage_endpoint_url", f"{API_BASE_URL}/usage/inference"
+    )
+    if sqlite:
+        collector._queue = SQLiteQueue(db_file_path=str(tmp_path / "usage.db"))
+        collector._api_keys_hashing_enabled = True
+    for api_key in (revoked, transient):
         collector.record_usage(
             source="test",
             category="model",
@@ -3090,9 +3248,7 @@ def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures
             api_key=api_key,
             resource_id="model-1",
         )
-    revoked_hash = collector._hashed_api_keys["revoked-api-key"]
-    transient_hash = collector._hashed_api_keys["transient-api-key"]
-    statuses = {"revoked-api-key": 401, "transient-api-key": 503}
+    statuses = {revoked: 401, transient: 503}
 
     def post(*args, headers, **kwargs):
         api_key = headers["Authorization"].removeprefix("Bearer ")
@@ -3116,11 +3272,13 @@ def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures
     sent_keys = [
         call.kwargs["headers"]["Authorization"] for call in post_mock.call_args_list
     ]
-    assert sent_keys.count("Bearer revoked-api-key") == 1
-    assert sent_keys.count("Bearer transient-api-key") == 2
+    assert sent_keys.count(f"Bearer {revoked}") == 1
+    assert sent_keys.count(f"Bearer {transient}") == 2
     requeued = collector._dump_usage_queue_with_lock()
-    assert [set(payload) for payload in requeued] == [{transient_hash}]
-    assert revoked_hash not in requeued[0]
+    expected = sha256_hash(transient, length=-1) if sqlite else transient
+    assert [set(payload) for payload in requeued] == [{expected}]
+    if not sqlite:
+        assert not collector._hashed_api_keys
 
 
 def test_record_usage_accumulates_megapixel_buckets(

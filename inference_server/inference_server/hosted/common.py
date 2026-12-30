@@ -95,7 +95,15 @@ class HostedRequest:
     def json_params(self) -> Dict[str, Any]:
         return self._json_params or {}
 
-    async def json(self) -> Dict[str, Any]:
+    async def json(self, *, record_params: bool = True) -> Dict[str, Any]:
+        """Read the body once, optionally keeping the fields for billing intent.
+
+        Args:
+            record_params: Disable for inspection after a header or query key won.
+
+        Returns:
+            Parsed object fields, or an empty mapping for invalid input.
+        """
         if self._json_params is not None:
             return self._json_params
 
@@ -104,9 +112,11 @@ class HostedRequest:
             parsed = json.loads(body)
         except ValueError:
             parsed = None
-        self._json_params = parsed if isinstance(parsed, dict) else {}
+        fields = parsed if isinstance(parsed, dict) else {}
+        if record_params:
+            self._json_params = fields
 
-        return self._json_params
+        return fields
 
     async def _read_body(self) -> bytes:
         if self._body is not None:

@@ -1002,6 +1002,31 @@ async def init_rtc_peer_connection_with_loop(
 ) -> RTCPeerConnectionWithLoop:
     _quiet_turn_bind_failures(asyncio.get_running_loop())
 
+    async def reject_expired_grant():
+        # A stalled answer queue must not stall session cleanup too.
+        try:
+            async with asyncio.timeout(1):
+                await _deliver_answer(
+                    send_answer,
+                    WebRTCWorkerResult(
+                        exception_type=RoboflowAPINotAuthorizedError.__name__,
+                        error_message="Stream authorization expired",
+                    ),
+                )
+        except TimeoutError:
+            logger.warning("Could not deliver the stream expiration notice in time")
+
+    # A queued worker may start after the HTTP server checked authorization.
+    expires_at = getattr(webrtc_request, "_workflow_grant_expires_at", None)
+    if webrtc_request.api_key and webrtc_request.api_key.startswith("wfgr_"):
+        now = time.time()
+        if expires_at is None or expires_at <= now:
+            await reject_expired_grant()
+            return
+
+        # Enforce the shorter processing limit even when no frames arrive.
+        expires_at = min(expires_at, now + webrtc_request.processing_timeout)
+
     logger.info(
         "=" * 60 + "\n"
         "[WEBRTC_SESSION] STARTING NEW SESSION\n"
@@ -1049,6 +1074,15 @@ async def init_rtc_peer_connection_with_loop(
             )
         except (TypeError, ValueError):
             pass
+
+    if expires_at is not None:
+        # Leave time for graceful media shutdown before the absolute cutoff.
+        grant_limit = datetime.datetime.now() + datetime.timedelta(
+            seconds=expires_at - time.time() - max(0, shutdown_reserve)
+        )
+        if termination_date is None or grant_limit < termination_date:
+            termination_date = grant_limit
+
     if webrtc_request.stream_output is None:
         stream_mode = StreamOutputMode.AUTO_DETECT
         stream_field = None
@@ -1204,6 +1238,10 @@ async def init_rtc_peer_connection_with_loop(
     player: Optional[MediaPlayer] = None
     processing_tasks = []
     try:
+        if expires_at is not None and expires_at <= time.time():
+            await reject_expired_grant()
+            return
+
         peer_connection = RTCPeerConnectionWithLoop(
             configuration=_build_rtc_configuration(
                 webrtc_config=webrtc_request.webrtc_config
@@ -1480,35 +1518,57 @@ async def init_rtc_peer_connection_with_loop(
 
             video_processor.data_channel = channel
 
-        await peer_connection.setRemoteDescription(
-            RTCSessionDescription(
-                sdp=webrtc_request.webrtc_offer.sdp,
-                type=webrtc_request.webrtc_offer.type,
-            )
-        )
-        answer = await peer_connection.createAnswer()
-        await peer_connection.setLocalDescription(answer)
+        # Frame checks alone cannot close an idle peer or stalled negotiation.
+        remaining = expires_at - time.time() if expires_at is not None else None
+        if remaining is not None and remaining <= 0:
+            await reject_expired_grant()
+            return
 
-        await _wait_ice_complete(peer_connection, timeout=2.0)
+        cutoff = asyncio.timeout(remaining)
+        answered = False
+        try:
+            async with cutoff:
+                await peer_connection.setRemoteDescription(
+                    RTCSessionDescription(
+                        sdp=webrtc_request.webrtc_offer.sdp,
+                        type=webrtc_request.webrtc_offer.type,
+                    )
+                )
+                answer = await peer_connection.createAnswer()
+                await peer_connection.setLocalDescription(answer)
 
-        logger.info(
-            "Initialized RTC peer connection with loop (status: %s), sending answer",
-            peer_connection.connectionState,
-        )
+                await _wait_ice_complete(peer_connection, timeout=2.0)
 
-        await _deliver_answer(
-            send_answer,
-            WebRTCWorkerResult(
-                answer={
-                    "type": peer_connection.localDescription.type,
-                    "sdp": peer_connection.localDescription.sdp,
-                },
-            ),
-        )
+                logger.info(
+                    "Initialized RTC peer connection with loop (status: %s), sending answer",
+                    peer_connection.connectionState,
+                )
 
-        logger.info("Answer sent, waiting for termination event")
-        await terminate_event.wait()
-        logger.info("Termination event received, closing WebRTC connection")
+                if expires_at is None or expires_at > time.time():
+                    await _deliver_answer(
+                        send_answer,
+                        WebRTCWorkerResult(
+                            answer={
+                                "type": peer_connection.localDescription.type,
+                                "sdp": peer_connection.localDescription.sdp,
+                            },
+                        ),
+                    )
+                    answered = True
+                    # A transport may complete the write as its timeout fires.
+                    if cutoff.expired():
+                        return
+
+                    logger.info("Answer sent, waiting for termination event")
+                    await terminate_event.wait()
+                    logger.info("Termination event received, closing WebRTC connection")
+        except TimeoutError:
+            if not cutoff.expired():
+                raise
+
+        # If the deadline cancelled the SDP write, the caller still needs a result.
+        if not answered:
+            await reject_expired_grant()
     finally:
         for task in processing_tasks:
             task.cancel()

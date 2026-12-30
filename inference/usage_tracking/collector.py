@@ -27,6 +27,7 @@ from uuid import uuid4
 from typing_extensions import ParamSpec
 
 from inference.core.env import (
+    API_BASE_URL,
     API_KEY,
     DEDICATED_DEPLOYMENT_ID,
     DEVICE_ID,
@@ -44,8 +45,13 @@ from inference.core.logger import logger
 from inference.core.roboflow_api import (
     assume_identity_authorised_workspace_db_id,
     build_roboflow_api_headers,
+    sendable_service_secret,
 )
 from inference.core.version import __version__ as inference_version
+from inference.core.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 
 try:
     from inference_sdk.config import (
@@ -120,6 +126,34 @@ UNKNOWN_ERROR_TYPE = "unknown"
 ERROR_TYPE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 ERROR_STATUS_CODE_KEY = "error_status_code"
 ERROR_TYPE_KEY = "error_type"
+
+
+def _zip_queued_payloads(
+    usage_payloads: List[APIKeyUsage], ordinary_hashes: Optional[frozenset[APIKeyHash]]
+) -> List[APIKeyUsage]:
+    # A timed-out grant submission might already have been counted. Keep its
+    # timestamps and counters intact even when the queue compacts a full batch.
+    ordinary = []
+    delegated = []
+    for payload in usage_payloads:
+        keys = {}
+        grants = {}
+        for key, rows in payload.items():
+            can_merge = (
+                key in ordinary_hashes
+                if ordinary_hashes is not None
+                else not is_workflow_grant(key)
+            )
+            if can_merge:
+                keys[key] = rows
+            else:
+                grants[key] = rows
+        if grants:
+            delegated.extend(zip_usage_payloads([grants]))
+        if keys:
+            ordinary.append(keys)
+    # Drain the coalesced ordinary batch before the individually retried windows.
+    return zip_usage_payloads(ordinary) + delegated
 
 
 def _platform_refused_the_credential(error: Exception) -> bool:
@@ -239,6 +273,23 @@ class UsageCollector:
 
         atexit.register(self._cleanup)
 
+    def can_report_workflow_usage(self) -> bool:
+        """Check direct delivery before admitting a billable workflow.
+
+        Returns:
+            Whether the worker has a reporting secret and an available destination.
+            Optional plan metadata is checked separately by the quota watchdog.
+        """
+        # Workers can be deployed separately from the server that approved the run.
+        proof = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+        if OFFLINE_MODE or not proof or proof != ROBOFLOW_INTERNAL_SERVICE_SECRET:
+            return False
+        if isinstance(self._queue, RedisQueue):
+            return self._queue.is_available()
+        return direct_workflow_endpoint(
+            API_BASE_URL, self._settings.api_usage_endpoint_url, "usage/inference"
+        )
+
     @staticmethod
     def empty_usage_dict(exec_session_id: str) -> APIKeyUsage:
         usage_dict = {
@@ -293,16 +344,14 @@ class UsageCollector:
         return usage_payloads
 
     def _calculate_api_key_hash(self, api_key: APIKey) -> APIKeyHash:
-        api_key_hash = ""
-        if not api_key:
-            api_key = API_KEY
-        if api_key:
-            api_key_hash = self._hashed_api_keys.get(api_key)
-            if not api_key_hash:
-                if self._api_keys_hashing_enabled:
-                    api_key_hash = sha256_hash(api_key, length=-1)
-                else:
-                    api_key_hash = api_key
+        api_key = api_key or API_KEY or ""
+        # Memory and Redis rows already carry the key. Only SQLite needs a
+        # process-local lookup to recover the credential from the stored hash.
+        if not api_key or not self._api_keys_hashing_enabled:
+            return api_key
+        api_key_hash = self._hashed_api_keys.get(api_key)
+        if not api_key_hash:
+            api_key_hash = sha256_hash(api_key, length=-1)
             self._hashed_api_keys[api_key] = api_key_hash
         return api_key_hash
 
@@ -450,6 +499,16 @@ class UsageCollector:
             usage_key = f"{usage_key}:{stream_session_id}"
         return usage_key
 
+    def _ordinary_hashes(self) -> Optional[frozenset[APIKeyHash]]:
+        if not self._api_keys_hashing_enabled:
+            return None
+        # After a restart an unknown SQLite hash could belong to a grant.
+        return frozenset(
+            digest
+            for key, digest in self._hashed_api_keys.copy().items()
+            if not is_workflow_grant(key)
+        )
+
     def _enqueue_payload(self, payload: UsagePayload):
         logger.debug("Enqueuing usage payload")
         if not payload:
@@ -460,8 +519,8 @@ class UsageCollector:
             else:
                 usage_payloads = self._dump_usage_queue_no_lock()
                 usage_payloads.append(payload)
-                merged_usage_payloads = zip_usage_payloads(
-                    usage_payloads=usage_payloads,
+                merged_usage_payloads = _zip_queued_payloads(
+                    usage_payloads, self._ordinary_hashes()
                 )
                 # Distinct sessions may not compress below the queue capacity.
                 # Keep the merged payloads in one slot so enqueueing cannot
@@ -475,20 +534,25 @@ class UsageCollector:
         resource_id: str = "",
         api_key: str = "",
     ):
-        """Cache resource metadata without per-call origins or batch billing.
+        """Cache reusable resource metadata for ordinary API keys.
+
+        Workflow grants keep metadata on the usage row only. Origins and batch
+        billing details also remain specific to each call.
 
         Args:
             category: Usage category owning the resource.
             resource_details: Metadata to cache; the caller's mapping is unchanged.
             resource_id: Resource identifier, derived from cacheable metadata
                 when omitted.
-            api_key: API key whose resource metadata is cached.
+            api_key: Credential for the resource. Workflow grants skip this cache.
 
         Raises:
             ValueError: The usage category is empty.
         """
         if not category:
             raise ValueError("Category is compulsory when recording resource details.")
+        if is_workflow_grant(api_key):
+            return
         if not resource_details or not isinstance(resource_details, dict):
             logger.debug(
                 "Tried to record non-dict resource details, '%s'", resource_details
@@ -819,9 +883,7 @@ class UsageCollector:
         usage_payloads = self._dump_usage_queue_with_lock()
         if not usage_payloads:
             return
-        merged_payloads: APIKeyUsage = zip_usage_payloads(
-            usage_payloads=usage_payloads,
-        )
+        merged_payloads = _zip_queued_payloads(usage_payloads, self._ordinary_hashes())
         self._offload_to_api(payloads=merged_payloads)
 
     def _offload_to_api(self, payloads: List[APIKeyUsage]):
@@ -832,9 +894,13 @@ class UsageCollector:
             self._settings.api_usage_endpoint_url
         )
 
-        hashes_to_api_keys = dict(a[::-1] for a in self._hashed_api_keys.items())
+        hashes_to_api_keys = {
+            key_hash: key for key, key_hash in self._hashed_api_keys.copy().items()
+        }
 
         for payload in payloads:
+            if not self._api_keys_hashing_enabled:
+                hashes_to_api_keys = {key: key for key in payload}
             for api_key_hash, resource_payloads in payload.items():
                 if api_key_hash not in hashes_to_api_keys:
                     logger.debug(
@@ -842,6 +908,15 @@ class UsageCollector:
                     )
                     continue
                 api_key = hashes_to_api_keys[api_key_hash]
+                if is_workflow_grant(api_key) and not direct_workflow_endpoint(
+                    API_BASE_URL,
+                    self._settings.api_usage_endpoint_url,
+                    "usage/inference",
+                ):
+                    # Leave this row unresolved for retry. Other keys in the
+                    # same flush retain their configured telemetry endpoint.
+                    del hashes_to_api_keys[api_key_hash]
+                    continue
                 api_key_plan_details = self._plan_details.get_api_key_plan(
                     api_key=api_key
                 )
@@ -862,8 +937,8 @@ class UsageCollector:
             )
             if api_keys_hashes_failed:
                 logger.debug(
-                    "Failed to send usage following usage payloads: %s",
-                    api_keys_hashes_failed,
+                    "Failed to send usage for %s API keys",
+                    len(api_keys_hashes_failed),
                 )
             for api_key_hash in list(payload.keys()):
                 if api_key_hash not in api_keys_hashes_failed:

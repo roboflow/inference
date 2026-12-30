@@ -468,6 +468,18 @@ class RedisQueue:
         self._increment: int = 0
         self._lock: Lock = Lock()
 
+    def is_available(self) -> bool:
+        """Probe the selected client before accepting a billable workflow.
+
+        Returns:
+            Whether Redis answers now. Delivery can still fail after admission.
+        """
+        try:
+            return self._redis_client.ping() is True
+        except Exception as error:
+            logger.warning("Usage queue unavailable: %s", type(error).__name__)
+            return False
+
     def put(self, payload: Any) -> Union[bool, PutUnconfirmed]:
         """Store one payload with a single attempt; it is never retried.
 

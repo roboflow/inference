@@ -1,16 +1,20 @@
 import asyncio
 import sys
 import threading
+import time
 import uuid
 from contextvars import ContextVar
 from queue import Empty
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from inference_server import configuration
+from inference_server import configuration, platform_http
+from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
 from inference_server.legacy.errors import MIN_REDACTED_VALUE_LENGTH
+from inference_server.webrtc_worker import router as worker_router
 from inference_server.webrtc_worker.router import include_webrtc_worker_router
 from inference_server.workflows.errors import WorkspaceLoadError
 from tests.unit_tests.webrtc_worker.test_modal_worker import (
@@ -39,6 +43,8 @@ REPORTED_FAILURES = {
         "to learn how to retrieve one.",
     ),
     "NotImplementedError": WORKER_FAILED,
+    "RoboflowAPIConnectionError": WORKER_FAILED,
+    "WorkflowUsageReportingUnavailable": (503, "Workflow usage reporting unavailable."),
     "RoboflowAPINotAuthorizedError": (
         401,
         "Unauthorized access to roboflow API - check API key and make sure the key "
@@ -102,6 +108,61 @@ def client(platform):
     app.add_middleware(_RequestValueMiddleware)
 
     return TestClient(app, base_url=SERVER_URL, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("expires_during_startup", [False, True])
+def test_delegated_stream_passes_issuer_deadline_to_worker(
+    monkeypatch, platform, expires_during_startup
+):
+    app = FastAPI()
+    include_webrtc_worker_router(app)
+    app.add_middleware(ServerlessAuthMiddleware)
+    monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
+    expiry = int(time.time()) + 60
+    approval = {
+        "workspace": "resolved-workspace",
+        "workspaceId": "db-1",
+        "underCap": True,
+        "workflowGrant": {
+            "workflowId": "workflow-a",
+            "operation": "stream",
+            "expiresAt": expiry,
+        },
+    }
+    monkeypatch.setattr(
+        platform_http,
+        "_platform_request",
+        lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: approval),
+    )
+    payload = request_payload(
+        api_key="wfgr_example",
+        processing_timeout=None,
+        processing_session_started="2099-01-01T00:00:00",
+        _workflow_grant_expires_at=expiry + 3600,
+    )
+    headers = {
+        "X-Roboflow-Workflow-Dispatch": "dispatcher",
+        "X-Roboflow-Workflow-Id": "workflow-a",
+    }
+
+    if expires_during_startup:
+        platform.modal.on_spawn = lambda: monkeypatch.setattr(
+            worker_router, "time", SimpleNamespace(time=lambda: expiry)
+        )
+
+    with TestClient(app) as client:
+        response = client.post(PATH, json=payload, headers=headers)
+
+    if expires_during_startup:
+        assert response.status_code == 401
+        assert "sdp" not in response.json()
+    else:
+        assert response.status_code == 200
+        assert response.json()["sdp"] == "answer-sdp"
+    assert platform.spawned_request._workflow_grant_expires_at == expiry
+    assert platform.spawned_request.processing_session_started is None
+    assert platform.spawned_request.processing_timeout == 3600
 
 
 def test_success_answers_the_worker_offer(client, platform):

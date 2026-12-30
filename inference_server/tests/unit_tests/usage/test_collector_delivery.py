@@ -8,11 +8,13 @@ from queue import Queue
 from unittest import mock
 
 import pytest
+import requests
 
 from inference_server import configuration
 from inference_server.usage import collector as collector_module
 from inference_server.usage import delivery as delivery_module
 from inference_server.usage.collector import UsageCollector
+from inference_server.usage.payload_helpers import sha256_hash
 from inference_server.usage.queues import RedisQueue
 from tests.unit_tests.usage.conftest import SYSTEM_INFO
 from tests.unit_tests.usage.test_collector import (
@@ -183,6 +185,72 @@ def test_rows_recorded_before_the_host_is_known_carry_the_real_values_when_sent(
     assert {row["ip_address_hash"] for row in rows} == {"ab12c"}
 
 
+@pytest.mark.parametrize(
+    "capacity", [10, 1, None], ids=["flush", "queue-full", "sqlite"]
+)
+def test_workflow_grants_keep_retry_rows_separate_until_accepted(
+    collector, capacity, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(configuration, "API_BASE_URL", "https://api.example.com")
+    db_file = tmp_path / "usage.db"
+    if capacity is None:
+        monkeypatch.setattr(configuration, "TELEMETRY_USE_PERSISTENT_QUEUE", True)
+        collector = UsageCollector(sqlite_db_file_path=db_file)
+        collector._system_info = dict(SYSTEM_INFO)
+    else:
+        collector._delivery.queue.maxsize = capacity
+    attempts = []
+    delegated = []
+
+    def post(url, **kwargs):
+        (row,) = kwargs["json"]
+        key = row["api_key"]
+        frames = row["processed_frames"]
+        attempts.append((kwargs["headers"]["Authorization"], frames))
+        if key == "wfgr_pending" and frames == 2:
+            record(collector, api_key=key, frames=3)
+        if key == "wfgr_retry":
+            delegated.append(row)
+            if len(delegated) == 1:
+                raise requests.Timeout()
+        if key == "ordinary-key" and frames == 1:
+            return mock.Mock(status_code=500)
+        return mock.Mock(status_code=200)
+
+    record(collector, api_key="ordinary-key", frames=1)
+    record(collector, api_key="wfgr_pending", frames=2)
+    record(collector, api_key="wfgr_retry", frames=7, execution_duration=0.875)
+    with mock.patch(POST, side_effect=post):
+        collector.flush()
+        if capacity is None:
+            stored = db_file.read_bytes()
+            assert b"wfgr_" not in stored
+            assert sha256_hash("wfgr_retry", length=-1).encode() in stored
+        record(collector, api_key="wfgr_retry", frames=4)
+        record(collector, api_key="ordinary-key", frames=5)
+        collector.flush()
+
+    # A backlog of grant retries must not jump ahead of the ordinary report.
+    assert attempts[0][0] == "Bearer ordinary-key"
+    assert sorted(attempts) == [
+        ("Bearer ordinary-key", 1),
+        ("Bearer ordinary-key", 6),
+        ("Bearer wfgr_pending", 2),
+        ("Bearer wfgr_pending", 3),
+        ("Bearer wfgr_retry", 4),
+        ("Bearer wfgr_retry", 7),
+        ("Bearer wfgr_retry", 7),
+    ]
+    first, retry, fresh = delegated
+    assert retry == first
+    assert fresh["exec_session_id"] == first["exec_session_id"]
+    assert fresh["execution_duration"] == 0.5
+    assert collector._delivery.queue.empty()
+    assert not collector._usage
+    if capacity is not None:
+        assert not collector._delivery._hashed_api_keys
+
+
 def test_rows_written_to_redis_carry_the_real_host_values(monkeypatch):
     monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
     monkeypatch.setattr(configuration, "REDIS_HOST", "redis.local")
@@ -193,11 +261,13 @@ def test_rows_written_to_redis_carry_the_real_host_values(monkeypatch):
     with mock.patch.object(
         UsageCollector, "system_info", return_value=dict(SYSTEM_INFO)
     ):
-        record(usage_collector)
+        record(usage_collector, api_key="wfgr_redis")
         usage_collector.record_system_info()
         usage_collector.flush()
 
     stored = json.loads(client.executed[0][0][1]["value"])
+    assert set(stored) == {"wfgr_redis"}
+    assert not usage_collector._delivery._hashed_api_keys
     row = next(iter(next(iter(stored.values())).values()))
     assert row["hostname"] == "host1"
     assert row["ip_address_hash"] == "ab12c"
@@ -592,3 +662,26 @@ def test_sender_lifecycle_retries_after_the_backoff_and_keeps_the_rows(
     ]
     assert records
     assert all(record.levelno == logging.DEBUG for record in records)
+
+
+def test_custom_usage_destination_retains_only_grant_for_direct_retry(monkeypatch):
+    url = "https://api.example.com/usage/inference"
+    monkeypatch.setattr(configuration, "API_BASE_URL", "https://api.example.com")
+    rows = {
+        key: {"model:m/1": {"processed_frames": 1}} for key in ("ordinary", "wfgr_test")
+    }
+    keys = {key: key for key in rows}
+    with mock.patch.object(
+        requests, "post", return_value=mock.Mock(status_code=200)
+    ) as post:
+        assert delivery_module.send_usage_payload(
+            rows, "https://custom.example/usage/inference", keys
+        ) == {"wfgr_test"}
+        post.assert_called_once()
+        assert post.call_args.kwargs["allow_redirects"] is True
+        assert post.call_args.kwargs["json"][0]["api_key"] == "ordinary"
+        assert not delivery_module.send_usage_payload(
+            {"wfgr_test": rows["wfgr_test"]}, url, keys
+        )
+        assert post.call_args.kwargs["verify"] is True
+        assert post.call_args.kwargs["allow_redirects"] is False

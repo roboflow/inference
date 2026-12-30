@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from packaging.version import Version
 from requests import Response
-from requests_mock import Mocker
+from requests_mock import ANY, Mocker
 
 from inference_models.configuration import API_CALLS_MAX_TRIES, ROBOFLOW_API_HOST
 from inference_models.errors import (
@@ -1108,6 +1108,99 @@ def test_handle_response_errors_when_success_response_provided() -> None:
     handle_response_errors(response=response, operation_name="some")
 
     # then - no error
+
+
+@pytest.mark.parametrize(
+    "override", ["other", "gateway", "http", "userinfo", "missing-proof"]
+)
+def test_workflow_grant_requires_direct_package_lookup(
+    monkeypatch, requests_mock, override
+):
+    host = "https://api.example"
+    origin = {
+        "http": "http://api.example",
+        "userinfo": "https://user@api.example",
+    }.get(override, host)
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", origin)
+    monkeypatch.setattr(
+        roboflow_module,
+        "WORKFLOW_WEIGHTS_HOST",
+        "https://weights.example" if override == "other" else origin,
+    )
+
+    def proxy(url, query):
+        return "https://gateway.example"
+
+    requests_mock.get(ANY, json={})
+    with pytest.raises(ModelRetrievalError, match="Delegated"):
+        get_one_page_of_model_metadata(
+            "model/1",
+            api_key="wfgr_scoped",
+            proxy_url_builder=proxy if override == "gateway" else None,
+            extra_headers=(
+                None
+                if override == "missing-proof"
+                else {"X-Roboflow-Internal-Service-Secret": "test-proof"}
+            ),
+        )
+    assert not requests_mock.called
+
+
+@pytest.mark.parametrize(
+    "key, host",
+    [
+        ("wfgr_scoped", "https://issuer.example"),
+        ("ordinary", "https://ordinary.example"),
+    ],
+)
+def test_package_discovery_uses_issuer_only_for_grants(
+    monkeypatch, requests_mock, key, host
+):
+    issuer = "https://issuer.example"
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", issuer)
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_WEIGHTS_HOST", issuer)
+    monkeypatch.setattr(
+        roboflow_module, "ROBOFLOW_API_HOST", "https://ordinary.example"
+    )
+    requests_mock.get(f"{host}/models/v1/external/weights", status_code=404)
+    with pytest.raises(roboflow_module.ModelNotFoundError):
+        get_one_page_of_model_metadata(
+            "model/1",
+            api_key=key,
+            extra_headers={"X-Roboflow-Internal-Service-Secret": "test-proof"},
+        )
+    assert requests_mock.call_count == 1
+    assert requests_mock.last_request.headers["Authorization"] == f"Bearer {key}"
+
+
+@pytest.mark.parametrize("key, expected_calls", [("ordinary", 2), ("wfgr_scoped", 1)])
+def test_workflow_grant_never_follows_package_redirects(
+    monkeypatch, requests_mock, key, expected_calls
+):
+    host = "https://api.example"
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", host)
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_WEIGHTS_HOST", host)
+    monkeypatch.setattr(roboflow_module, "ROBOFLOW_API_HOST", host)
+    target = f"{host}/moved"
+    requests_mock.get(
+        f"{host}/models/v1/external/weights",
+        status_code=307,
+        headers={"Location": target},
+    )
+    requests_mock.get(target, status_code=404)
+    expected_error = (
+        ModelRetrievalError
+        if expected_calls == 1
+        else roboflow_module.ModelNotFoundError
+    )
+    with pytest.raises(expected_error):
+        get_one_page_of_model_metadata(
+            "model/1",
+            api_key=key,
+            extra_headers={"X-Roboflow-Internal-Service-Secret": "test-proof"},
+        )
+    assert requests_mock.call_count == expected_calls
+    assert requests_mock.request_history[0].headers["Authorization"] == f"Bearer {key}"
 
 
 def test_get_one_page_of_model_metadata_when_retry_not_needed_and_parsable_response(

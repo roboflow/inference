@@ -45,6 +45,21 @@ def clear_in_process_metadata_cache():
     roboflow._check_if_api_key_has_access_to_model.cache_clear()
 
 
+def test_warm_model_checks_each_grant_and_preserves_ordinary_cache(monkeypatch):
+    monkeypatch.setattr(roboflow, "USE_INFERENCE_MODELS", True)
+    lookup = MagicMock(side_effect=[{}, {}, RoboflowAPINotAuthorizedError()])
+    monkeypatch.setattr(
+        roboflow, "get_model_metadata_from_inference_models_registry", lookup
+    )
+    check = roboflow._check_if_api_key_has_access_to_model
+    assert check("ordinary", "detector/1")
+    assert check("ordinary", "detector/1")
+    assert lookup.call_count == 1
+    assert check("wfgr_scoped", "detector/1")
+    assert not check("wfgr_scoped", "detector/1")
+    assert lookup.call_count == 3
+
+
 @pytest.mark.parametrize(
     "model_id", list(CLASSIFICATION_ALIASES) + list(CLASSIFICATION_ALIASES.values())
 )
@@ -2399,3 +2414,15 @@ def test_registry_access_denial_does_not_disclose_api_key(monkeypatch) -> None:
 
     assert key not in str(error.value)
     assert "does not have access to model example/1" in str(error.value)
+
+
+def test_cached_metadata_requires_model_permission_for_workflow_grant(monkeypatch):
+    monkeypatch.setattr(roboflow, "MODELS_CACHE_AUTH_ENABLED", False)
+    check = MagicMock(return_value=False)
+    metadata = MagicMock()
+    monkeypatch.setattr(roboflow, "_check_if_api_key_has_access_to_model", check)
+    monkeypatch.setattr(roboflow, "_get_cached_model_metadata", metadata)
+    with pytest.raises(RoboflowAPINotAuthorizedError):
+        roboflow.get_model_type("private/1", api_key="wfgr_not_allowed")
+    check.assert_called_once()
+    metadata.assert_not_called()

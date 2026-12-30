@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from inference_sdk.config import execution_id
-
 from inference_server import configuration, platform_http, telemetry
 from inference_server.auth import validate_api_key
 from inference_server.hosted.assume_identity import (
@@ -26,7 +25,14 @@ from inference_server.hosted.common import (
     payload_too_large_response,
     resolve_api_key,
     send_with_workspace_header,
+    service_secret_is_valid,
     workspace_id_is_valid,
+)
+from inference_server.hosted.workflow_dispatch import (
+    WorkflowDispatch,
+    has_workflow_credential,
+    inspect_dispatch_body,
+    resolve_dispatch,
 )
 from inference_server.legacy.errors import LegacyHTTPError
 from inference_server.legacy.telemetry_recording import record_telemetry
@@ -35,6 +41,7 @@ from inference_server.middlewares.correlation_id import (
     request_start_time,
 )
 from inference_server.middlewares.headers import PROCESSING_TIME_HEADER
+from inference_server.workflow_credentials import direct_workflow_endpoint
 
 AUTH_CACHE_TTL_SECONDS = 3600
 SHORT_AUTH_CACHE_TTL_SECONDS = 60
@@ -85,6 +92,7 @@ class AuthorizationCacheEntry:
     workspace_db_id: Optional[str] = None
     status_code: int = 200
     message: Optional[str] = None
+    grant_expires_at: Optional[int] = None
 
 
 @dataclass
@@ -326,6 +334,100 @@ async def _authorize_without_credits(
     return Denial(401, entry.message), None
 
 
+def _check_workflow_dispatch(
+    dispatch: WorkflowDispatch,
+) -> Tuple[Optional[Denial], Optional[AuthorizationCacheEntry]]:
+    url = (
+        f"{configuration.API_BASE_URL.rstrip('/')}/serverless/usage-check?nocache=true"
+    )
+    service_headers = platform_http.internal_service_secret_headers(
+        direct_to_api=configuration.ROBOFLOW_API_VERIFY_SSL
+        and direct_workflow_endpoint(
+            configuration.API_BASE_URL,
+            platform_http.wrap_url(url),
+            "serverless/usage-check?nocache=true",
+        )
+    )
+    unavailable = Denial(503, "Workflow authorization unavailable")
+    if not service_headers:
+        return unavailable, None
+
+    headers = platform_http.build_api_headers(
+        explicit_headers={**service_headers, **dispatch.headers}
+    )
+    try:
+        response = platform_http._platform_request(
+            "get",
+            url,
+            headers=headers,
+            timeout=platform_http.API_REQUEST_TIMEOUT_S,
+            unreachable_on_any_failure=True,
+            allow_redirects=False,
+        )
+    except LegacyHTTPError:
+        return unavailable, None
+
+    if response.status_code in (401, 403):
+        return Denial(401, UNAUTHORIZED_MESSAGE), None
+    if response.status_code == 402:
+        return Denial(402, CREDITS_DENIED_MESSAGE), None
+    if response.status_code != 200:
+        return unavailable, None
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return unavailable, None
+
+    if (
+        not isinstance(payload, dict)
+        or not workspace_id_is_valid(payload.get("workspace"))
+        or not workspace_db_id_is_valid(payload.get("workspaceId"))
+        or not dispatch.approved(payload)
+    ):
+        return Denial(401, UNAUTHORIZED_MESSAGE), None
+
+    # Keep the original credential downstream. Never cache or enable assume-identity.
+    return None, AuthorizationCacheEntry(
+        expires_at=_now(),
+        workspace_id=payload["workspace"],
+        grant_expires_at=payload["workflowGrant"]["expiresAt"],
+    )
+
+
+async def _authorize_dispatch(
+    request: HostedRequest, api_key: str, body: Dict[str, Any]
+) -> Tuple[Optional[Denial], Optional[AuthorizationCacheEntry], bool]:
+    proof = request.headers.get("x-roboflow-workflow-dispatch")
+    if not service_secret_is_valid(proof):
+        return Denial(401, UNAUTHORIZED_MESSAGE), None, True
+
+    dispatch = resolve_dispatch(
+        scope=request.scope,
+        credential=api_key,
+        body=body,
+        non_billable=is_non_billable_internal_request(request),
+    )
+    if dispatch is None:
+        return Denial(401, UNAUTHORIZED_MESSAGE), None, True
+
+    # Streams are metered by the remote Modal worker, with its own collector.
+    if dispatch.operation == "run":
+        collector = getattr(request.scope["app"].state, "usage_collector", None)
+        if collector is None or not await asyncio.to_thread(
+            collector.can_report_workflow_usage
+        ):
+            return Denial(503, "Workflow usage reporting unavailable"), None, True
+
+    denial, entry = await asyncio.to_thread(_check_workflow_dispatch, dispatch)
+    if entry is not None and dispatch.operation == "stream":
+        request.scope.setdefault("state", {})[
+            "workflow_grant_expires_at"
+        ] = entry.grant_expires_at
+
+    return denial, entry, dispatch.billable
+
+
 async def _authorize(
     request: HostedRequest, api_key: str
 ) -> Tuple[Optional[Denial], Optional[AuthorizationCacheEntry], bool]:
@@ -392,7 +494,8 @@ class ServerlessAuthMiddleware:
     Bearer header or JSON body). Billable requests are verified against
     ``/serverless/usage-check``; authenticated non-billable requests only
     resolve their workspace. Outcomes are cached per ``(api_key, billable)``
-    for one hour on success and one minute on denial.
+    for one hour on success and one minute on denial. Delegated workflow
+    requests instead require an independent decision on every dispatch.
     """
 
     def __init__(self, app) -> None:
@@ -409,6 +512,16 @@ class ServerlessAuthMiddleware:
             if not skipped and request.declares_oversized_body:
                 raise RequestBodyTooLarge()
             api_key = None if skipped else await resolve_api_key(request)
+            dispatch_body = request.json_params
+            if (
+                not skipped or request.path.startswith("/workflows/")
+            ) and inspect_dispatch_body(scope):
+                # Looking for a conflicting key must not change how billing intent is resolved.
+                dispatch_body = await request.json(record_params=False)
+            delegated = has_workflow_credential(scope, dispatch_body)
+            if skipped and delegated:
+                skipped = False
+                api_key = await resolve_api_key(request)
         except RequestBodyTooLarge:
             response = payload_too_large_response(request)
             await response(scope, request.receive, send)
@@ -423,7 +536,12 @@ class ServerlessAuthMiddleware:
             await response(scope, request.receive, send)
             return
 
-        denial, entry, enforce = await _authorize(request, api_key)
+        if delegated:
+            denial, entry, enforce = await _authorize_dispatch(
+                request, api_key, dispatch_body
+            )
+        else:
+            denial, entry, enforce = await _authorize(request, api_key)
         if denial is not None:
             response = error_response(
                 denial.status_code, denial.message, workspace_id=denial.workspace_id
