@@ -94,3 +94,30 @@ def test_dispatch_rejects_ambiguous_run_parameters(query):
         )
         is None
     )
+
+
+def test_dispatch_declines_an_older_workflows_package(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(
+        sys.modules,
+        "roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy",
+        None,
+    )
+    assert (
+        resolve_dispatch(
+            scope={
+                "method": "POST",
+                "path": "/workflows/run",
+                "headers": [(b"x-roboflow-workflow-id", b"a")],
+            },
+            credential="wfgr_example",
+            body={
+                "api_key": "wfgr_example",
+                "workflow_id": "a",
+                "specification": {"steps": []},
+            },
+            non_billable=False,
+        )
+        is None
+    )

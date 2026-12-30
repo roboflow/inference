@@ -882,6 +882,12 @@ class ServerRoboflowPlatformClient:
         explicit_headers = {}
         if is_api_proxy_endpoint:
             explicit_headers[CLIENT_TIMEOUT_HEADER] = f"{timeout:g}"
+        if grant and endpoint.strip("/").startswith("inferenceproxy/"):
+            timeout = 60
+            if configuration.ROBOFLOW_INTERNAL_SERVICE_NAME:
+                explicit_headers["X-Roboflow-Internal-Service-Name"] = (
+                    configuration.ROBOFLOW_INTERNAL_SERVICE_NAME
+                )
         if grant:
             explicit_headers.update(_workflow_headers(grant, "POST", url, wrapped_url))
         headers = self.build_api_headers(explicit_headers=explicit_headers)
@@ -986,6 +992,14 @@ class ServerRoboflowPlatformClient:
         return response
 
     def get_roboflow_workspace(self, api_key: str) -> str:
+        """Resolve the public workspace identifier for a credential.
+
+        Args:
+            api_key: API key or delegated workflow credential.
+
+        Returns:
+            The authorized workspace slug.
+        """
         if not api_key:
             raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
         if api_key.startswith("wfgr_"):

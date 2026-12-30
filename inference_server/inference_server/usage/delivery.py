@@ -40,6 +40,10 @@ from inference_server.usage.payload_helpers import (
     zip_usage_payloads,
 )
 from inference_server.usage.queues import UNCONFIRMED, PutUnconfirmed
+from inference_server.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +311,12 @@ def send_usage_payload(
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue
+        grant = is_workflow_grant(api_key)
+        if grant and not direct_workflow_endpoint(
+            configuration.API_BASE_URL, api_usage_endpoint_url, "usage/inference"
+        ):
+            api_keys_hashes_failed.add(api_key_hash)
+            continue
         if may_post is not None and not may_post():
             api_keys_hashes_failed.add(api_key_hash)
             continue
@@ -321,10 +331,11 @@ def send_usage_payload(
             response = requests.post(
                 api_usage_endpoint_url,
                 json=complete_workflow_payloads,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=REQUEST_TIMEOUT_S,
-                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
+                allow_redirects=not grant
+                and INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception as error:
             logger.debug(REQUEST_FAILED_LOG_LINE, type(error).__name__)

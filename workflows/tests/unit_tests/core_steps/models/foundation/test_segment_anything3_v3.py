@@ -298,11 +298,13 @@ def test_v3_remote_polygon_path_converts_through_supervision() -> None:
 def test_v3_proxy_polygon_path_converts_through_supervision() -> None:
     """The inference-proxy branch (`run_via_request`, `v3.py:622`) - the third
     changed call site."""
-    import roboflow_workflows.core_steps.models.foundation.segment_anything3.v3 as v3_module
+    from roboflow_workflows.core_steps.models.foundation.segment_anything_common import (
+        proxy,
+    )
 
     response = MagicMock()
     response.json.return_value = _SAM3_POLYGON_JSON
-    with patch.object(v3_module.requests, "post", return_value=response):
+    with patch.object(proxy.requests, "post", return_value=response):
         block = SegmentAnything3BlockV3(
             model_manager=MagicMock(),
             api_key="k",

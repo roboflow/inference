@@ -286,6 +286,9 @@ def send_usage_payload(
             api_keys_hashes_failed.add(api_key_hash)
             continue
         try:
+            # This module also runs standalone in the Redis offloader.
+            # The grant appears in the JSON body as well as the header.
+            grant = api_key.startswith("wfgr_")
             complete_workflow_payloads = [
                 _outbound_row(w, api_key=api_key)
                 for w in workflow_payloads.values()
@@ -296,10 +299,11 @@ def send_usage_payload(
             response = requests.post(
                 api_usage_endpoint_url,
                 json=complete_workflow_payloads,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
-                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
+                allow_redirects=not grant
+                and INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)

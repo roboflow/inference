@@ -16,7 +16,7 @@ import pytest
 import requests
 
 from inference.core import roboflow_api
-from inference.core.env import LAMBDA
+from inference.core.env import API_BASE_URL, LAMBDA
 from inference.core.exceptions import (
     RoboflowAPIForbiddenError,
     RoboflowAPINotAuthorizedError,
@@ -110,9 +110,15 @@ def memory_collector(usage_collector_with_mocked_threads):
     "capacity", [10, 1, None], ids=["flush", "queue-full", "sqlite"]
 )
 def test_workflow_grants_keep_retry_rows_separate_until_accepted(
-    memory_collector, capacity, tmp_path
+    memory_collector, capacity, tmp_path, monkeypatch
 ):
     collector = memory_collector
+    # The global fixture disables real telemetry via an HTTP discard endpoint.
+    # These patched requests exercise the direct HTTPS path.
+    monkeypatch.setattr(
+        collector._settings, "api_usage_endpoint_url", f"{API_BASE_URL}/usage/inference"
+    )
+    collector._plan_details._api_plan_endpoint_url = f"{API_BASE_URL}/usage/plan"
     db_file = tmp_path / "usage.db"
     if capacity is None:
         collector._queue = SQLiteQueue(db_file_path=str(db_file))
@@ -3216,6 +3222,7 @@ def test_send_usage_payload_retries_401_that_does_not_name_the_credential(
 def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures(
     memory_collector,
     tmp_path,
+    monkeypatch,
     sqlite,
     revoked,
     transient,
@@ -3227,6 +3234,9 @@ def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures
     """
     # given
     collector = memory_collector
+    monkeypatch.setattr(
+        collector._settings, "api_usage_endpoint_url", f"{API_BASE_URL}/usage/inference"
+    )
     if sqlite:
         collector._queue = SQLiteQueue(db_file_path=str(tmp_path / "usage.db"))
         collector._api_keys_hashing_enabled = True

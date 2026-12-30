@@ -987,11 +987,15 @@ def test_dispatch_describe_checks_even_without_dynamic_blocks(
     assert not serverless_auth._cache
 
 
-@pytest.mark.parametrize("gateway", [True, False])
+@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls"])
 def test_dispatch_requires_direct_authenticated_issuer(
-    client, platform, dispatcher, monkeypatch, gateway
+    client, platform, dispatcher, monkeypatch, invalid
 ):
-    if gateway:
+    if invalid == "http":
+        monkeypatch.setattr(configuration, "API_BASE_URL", "http://api.example.com")
+    elif invalid == "tls":
+        monkeypatch.setattr(configuration, "ROBOFLOW_API_VERIFY_SSL", False)
+    elif invalid == "gateway":
         monkeypatch.setattr(
             platform_http, "wrap_url", lambda _: "https://gateway.example"
         )

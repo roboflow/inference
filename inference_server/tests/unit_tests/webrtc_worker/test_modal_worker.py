@@ -837,3 +837,41 @@ def test_unsupported_switches_are_ignored_without_the_route(tmp_path):
     assert result.returncode == 0, result.stderr
     route_is_served, _ = json.loads(result.stdout.strip().splitlines()[-1])
     assert route_is_served is False
+
+
+def test_delegated_worker_plan_requires_direct_https(monkeypatch):
+    monkeypatch.setattr(modal_worker, "_WEBRTC_PLANS", {})
+    monkeypatch.setattr(configuration, "API_BASE_URL", "https://api.example.com")
+    monkeypatch.setattr(
+        configuration, "METRICS_COLLECTOR_BASE_URL", "https://other.example"
+    )
+    seen = []
+
+    def get(url, **kwargs):
+        seen.append(kwargs)
+        return SimpleNamespace(status_code=307)
+
+    monkeypatch.setattr(modal_worker.requests, "get", get)
+    assert not modal_worker.get_webrtc_plans("wfgr_test")
+    assert not seen
+    monkeypatch.setattr(
+        configuration, "METRICS_COLLECTOR_BASE_URL", configuration.API_BASE_URL
+    )
+    assert not modal_worker.get_webrtc_plans("wfgr_test")
+    assert len(seen) == 1 and seen[0]["verify"] and not seen[0]["allow_redirects"]
+
+
+def test_delegated_spawn_requires_worker_deadline_support(platform, monkeypatch):
+    request = _request(api_key="wfgr_test")
+    expires_at = 4_000_000_000
+    assert request.bind_workflow_grant(expires_at)
+    modal_worker.start_worker(request)
+    (call,) = platform.modal.called("spawn")
+    assert call["workflow_grant_expires_at"] == expires_at
+
+    def old_worker(options, parameters, webrtc_request, q):
+        pytest.fail("Worker without a deadline must not start")
+
+    monkeypatch.setattr(platform.modal, "_spawn", old_worker)
+    with pytest.raises(TypeError, match="workflow_grant_expires_at"):
+        modal_worker.start_worker(request)

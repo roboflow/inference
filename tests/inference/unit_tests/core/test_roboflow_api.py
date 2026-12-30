@@ -5369,7 +5369,14 @@ def test_build_roboflow_api_headers_always_sets_version_header() -> None:
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["", "apiproxy/google_vision_ocr", "apiproxy/openai/decisions"]
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+        "apiproxy/openai/decisions",
+    ],
 )
 def test_workflow_grant_authenticates_direct_platform_calls(
     monkeypatch, requests_mock, endpoint
@@ -5416,7 +5423,15 @@ def test_workflow_grant_refuses_lora_before_cache_or_request(
     assert not requests_mock.called
 
 
-@pytest.mark.parametrize("endpoint", ["", "apiproxy/google_vision_ocr"])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+    ],
+)
 def test_workflow_grant_rejects_redirects(monkeypatch, requests_mock, endpoint):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
     requests_mock.register_uri(

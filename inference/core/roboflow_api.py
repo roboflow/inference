@@ -69,6 +69,7 @@ from inference.core.env import (
     ROBOFLOW_API_REQUEST_TIMEOUT,
     ROBOFLOW_API_VERIFY_SSL,
     ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN,
+    ROBOFLOW_INTERNAL_SERVICE_NAME,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET_SECONDARY,
@@ -109,7 +110,11 @@ from inference.core.utils.requests import (
 )
 from inference.core.utils.url_utils import wrap_url
 from inference.core.version import __version__
-from inference.core.workflow_credentials import workflow_service_headers
+from inference.core.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+    workflow_service_headers,
+)
 
 LOCAL_API_KEY = "local"
 
@@ -402,7 +407,7 @@ def wrap_roboflow_api_errors_async(
 
 
 def _workflow_grant(api_key: Optional[str]) -> Optional[str]:
-    return api_key if api_key and api_key.startswith("wfgr_") else None
+    return api_key if is_workflow_grant(api_key) else None
 
 
 def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> dict:
@@ -448,6 +453,14 @@ def cache_ordinary_api_keys(function):
 @cache_ordinary_api_keys
 @wrap_roboflow_api_errors()
 def get_roboflow_workspace(api_key: str) -> WorkspaceID:
+    """Resolve the public workspace identifier for a credential.
+
+    Args:
+        api_key: API key or delegated workflow credential.
+
+    Returns:
+        The authorized workspace slug.
+    """
     if not api_key:
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
 
@@ -560,7 +573,14 @@ async def get_workflow_dispatch_authorization(
     """
     url = f"{API_BASE_URL.rstrip('/')}/serverless/usage-check?nocache=true"
     secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
-    if OFFLINE_MODE or not secret or wrap_url(url) != url:
+    if (
+        OFFLINE_MODE
+        or not secret
+        or not ROBOFLOW_API_VERIFY_SSL
+        or not direct_workflow_endpoint(
+            API_BASE_URL, wrap_url(url), "serverless/usage-check?nocache=true"
+        )
+    ):
         return ServerlessUsageCheckResponse(status_code=503)
 
     headers = build_roboflow_api_headers(
@@ -2567,6 +2587,12 @@ def post_to_roboflow_api(
         explicit_headers = {}
         if is_api_proxy_endpoint:
             explicit_headers[ROBOFLOW_CLIENT_TIMEOUT_HEADER] = str(timeout)
+        if grant and endpoint.strip("/").startswith("inferenceproxy/"):
+            timeout = 60
+            if ROBOFLOW_INTERNAL_SERVICE_NAME:
+                explicit_headers["X-Roboflow-Internal-Service-Name"] = (
+                    ROBOFLOW_INTERNAL_SERVICE_NAME
+                )
         if grant:
             explicit_headers.update(
                 _workflow_headers(grant, "POST", full_url, wrapped_url)

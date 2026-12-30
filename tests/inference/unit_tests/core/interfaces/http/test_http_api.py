@@ -3043,12 +3043,16 @@ def test_serverless_dispatch_requires_approval(
     execution.init.assert_not_called()
 
 
-@pytest.mark.parametrize("gateway", [True, False])
+@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls"])
 def test_serverless_dispatch_requires_direct_authenticated_issuer(
-    serverless_dispatch, monkeypatch, gateway
+    serverless_dispatch, monkeypatch, invalid
 ):
     client, issuer, execution = serverless_dispatch
-    if gateway:
+    if invalid == "http":
+        monkeypatch.setattr(roboflow_api, "API_BASE_URL", "http://api.example.com")
+    elif invalid == "tls":
+        monkeypatch.setattr(roboflow_api, "ROBOFLOW_API_VERIFY_SSL", False)
+    elif invalid == "gateway":
         monkeypatch.setattr(
             roboflow_api, "wrap_url", lambda _: "https://gateway.example"
         )

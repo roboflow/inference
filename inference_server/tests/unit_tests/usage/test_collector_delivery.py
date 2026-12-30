@@ -191,6 +191,7 @@ def test_rows_recorded_before_the_host_is_known_carry_the_real_values_when_sent(
 def test_workflow_grants_keep_retry_rows_separate_until_accepted(
     collector, capacity, tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(configuration, "API_BASE_URL", "https://api.example.com")
     db_file = tmp_path / "usage.db"
     if capacity is None:
         monkeypatch.setattr(configuration, "TELEMETRY_USE_PERSISTENT_QUEUE", True)
@@ -661,3 +662,26 @@ def test_sender_lifecycle_retries_after_the_backoff_and_keeps_the_rows(
     ]
     assert records
     assert all(record.levelno == logging.DEBUG for record in records)
+
+
+def test_custom_usage_destination_retains_only_grant_for_direct_retry(monkeypatch):
+    url = "https://api.example.com/usage/inference"
+    monkeypatch.setattr(configuration, "API_BASE_URL", "https://api.example.com")
+    rows = {
+        key: {"model:m/1": {"processed_frames": 1}} for key in ("ordinary", "wfgr_test")
+    }
+    keys = {key: key for key in rows}
+    with mock.patch.object(
+        requests, "post", return_value=mock.Mock(status_code=200)
+    ) as post:
+        assert delivery_module.send_usage_payload(
+            rows, "https://custom.example/usage/inference", keys
+        ) == {"wfgr_test"}
+        post.assert_called_once()
+        assert post.call_args.kwargs["allow_redirects"] is True
+        assert post.call_args.kwargs["json"][0]["api_key"] == "ordinary"
+        assert not delivery_module.send_usage_payload(
+            {"wfgr_test": rows["wfgr_test"]}, url, keys
+        )
+        assert post.call_args.kwargs["verify"] is True
+        assert post.call_args.kwargs["allow_redirects"] is False

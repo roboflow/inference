@@ -41,6 +41,7 @@ from inference_server.middlewares.correlation_id import (
     request_start_time,
 )
 from inference_server.middlewares.headers import PROCESSING_TIME_HEADER
+from inference_server.workflow_credentials import direct_workflow_endpoint
 
 AUTH_CACHE_TTL_SECONDS = 3600
 SHORT_AUTH_CACHE_TTL_SECONDS = 60
@@ -340,7 +341,12 @@ def _check_workflow_dispatch(
         f"{configuration.API_BASE_URL.rstrip('/')}/serverless/usage-check?nocache=true"
     )
     service_headers = platform_http.internal_service_secret_headers(
-        direct_to_api=platform_http.wrap_url(url) == url
+        direct_to_api=configuration.ROBOFLOW_API_VERIFY_SSL
+        and direct_workflow_endpoint(
+            configuration.API_BASE_URL,
+            platform_http.wrap_url(url),
+            "serverless/usage-check?nocache=true",
+        )
     )
     unavailable = Denial(503, "Workflow authorization unavailable")
     if not service_headers:

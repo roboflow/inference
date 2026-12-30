@@ -201,7 +201,14 @@ def test_workflow_fetch_does_not_forward_the_local_api_key() -> None:
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["", "apiproxy/google_vision_ocr", "apiproxy/openai/decisions"]
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+        "apiproxy/openai/decisions",
+    ],
 )
 def test_workflow_grant_authenticates_direct_platform_calls(monkeypatch, endpoint):
     monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
@@ -249,7 +256,15 @@ def test_workspace_cache_only_reuses_ordinary_keys(monkeypatch):
         assert calls.call_count == 3
 
 
-@pytest.mark.parametrize("endpoint", ["", "apiproxy/google_vision_ocr"])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "inferenceproxy/seg-preview",
+        "inferenceproxy/sam3-pvs",
+        "",
+        "apiproxy/google_vision_ocr",
+    ],
+)
 def test_workflow_grant_rejects_redirects(monkeypatch, endpoint):
     monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
     monkeypatch.setattr(

@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Seg Preview and remote SAM3 blocks use the hosted platform client for delegated Workflow requests. Seg Preview reports authorization failures to the caller. Ordinary API keys retain the previous behavior.
+
 ### Added
 
 - Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only. Workflows saved with `interval_unit="cumulative"` require the release containing this change (or newer) and fail validation on older servers.

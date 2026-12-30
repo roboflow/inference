@@ -66,3 +66,48 @@ def test_sam3_remote_proxy_keeps_tls_verification_when_platform_verification_is_
     assert response.status_code == 200, response.text
     (call_kwargs,) = calls
     assert call_kwargs.get("verify", True) is True
+
+
+@pytest.mark.parametrize("endpoint", ["seg-preview", "sam3-pvs"])
+def test_delegated_sam3_remote_request(monkeypatch, endpoint):
+    from inference_server.legacy import router
+
+    monkeypatch.setattr(
+        "inference_server.configuration.API_BASE_URL", "https://api.example.test"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_NAME",
+        "serverless-inference",
+    )
+    calls = []
+
+    def post(url, headers=None, **kwargs):
+        calls.append((url, headers, kwargs))
+        return SimpleNamespace(status_code=200, json=lambda: {})
+
+    monkeypatch.setattr(platform_http.requests, "post", post)
+    payload = {
+        "image": _IMAGE,
+        "source": "test",
+        "source_info": "private",
+        "prompts": [],
+    }
+    router._post_sam3_remote(endpoint, payload, "wfgr_grant", dict)
+    ((url, headers, kwargs),) = calls
+    assert url == f"https://api.example.test/inferenceproxy/{endpoint}"
+    assert headers["Authorization"] == "Bearer wfgr_grant"
+    assert headers[platform_http.INTERNAL_SERVICE_SECRET_HEADER] == "internal"
+    assert headers["X-Roboflow-Internal-Service-Name"] == "serverless-inference"
+    assert kwargs["json"] == {"image": _IMAGE, "prompts": []}
+    assert kwargs["verify"] and not kwargs["allow_redirects"]
+    with pytest.raises(ValueError):
+        router._post_sam3_remote(
+            endpoint,
+            {"image": {"type": "url", "value": "https://other.example"}},
+            "wfgr_grant",
+            dict,
+        )
+    assert len(calls) == 1

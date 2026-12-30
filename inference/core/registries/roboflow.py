@@ -58,6 +58,7 @@ from inference.core.roboflow_api import (
 )
 from inference.core.utils.file_system import dump_json_atomic, read_json
 from inference.core.utils.roboflow import get_model_id_chunks
+from inference.core.workflow_credentials import is_workflow_grant
 from inference.models.aliases import resolve_roboflow_model_alias
 from inference.usage_tracking.model_types import (
     normalize_model_latency_ms,
@@ -556,7 +557,7 @@ def _resolve_model_type(
         task_type, model_type = GENERIC_MODELS[dataset_id]
         return task_type, model_type, _coded_model_variant(model_id=model_id), None
 
-    if MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE:
+    if is_workflow_grant(api_key) or (MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE):
         if not _check_if_api_key_has_access_to_model(
             api_key=api_key,
             model_id=model_id,

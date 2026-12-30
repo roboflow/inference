@@ -495,3 +495,17 @@ def test_modal_workflow_id_takes_precedence_over_specification_hash(
 
     assert run.call_args.kwargs["workflow_id"] == expected
     namespace["usage_collector"]._calculate_resource_hash.assert_not_called()
+
+
+def test_modal_worker_rechecks_the_issuer_deadline_before_startup():
+    run = MagicMock()
+    method = _modal_method(run)["rtc_peer_connection_modal"]
+    request = _request()
+    request.api_key = "wfgr_example"
+    for expiry in (None, 1):
+        with pytest.raises(ValueError, match="expired workflow approval"):
+            method(_instance(), request, MagicMock(), workflow_grant_expires_at=expiry)
+    run.assert_not_called()
+    method(_instance(), request, MagicMock(), workflow_grant_expires_at=4_000_000_000)
+    run.assert_called_once()
+    assert request._workflow_grant_expires_at == 4_000_000_000

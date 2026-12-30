@@ -19,7 +19,6 @@ See `_build_instance_detections_from_polygons`.
 import uuid
 from typing import Dict, List, Literal, Optional, Type, Union
 
-import requests
 import torch
 from pycocotools import mask as mask_utils
 from pydantic import ConfigDict, Field
@@ -27,13 +26,13 @@ from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.tensor_native import (
     build_native_image_metadata,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+    post_segmentation,
+)
 from roboflow_workflows.core_steps.models.workload_presets import (
     ROBOFLOW_INTERNAL_ENDPOINT_ONLY,
 )
 from roboflow_workflows.environment import (
-    API_BASE_URL,
-    ROBOFLOW_INTERNAL_SERVICE_NAME,
-    ROBOFLOW_INTERNAL_SERVICE_SECRET,
     WORKFLOWS_IMAGE_TENSOR_DEVICE,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -246,9 +245,6 @@ class SegPreviewBlockV1(WorkflowBlock):
         if len(class_names) == 0:
             class_names.append(None)
 
-        endpoint = f"{API_BASE_URL}/inferenceproxy/seg-preview"
-        api_key = self._api_key
-
         for single_image in images:
             # Build unified prompt list payloads for HTTP
             http_prompts: List[dict] = []
@@ -264,31 +260,13 @@ class SegPreviewBlockV1(WorkflowBlock):
                 "output_prob_thresh": threshold,
             }
 
-            try:
-                headers = {"Content-Type": "application/json"}
-                if ROBOFLOW_INTERNAL_SERVICE_NAME:
-                    headers["X-Roboflow-Internal-Service-Name"] = (
-                        ROBOFLOW_INTERNAL_SERVICE_NAME
-                    )
-                if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-                    headers["X-Roboflow-Internal-Service-Secret"] = (
-                        ROBOFLOW_INTERNAL_SERVICE_SECRET
-                    )
-
-                headers = self._platform_client.build_api_headers(
-                    explicit_headers=headers
-                )
-
-                response = requests.post(
-                    self._platform_client.wrap_url(f"{endpoint}?api_key={api_key}"),
-                    json=payload,
-                    headers=headers,
-                    timeout=60,
-                )
-                response.raise_for_status()
-                resp_json = response.json()
-            except Exception:
-                resp_json = {"prompt_results": []}
+            resp_json = post_segmentation(
+                self._platform_client,
+                "inferenceproxy/seg-preview",
+                self._api_key,
+                payload,
+                allow_empty_on_error=True,
+            )
 
             results.append(
                 {

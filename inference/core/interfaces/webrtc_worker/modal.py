@@ -273,7 +273,19 @@ if modal is not None:
             self,
             webrtc_request: WebRTCWorkerRequest,
             q: modal.Queue,
+            *,
+            workflow_grant_expires_at: Optional[int] = None,
         ):
+            """Start a worker after checking any delegated deadline.
+
+            Args:
+                webrtc_request: Session configuration from the hosted server.
+                q: Queue for the answer and startup errors.
+                workflow_grant_expires_at: Issuer deadline for a delegated session.
+            """
+            if (webrtc_request.api_key or "").startswith("wfgr_"):
+                if not webrtc_request.bind_workflow_grant(workflow_grant_expires_at):
+                    raise ValueError("Missing or expired workflow approval")
             _workspace_id = reuse_resolved_workspace_id_for_webrtc_request(
                 webrtc_request
             )
@@ -548,10 +560,15 @@ if modal is not None:
                 app.name,
             )
             # https://modal.com/docs/reference/modal.Function#spawn
+            # Older workers reject this keyword before running the session.
+            # Ordinary sessions still use the deployed two-argument contract.
+            deadline = getattr(webrtc_request, "_workflow_grant_expires_at", None)
+            options = (
+                {"workflow_grant_expires_at": deadline} if deadline is not None else {}
+            )
             function_call: modal.FunctionCall = (
                 rtc_modal_obj.rtc_peer_connection_modal.spawn(
-                    webrtc_request=webrtc_request,
-                    q=q,
+                    webrtc_request=webrtc_request, q=q, **options
                 )
             )
             try:

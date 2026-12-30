@@ -96,16 +96,34 @@ def has_workflow_credential(scope: Mapping[str, Any], body: Mapping[str, Any]) -
 
 @dataclass(frozen=True)
 class WorkflowDispatch:
+    """Describe a single authenticated workflow request for issuer approval.
+
+    Attributes:
+        credential: Opaque delegated credential, excluded from representations.
+        workflow_id: Saved workflow selected by the dispatcher.
+        operation: Requested action derived from the route.
+    """
+
     credential: str = field(repr=False)
     workflow_id: str
     operation: str
 
     @property
     def billable(self) -> bool:
+        """Identify who meters this operation.
+
+        Returns:
+            Whether the worker should report billable execution.
+        """
         return self.operation not in _NON_BILLABLE
 
     @property
     def headers(self) -> Mapping[str, str]:
+        """Build the issuer request headers.
+
+        Returns:
+            Authorization and workflow scope for this check.
+        """
         return {
             "Authorization": f"Bearer {self.credential}",
             "X-Roboflow-Workflow-Id": self.workflow_id,
@@ -188,6 +206,17 @@ def resolve_dispatch(
         or query.get("countinference", "true").lower() != "true"
     ):
         return None
+    if operation in {"run", "stream"}:
+        # The independently released Workflows wheel must support delegated
+        # segmentation before any saved graph can receive a grant.
+        try:
+            from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+                post_segmentation,
+            )
+        except ImportError:
+            return None
+        if not callable(post_segmentation):
+            return None
     if operation in {"run", "stream", "describe"}:
         if body.get("api_key") != credential or "authorization" in headers:
             return None

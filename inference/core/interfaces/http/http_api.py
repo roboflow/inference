@@ -374,6 +374,7 @@ from inference.core.roboflow_api import (
     get_serverless_usage_check_async,
     get_workflow_dispatch_authorization,
     get_workflow_specification,
+    post_to_roboflow_api,
     service_secret_is_valid,
     workspace_db_id_is_valid,
     workspace_id_is_valid,
@@ -399,6 +400,7 @@ from inference.core.utils.requests import (
     deduct_api_key_from_string,
 )
 from inference.core.utils.url_utils import get_secure_gateway_base_url, wrap_url
+from inference.core.workflow_credentials import is_workflow_grant, segmentation_payload
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.errors import (
     WorkflowBlockError,
@@ -4254,6 +4256,13 @@ class HttpInterface(BaseInterface):
                         }
 
                         try:
+                            if is_workflow_grant(inference_request.api_key):
+                                result = post_to_roboflow_api(
+                                    endpoint="inferenceproxy/seg-preview",
+                                    api_key=inference_request.api_key,
+                                    payload=segmentation_payload(payload),
+                                )
+                                return Sam3SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}
                             if ROBOFLOW_INTERNAL_SERVICE_NAME:
                                 headers["X-Roboflow-Internal-Service-Name"] = (
@@ -4397,6 +4406,13 @@ class HttpInterface(BaseInterface):
                         }
 
                         try:
+                            if is_workflow_grant(inference_request.api_key):
+                                result = post_to_roboflow_api(
+                                    endpoint="inferenceproxy/sam3-pvs",
+                                    api_key=inference_request.api_key,
+                                    payload=segmentation_payload(payload),
+                                )
+                                return Sam2SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}
                             if ROBOFLOW_INTERNAL_SERVICE_NAME:
                                 headers["X-Roboflow-Internal-Service-Name"] = (

@@ -191,6 +191,11 @@ from inference_server.usage.request_hook import (
     report_request_usage,
 )
 from inference_server.usage.rows import failure_status_reported_by
+from inference_server.workflow_credentials import (
+    is_workflow_grant,
+    segmentation_payload,
+    workflow_service_headers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2443,18 +2448,34 @@ def _sam3_remote_headers() -> dict:
 def _post_sam3_remote(
     proxy_path: str, payload: dict, api_key: Optional[str], response_model: type
 ) -> Any:
-    url = platform_http.wrap_url(
-        f"{configuration.API_BASE_URL}/inferenceproxy/{proxy_path}?api_key={api_key}"
-    )
+    endpoint = f"{configuration.API_BASE_URL}/inferenceproxy/{proxy_path}"
+    grant = is_workflow_grant(api_key)
+    url = platform_http.wrap_url(endpoint if grant else f"{endpoint}?api_key={api_key}")
+    headers = _sam3_remote_headers()
+    if grant:
+        proof = workflow_service_headers(
+            grant=api_key,
+            secret=platform_http.sendable_internal_service_secret(),
+            method="POST",
+            api_base_url=configuration.API_BASE_URL,
+            url=endpoint,
+            wrapped_url=url,
+            verify_ssl=configuration.ROBOFLOW_API_VERIFY_SSL,
+        )
+        if not proof:
+            raise RuntimeError("Delegated segmentation unavailable")
+        headers.update(proof)
+        payload = segmentation_payload(payload)
     response = platform_http._platform_request(
         "post",
         url,
-        headers=_sam3_remote_headers(),
+        headers=headers,
         json=payload,
         timeout=60,
         verify=True,
+        **({"allow_redirects": False} if grant else {}),
     )
-    if response.status_code >= 400:
+    if response.status_code >= (300 if grant else 400):
         raise RuntimeError(f"platform answered {response.status_code}")
     parsed = response_model(**response.json())
 

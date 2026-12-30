@@ -4,7 +4,6 @@ from typing import Any, List, Literal, Optional, Type, Union
 
 import cv2
 import numpy as np
-import requests
 import supervision as sv
 from pycocotools import mask as mask_utils
 from pydantic import ConfigDict, Field, model_validator
@@ -31,6 +30,9 @@ from roboflow_workflows.core_steps.models.foundation.segment_anything_common.pro
     Sam2Prompt,
     Sam2PromptSet,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything_common.proxy import (
+    post_segmentation,
+)
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.visual_prompt import (
     SYNTHETIC_POINT_PROMPT_CLASS_ID,
     SYNTHETIC_POINT_PROMPT_CLASS_NAME,
@@ -41,12 +43,9 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     hosted_endpoint_disabled_by_flag,
 )
 from roboflow_workflows.environment import (
-    API_BASE_URL,
     CORE_MODEL_SAM3_ENABLED,
     HOSTED_CORE_MODEL_URL,
     LOCAL_INFERENCE_API_URL,
-    ROBOFLOW_INTERNAL_SERVICE_NAME,
-    ROBOFLOW_INTERNAL_SERVICE_SECRET,
     SAM3_EXEC_MODE,
     WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
     WORKFLOWS_REMOTE_API_TARGET,
@@ -527,7 +526,6 @@ class SegmentAnything3InteractiveBlockV1(WorkflowBlock):
         ensure_builtin_remote_execution_allowed(
             "SAM3 Interactive inference proxy execution"
         )
-        endpoint = f"{API_BASE_URL}/inferenceproxy/sam3-pvs"
 
         if boxes is None:
             boxes = [None] * len(images)
@@ -554,28 +552,12 @@ class SegmentAnything3InteractiveBlockV1(WorkflowBlock):
                 if output_format == "rle":
                     payload["format"] = "rle"
                 try:
-                    headers = {"Content-Type": "application/json"}
-                    if ROBOFLOW_INTERNAL_SERVICE_NAME:
-                        headers["X-Roboflow-Internal-Service-Name"] = (
-                            ROBOFLOW_INTERNAL_SERVICE_NAME
-                        )
-                    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-                        headers["X-Roboflow-Internal-Service-Secret"] = (
-                            ROBOFLOW_INTERNAL_SERVICE_SECRET
-                        )
-                    headers = self._platform_client.build_api_headers(
-                        explicit_headers=headers
+                    resp_json = post_segmentation(
+                        self._platform_client,
+                        "inferenceproxy/sam3-pvs",
+                        self._api_key,
+                        payload,
                     )
-                    response = requests.post(
-                        self._platform_client.wrap_url(
-                            f"{endpoint}?api_key={self._api_key}"
-                        ),
-                        json=payload,
-                        headers=headers,
-                        timeout=60,
-                    )
-                    response.raise_for_status()
-                    resp_json = response.json()
                 except Exception as e:
                     raise Exception(f"SAM3 interactive request failed: {e}")
 

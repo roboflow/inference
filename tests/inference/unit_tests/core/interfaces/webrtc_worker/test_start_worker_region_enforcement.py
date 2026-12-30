@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import inference.core.interfaces.webrtc_worker as webrtc_worker
+from inference.core.env import API_BASE_URL
 from inference.core.exceptions import WebRTCConfigurationError
 from inference.core.interfaces.stream_manager.manager_app.entities import (
     WebRTCOffer,
@@ -106,7 +107,7 @@ def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
     spawn = MagicMock()
     stubs = _install_modal_stubs(monkeypatch, spawn)
     stubs.is_over_quota = utils.is_over_quota
-    url = "https://api.example.com/usage/plan"
+    url = f"{API_BASE_URL.rstrip('/')}/usage/plan"
     plans = PlanDetails(url, "", sqlite_cache_enabled=False)
     monkeypatch.setattr(utils.usage_collector, "_plan_details", plans)
     request = _build_request()

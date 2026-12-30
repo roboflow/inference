@@ -27,6 +27,7 @@ from inference.core.registries.roboflow import (
     ModelEndpointType,
     _check_if_api_key_has_access_to_model,
 )
+from inference.core.workflow_credentials import is_workflow_grant
 
 
 class WithFixedSizeCache(ModelManagerDecorator):
@@ -70,7 +71,9 @@ class WithFixedSizeCache(ModelManagerDecorator):
             model (Model): The model instance.
             endpoint_type (ModelEndpointType, optional): The endpoint type to use for the model.
         """
-        if MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE:
+        if is_workflow_grant(api_key) or (
+            MODELS_CACHE_AUTH_ENABLED and not OFFLINE_MODE
+        ):
             if not _check_if_api_key_has_access_to_model(
                 api_key=api_key,
                 model_id=model_id,

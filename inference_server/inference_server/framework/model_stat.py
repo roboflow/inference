@@ -48,6 +48,10 @@ from inference_server.hosted.assume_identity import (
     add_assume_identity_headers,
     enforce_credits_verification,
 )
+from inference_server.workflow_credentials import (
+    is_workflow_grant,
+    workflow_service_headers,
+)
 
 _CACHE_MAXSIZE = configuration.MODEL_STAT_CACHE_SIZE
 _CACHE_TTL_S = configuration.MODEL_STAT_CACHE_TTL_S
@@ -247,6 +251,11 @@ async def stat_model_details_while_checking_auth(
         via_stat_route=via_stat_route,
     )
 
+    if is_workflow_grant(common_params.api_key):
+        # Every access needs its own decision, including concurrent dispatches.
+        return await _fetch_cache_and_map(
+            common_params, key, extra_headers, via_stat_route=True
+        )
     cached = _cache.get(key)
     if cached is not None:
         return cached
@@ -295,7 +304,9 @@ async def _fetch_cache_and_map(
     extra_headers: dict[str, str],
     via_stat_route: bool,
 ) -> ModelStat:
-    cacheable = not is_pipeline_model_id(common_params.model_id)
+    cacheable = not is_workflow_grant(
+        common_params.api_key
+    ) and not is_pipeline_model_id(common_params.model_id)
     deadline = time.monotonic() + _LOOKUP_DEADLINE_S
     try:
         result = await asyncio.wait_for(
@@ -374,16 +385,37 @@ def _get_model_stat(
         f"{ROBOFLOW_API_HOST}/models/v1/external/stat", {"modelId": model_id}
     )
 
+    grant = is_workflow_grant(api_key)
+    if grant:
+        proof = workflow_service_headers(
+            grant=api_key,
+            secret=platform_http.sendable_internal_service_secret(),
+            method="GET",
+            api_base_url=configuration.API_BASE_URL,
+            url=url,
+            wrapped_url=platform_http.wrap_url(url),
+            verify_ssl=configuration.ROBOFLOW_API_VERIFY_SSL,
+        )
+        if not proof:
+            raise RuntimeError("Delegated model authorization unavailable")
+        headers.update(proof)
+
     def send() -> requests.Response:
         remaining_s = deadline - time.monotonic()
         if remaining_s <= 0:
             raise requests.exceptions.Timeout("Roboflow registry lookup deadline")
 
-        response = platform_http.get_keeping_secrets_on_origin(
-            url,
-            headers=headers,
-            timeout=min(platform_http.API_REQUEST_TIMEOUT_S, remaining_s),
-        )
+        timeout = min(platform_http.API_REQUEST_TIMEOUT_S, remaining_s)
+        if grant:
+            response = requests.get(
+                url, headers=headers, timeout=timeout, allow_redirects=False
+            )
+            if 300 <= response.status_code < 400:
+                raise RuntimeError("Delegated model authorization redirected")
+        else:
+            response = platform_http.get_keeping_secrets_on_origin(
+                url, headers=headers, timeout=timeout
+            )
 
         return response
 

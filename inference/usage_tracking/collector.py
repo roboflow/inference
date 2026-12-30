@@ -27,6 +27,7 @@ from uuid import uuid4
 from typing_extensions import ParamSpec
 
 from inference.core.env import (
+    API_BASE_URL,
     API_KEY,
     DEDICATED_DEPLOYMENT_ID,
     DEVICE_ID,
@@ -46,6 +47,10 @@ from inference.core.roboflow_api import (
     build_roboflow_api_headers,
 )
 from inference.core.version import __version__ as inference_version
+from inference.core.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 
 try:
     from inference_sdk.config import (
@@ -108,7 +113,6 @@ from .stream_session import stream_session_id as stream_session_id_var
 from .utils import (
     collect_func_params,
     internal_service_secret_headers,
-    is_workflow_grant,
     ssl_verify_for_endpoint,
 )
 
@@ -886,6 +890,15 @@ class UsageCollector:
                     )
                     continue
                 api_key = hashes_to_api_keys[api_key_hash]
+                if is_workflow_grant(api_key) and not direct_workflow_endpoint(
+                    API_BASE_URL,
+                    self._settings.api_usage_endpoint_url,
+                    "usage/inference",
+                ):
+                    # Leave this row unresolved for retry. Other keys in the
+                    # same flush retain their configured telemetry endpoint.
+                    del hashes_to_api_keys[api_key_hash]
+                    continue
                 api_key_plan_details = self._plan_details.get_api_key_plan(
                     api_key=api_key
                 )

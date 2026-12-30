@@ -9,11 +9,12 @@ import pytest
 import requests
 import requests_mock
 
+from inference.core.env import API_BASE_URL
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
 from inference.usage_tracking.payload_helpers import sha256_hash
 from inference.usage_tracking.plan_details import PlanDetails
 
-PLAN_URL = "https://api.example.com/usage/plan"
+PLAN_URL = f"{API_BASE_URL.rstrip('/')}/usage/plan"
 
 
 @pytest.mark.parametrize(
@@ -424,3 +425,19 @@ def test_load_from_cache():
 
     # then
     assert plan_details.api_keys_plans == {"fake1": row1, "fake2": row2}
+
+
+def test_failed_plan_refresh_cannot_outlast_grace():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    with requests_mock.Mocker() as api:
+        api.get(PLAN_URL, [{"json": {"over_quota": False}}, {"status_code": 429}])
+        assert not plans.get_api_key_plan("wfgr_test", date_time_now=now)["over_quota"]
+        with mock.patch(
+            "inference.usage_tracking.plan_details.monotonic", side_effect=[0, 0.5]
+        ):
+            late = plans.get_api_key_plan(
+                "wfgr_test", date_time_now=now + datetime.timedelta(seconds=119.9)
+            )
+        assert late["over_quota"]
+        assert late["quota_error"] == "unavailable"

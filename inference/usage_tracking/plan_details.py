@@ -3,19 +3,23 @@ import os
 import sqlite3
 from collections import OrderedDict
 from threading import Lock
+from time import monotonic
 from typing import Dict, NamedTuple, Optional, Union
 from weakref import WeakValueDictionary
 
 import requests
 from pydantic import BaseModel
 
-from inference.core.env import MODEL_CACHE_DIR, OFFLINE_MODE
+from inference.core.env import API_BASE_URL, MODEL_CACHE_DIR, OFFLINE_MODE
 from inference.core.logger import logger
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
+from inference.core.workflow_credentials import (
+    direct_workflow_endpoint,
+    is_workflow_grant,
+)
 from inference.usage_tracking.payload_helpers import APIKey, APIKeyHash, sha256_hash
 from inference.usage_tracking.utils import (
     internal_service_secret_headers,
-    is_workflow_grant,
     ssl_verify_for_endpoint,
 )
 
@@ -206,18 +210,23 @@ class PlanDetails(SQLiteWrapper):
             }
 
         rate_limited = False
+        started = monotonic()
         try:
             if OFFLINE_MODE:
                 raise ConnectionError("OFFLINE_MODE is enabled")
+            if grant and not direct_workflow_endpoint(
+                API_BASE_URL, self._api_plan_endpoint_url, "usage/plan"
+            ):
+                raise ConnectionError("Delegated plan endpoint unavailable")
             secret_headers = internal_service_secret_headers(
                 self._api_plan_endpoint_url
             )
             response = requests.get(
                 self._api_plan_endpoint_url,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **secret_headers},
                 timeout=1,
-                allow_redirects=not secret_headers,
+                allow_redirects=not grant and not secret_headers,
             )
             if response.status_code != 200:
                 rate_limited = response.status_code == 429
@@ -290,8 +299,12 @@ class PlanDetails(SQLiteWrapper):
 
                 cached = self._grant_plans.get(api_key_hash)
                 # At most one extra interval from the successful lookup, even
-                # if every subsequent refresh is rate limited.
-                if cached and checked_at <= cached.fetched_at + 2 * self._grant_ttl:
+                # if every subsequent refresh is rate limited. The network wait
+                # counts against this deadline too.
+                finished_at = checked_at + datetime.timedelta(
+                    seconds=monotonic() - started
+                )
+                if cached and finished_at <= cached.fetched_at + 2 * self._grant_ttl:
                     self._grant_plans.move_to_end(api_key_hash)
                     if rate_limited:
                         self._grant_plans[api_key_hash] = cached._replace(
@@ -400,12 +413,19 @@ class PlanDetails(SQLiteWrapper):
         ssl_verify = ssl_verify_for_endpoint(self._webrtc_plans_endpoint_url)
 
         try:
-            if OFFLINE_MODE:
+            grant = is_workflow_grant(api_key)
+            if OFFLINE_MODE or (
+                grant
+                and not direct_workflow_endpoint(
+                    API_BASE_URL, self._webrtc_plans_endpoint_url, "webrtc_plans"
+                )
+            ):
                 return {}
             response = requests.get(
                 self._webrtc_plans_endpoint_url,
-                verify=ssl_verify,
+                verify=grant or ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}"},
+                **({"allow_redirects": False} if grant else {}),
                 timeout=1,
             )
             if response.status_code != 200:
