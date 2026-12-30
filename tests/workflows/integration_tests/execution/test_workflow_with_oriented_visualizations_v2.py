@@ -416,17 +416,46 @@ def test_the_front_edge_marks_the_forklift_front_only(
     assert not _changed_near(
         with_front, without_front, FORKLIFT, -w / 2, 0.0
     ), "the forklift's back edge was marked as its front"
-    # The front line (3 x 2 px) changes more pixels near the front than the 2 px line.
-    x, y = _to_image(FORKLIFT, w / 2, 0.0)
+    # The front line is 3 x the 2 px outline = 6 px thick. Redraw the expected
+    # pixels from the forklift the model actually returned (the block truncates
+    # the corners and draws corner 1 -> corner 2 over the 2 px outline): the
+    # pixels `boxes` adds over `boxes_without_front` near the front must match
+    # a 6 px line better than a 4 px one (a factor of 2 instead of 3).
+    actual = next(
+        row["obb"]
+        for row in serialise_native_obb(outputs["predictions"])["predictions"]
+        if row["class"] == "forklift"
+    )
+    corners = np.array([_to_image(actual, u, v) for u, v in _corners(actual)])
+    corners = corners.astype(np.int32)
+    x, y = _to_image(actual, actual[2] / 2, 0.0)
     radius = _radius(w / 2, 0.0)
 
-    def changed_pixels(image: np.ndarray) -> int:
-        difference = _window(image, x, y, radius) != _window(source, x, y, radius)
-        return int(difference.any(axis=-1).sum())
+    def front_line_pixels(line_thickness: int) -> int:
+        outline = np.zeros(source.shape[:2], dtype=np.uint8)
+        cv2.drawContours(outline, [corners], 0, 1, thickness=2)
+        line = np.zeros_like(outline)
+        cv2.line(
+            line,
+            tuple(corners[1].tolist()),
+            tuple(corners[2].tolist()),
+            1,
+            thickness=line_thickness,
+        )
+        # Line pixels not already in the outline.
+        in_line_only = _window(line, x, y, radius) > _window(outline, x, y, radius)
+        return int(in_line_only.sum())
 
-    assert changed_pixels(with_front) > changed_pixels(
-        without_front
-    ), "the front edge is not thicker in `boxes` than in `boxes_without_front`"
+    added = int(
+        (_window(with_front, x, y, radius) != _window(without_front, x, y, radius))
+        .any(axis=-1)
+        .sum()
+    )
+    six_px, four_px = front_line_pixels(6), front_line_pixels(4)
+    assert abs(added - six_px) < abs(added - four_px), (
+        f"the front edge adds {added} px near the forklift front: expected about "
+        f"{six_px} for a 6 px line, not {four_px} for a 4 px one"
+    )
     for v in (h / 2, -h / 2):
         assert not _changed_near(
             with_front, without_front, FORKLIFT, 0.0, v
