@@ -173,7 +173,8 @@ def test_measurement_blocks_measure_the_rotated_boxes_of_a_model_prediction() ->
         )
     # Area: 120 * 40, 60 * 30 and 50 * 20 px2, divided by 10^2.
     assert result["area_converted"] == pytest.approx([48.0, 18.0, 10.0], abs=1e-8)
-    # The area block passes the oriented boxes on unchanged.
+    # The area block passes the oriented boxes on unchanged and adds both
+    # areas to every JSON row.
     serialized = result["predictions"]
     assert serialized["task_type"] == "oriented-object-detection"
     assert serialized["image"] == {"height": HEIGHT, "width": WIDTH}
@@ -184,6 +185,12 @@ def test_measurement_blocks_measure_the_rotated_boxes_of_a_model_prediction() ->
         assert row["class"] == expected["class"]
         assert row["heading"] is expected["heading"]
         assert row["detection_id"] == expected["detection_id"]
+    assert [row["area_px"] for row in serialized["predictions"]] == pytest.approx(
+        [4800.0, 1800.0, 1000.0], abs=1e-6
+    )
+    assert [
+        row["area_converted"] for row in serialized["predictions"]
+    ] == pytest.approx([48.0, 18.0, 10.0], abs=1e-8)
     # Distance: 138 - 123 = 15 px between the bounds, at 10 px per cm.
     assert result["distance_pixel"] == 15
     assert result["distance_cm"] == pytest.approx(1.5, abs=1e-9)

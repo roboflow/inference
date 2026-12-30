@@ -27,9 +27,9 @@ for contributor and maintainer responsibilities.
   - Size Measurement v2 measures an oriented box along its own sides. The side
     closer to horizontal is the width, as for masks.
   - Mask Area Measurement v2 reports the area of the rotated box (4,800 px² for
-    a box of 120 × 40 px at any angle) and returns oriented detections. Later
-    steps can read `area_px` and `area_converted`, but Workflow JSON for
-    oriented detections does not include the two values.
+    a box of 120 × 40 px at any angle) and returns oriented detections. Each
+    detection holds `area_px` and `area_converted`, for later steps and in
+    Workflow JSON, as for other detections.
   - Distance Measurement v2 measures an oriented reference object along its
     own sides, so the calibration does not depend on how the object is turned:
     `reference_width` belongs to the box's own width and `reference_height`

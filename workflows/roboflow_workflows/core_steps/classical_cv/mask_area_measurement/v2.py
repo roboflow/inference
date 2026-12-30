@@ -54,7 +54,7 @@ The block operates in three modes depending on the type of predictions it receiv
 
 2. **Bounding Box Area (Object Detection)**: When no segmentation mask is available, the block falls back to computing the area as the bounding box width multiplied by height (`w * h`).
 
-3. **Oriented Box Area (Oriented Object Detection)**: For oriented detections, the area is the area enclosed by the four corners of the rotated box (width multiplied by height of the box itself), not the area of its upright bounds. After a perspective correction an oriented box can be a quadrilateral that is not a rectangle; the area is then the area of that quadrilateral. The output stays an oriented prediction. Downstream blocks can read `area_px` and `area_converted` from it, but the serialized JSON of an oriented prediction does not include the two values.
+3. **Oriented Box Area (Oriented Object Detection)**: For oriented detections, the area is the area enclosed by the four corners of the rotated box (width multiplied by height of the box itself), not the area of its upright bounds. After a perspective correction an oriented box can be a quadrilateral that is not a rectangle; the area is then the area of that quadrilateral. The output stays an oriented prediction. `area_px` and `area_converted` are attached to each oriented detection and included in the serialized JSON output, as for other detections.
 
 ### Unit Conversion
 

@@ -218,7 +218,12 @@ def test_tilted_box_gets_its_own_area_not_the_area_of_its_bounds(tensor: bool) -
     assert row_values(v2_output, "area_converted") == pytest.approx([48.0], abs=1e-8)
     assert row_values(v1_output, "area_px") == pytest.approx([11728.203], abs=1e-2)
     assert_native_invariants(v2_output)
-    assert serialise_native_obb(v2_output) == before
+    # The JSON is the input's JSON plus the two areas of the row.
+    after = serialise_native_obb(v2_output)
+    row = after["predictions"][0]
+    assert row.pop("area_px") == pytest.approx(4800.0, abs=1e-6)
+    assert row.pop("area_converted") == pytest.approx(48.0, abs=1e-8)
+    assert after == before
 
 
 @BOTH_REPRESENTATIONS
@@ -314,6 +319,11 @@ def test_workflow_measures_an_oriented_prediction() -> None:
     row = serialized["predictions"][0]
     assert row["obb"] == pytest.approx(payload["predictions"][0]["obb"], abs=1e-9)
     assert row["detection_id"] == "forklift-0"
+    # The JSON row holds both areas: 120 * 40 = 4800 px2, and 4800 / 10^2 = 48.
+    assert type(row["area_px"]) is float
+    assert type(row["area_converted"]) is float
+    assert row["area_px"] == pytest.approx(4800.0, abs=1e-6)
+    assert row["area_converted"] == pytest.approx(48.0, abs=1e-8)
 
 
 def test_workflow_output_is_a_valid_oriented_carrier_with_the_areas() -> None:
