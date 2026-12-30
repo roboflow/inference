@@ -272,6 +272,20 @@ Missing required timestamps and incompatible clocks fail before consuming
 a pass. A backward timestamp stays blocked until the last pass plus the
 cooldown. A live frame counter restarting does not affect observation time.
 
+## Background dataset upload quotas
+
+When a background upload receives a quota denial, that Dataset Upload
+step skips new snapshots for one second for the same project, quota name
+and minute, hour and day limits. A skipped row reports `error_status=false`
+and the quota message. Already queued requests still reach the host.
+A refund or a new quota window may take up to one second to become visible
+to this step. Skips never extend the deadline.
+
+Each step remembers at most 64 denials. Inline calls bypass this cache.
+The host still reserves credit for each attempted upload and handles
+refunds. Custom upload adapters can opt in by returning the shared
+`QUOTA_DENIED` outcome from the dataset upload module on reservation denial.
+
 ## Control S3 upload frequency and latency
 
 In `roboflow_core/s3_sink@v1`, `append_log` uploads the entire current

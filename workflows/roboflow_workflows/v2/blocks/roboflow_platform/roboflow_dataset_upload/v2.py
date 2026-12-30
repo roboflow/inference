@@ -7,8 +7,11 @@ when it runs on a worker thread. A denied or unscheduled effect spends no credit
 
 import copy
 import random
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import partial
+from threading import Lock
+from time import monotonic
 from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple, Union
 from pydantic import AliasChoices, Field, StrictBool
 from roboflow_workflows.v2.blocks import workload as work
@@ -50,6 +53,14 @@ from roboflow_workflows.v2.engine.declaration import (
 BATCH_ALWAYS = "always"
 
 BATCH_IF_VARYING = "if_varying"
+
+# The host returns this exact outcome on reservation denial. A message from
+# an unrelated skip or remote error must never suppress future uploads.
+QUOTA_DENIED = (False, "Registration skipped due to usage quota exceeded")
+_DENIAL_TTL_SECONDS = 1.0
+_MAX_DENIALS = 64
+_QuotaKey = Tuple[str, str, int, int, int]
+
 
 @dataclass(frozen=True)
 class DatasetUploadRequest:
@@ -105,7 +116,9 @@ class DatasetUploadPort(Protocol):
             api_key: Unrevealed credential.
 
         Returns:
-            V1 error flag and message; denial is a successful skip.
+            V1 error flag and message. Return the shared ``QUOTA_DENIED``
+            outcome on reservation denial to enable short-lived suppression
+            of background snapshots.
         """
 
 _OFFLINE_MESSAGE = (
@@ -244,6 +257,34 @@ class DatasetUploadBlock(Block):
         self._api_key = api_key
         self._disable_sinks = disable_sinks
         self._effects = sink_effects
+        # The credential and host port are fixed for this block instance.
+        self._denials: OrderedDict[_QuotaKey, float] = OrderedDict()
+        self._denial_lock = Lock()
+
+    def _recently_denied(self, quota: _QuotaKey) -> bool:
+        with self._denial_lock:
+            deadline = self._denials.get(quota)
+            if deadline is None:
+                return False
+
+            if monotonic() < deadline:
+                return True
+
+            del self._denials[quota]
+            return False
+
+    def _background_upload(
+        self, request: DatasetUploadRequest, *, api_key: Secret, quota: _QuotaKey
+    ) -> Tuple[bool, str]:
+        outcome = self._port.upload(request, api_key=api_key)
+        if outcome is QUOTA_DENIED:
+            with self._denial_lock:
+                self._denials[quota] = monotonic() + _DENIAL_TTL_SECONDS
+                self._denials.move_to_end(quota)
+                if len(self._denials) > _MAX_DENIALS:
+                    self._denials.popitem(last=False)
+
+        return outcome
 
     @classmethod
     def discover_dependent_resources(
@@ -336,9 +377,14 @@ class DatasetUploadBlock(Block):
         if count and isinstance(self._port, _OfflineDatasetUploadPort):
             raise PlatformUnavailableError(_OFFLINE_MESSAGE)
 
-        borrow = (
-            (not fire_and_forget or self._effects is None)
-            and getattr(self._port, "borrow_inline", False) is True
+        background = fire_and_forget and self._effects is not None
+        borrow = not background and getattr(self._port, "borrow_inline", False) is True
+        quota = (
+            target_project,
+            usage_quota_name,
+            minutely_usage_limit,
+            hourly_usage_limit,
+            daily_usage_limit,
         )
         results = []
         for index, image in enumerate(images):
@@ -349,6 +395,10 @@ class DatasetUploadBlock(Block):
                         "message": "Registration skipped due to sampling settings",
                     }
                 )
+                continue
+
+            if background and self._recently_denied(quota):
+                results.append({"error_status": False, "message": QUOTA_DENIED[1]})
                 continue
 
             prediction = prediction_rows[index] if persist_predictions else None
@@ -368,8 +418,13 @@ class DatasetUploadBlock(Block):
                 image_name=names[index],
                 metadata=copy.deepcopy(attributes[index]),
             )
+            effect = (
+                partial(self._background_upload, request, api_key=key, quota=quota)
+                if background
+                else partial(self._port.upload, request, api_key=key)
+            )
             outcome = deliver(
-                partial(self._port.upload, request, api_key=key),
+                effect,
                 fire_and_forget=fire_and_forget,
                 sink_effects=self._effects,
                 label=self.type,

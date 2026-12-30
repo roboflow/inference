@@ -18,7 +18,11 @@ import pytest
 import torch
 from roboflow_workflows.v2.blocks import create_catalogue
 from roboflow_workflows.v2.blocks.roboflow_platform.asset_library_attributes.v1 import AssetLibraryAttributesBlock
-from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload.v2 import DatasetUploadBlock, DatasetUploadRequest
+from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload.v2 import (
+    QUOTA_DENIED,
+    DatasetUploadBlock,
+    DatasetUploadRequest,
+)
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import PlatformRequestError
 from roboflow_workflows.v2.blocks.sinks.runtime import BackgroundEffects
 from roboflow_workflows.v2.data.batch import Batch
@@ -212,10 +216,7 @@ def test_real_upload_wire_rgb_jpeg_tags_metadata_and_success_retains_credit(
         == "Successfully registered image"
     )
     before = len(wire.requests)
-    assert (
-        second.upload(request(), api_key=Secret(KEY, name="RF_KEY"))[1]
-        == "Registration skipped due to usage quota exceeded"
-    )
+    assert second.upload(request(), api_key=Secret(KEY, name="RF_KEY")) is QUOTA_DENIED
     assert len(wire.requests) == before
     assert not refunds
     record = wire.requests[-1]

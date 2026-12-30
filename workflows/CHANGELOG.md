@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Skip V2 background Dataset Upload snapshots for one second after a host
+  quota denial for the same project, quota name and limits. Inline uploads
+  still consult the host on every sampled call.
 - Add an optional `reference` selector to V2 Continue If to choose the
   source and observation time for `stop_delay` in multi-input workflows.
 - Share one anonymous source across batch positions and runs for V2 Delta

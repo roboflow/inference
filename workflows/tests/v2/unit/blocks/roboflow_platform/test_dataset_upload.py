@@ -6,6 +6,7 @@ from threading import Event
 import pytest
 import torch
 from roboflow_workflows.v2.blocks.platform import PlatformUnavailableError
+from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload import v2 as upload
 from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload.v2 import DatasetUploadBlock
 from roboflow_workflows.v2.blocks.sinks.runtime import (
     BACKGROUND_MESSAGE,
@@ -265,3 +266,99 @@ def test_inline_quota_port_can_borrow_without_copying():
 
     block = DatasetUploadBlock(dataset_upload_port=BorrowingPort(), api_key="fixture")
     assert block.run(**args)[0]["message"] == "quota exhausted"
+
+
+class DeniedPort(Port):
+    def upload(self, request, *, api_key):
+        self.calls.append(request)
+        return upload.QUOTA_DENIED
+
+
+def test_background_denial_skips_snapshots_until_fixed_deadline(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(upload, "monotonic", lambda: now)
+    port = DeniedPort()
+    args = arguments(fire_and_forget=True)
+    with BackgroundEffects() as effects:
+        block = DatasetUploadBlock(
+            dataset_upload_port=port, api_key="fixture", sink_effects=effects
+        )
+        assert block.run(**args)[0]["message"] == BACKGROUND_MESSAGE
+        assert effects.drain(5)
+        now = 10.99
+        with monkeypatch.context() as patch:
+            def unexpected_copy(*args, **kwargs):
+                pytest.fail("quota skip copied a payload")
+
+            patch.setattr(ImageData, "copy", unexpected_copy)
+            patch.setattr(upload.copy, "deepcopy", unexpected_copy)
+            assert block.run(**args) == [
+                {"error_status": False, "message": upload.QUOTA_DENIED[1]}
+            ]
+
+        assert effects.stats().completed == 1
+        now = 11.0
+        assert block.run(**args)[0]["message"] == BACKGROUND_MESSAGE
+
+    assert len(port.calls) == 2
+
+
+def test_denial_scope_and_inline_bypass(monkeypatch):
+    monkeypatch.setattr(upload, "monotonic", lambda: 10.0)
+    port = DeniedPort()
+    with BackgroundEffects() as effects:
+        block = DatasetUploadBlock(
+            dataset_upload_port=port, api_key="fixture", sink_effects=effects
+        )
+        other = DatasetUploadBlock(
+            dataset_upload_port=port, api_key="other", sink_effects=effects
+        )
+        for target, changes in [
+            (block, {}),
+            (other, {}),
+            (block, {"target_project": "other"}),
+            (block, {"usage_quota_name": "other"}),
+            (block, {"minutely_usage_limit": 2}),
+            (block, {"hourly_usage_limit": 20}),
+            (block, {"daily_usage_limit": 200}),
+        ]:
+            result = target.run(**arguments(fire_and_forget=True, **changes))
+            assert result[0]["message"] == BACKGROUND_MESSAGE
+            assert effects.drain(5)
+
+        assert block.run(**arguments())[0]["message"] == upload.QUOTA_DENIED[1]
+        assert len(port.calls) == 8
+
+
+@pytest.mark.parametrize("error", [True, False])
+def test_message_alone_never_suppresses_uploads(error):
+    class OtherPort(Port):
+        def upload(self, request, *, api_key):
+            self.calls.append(request)
+            return error, upload.QUOTA_DENIED[1]
+
+    port = OtherPort()
+    with BackgroundEffects() as effects:
+        block = DatasetUploadBlock(
+            dataset_upload_port=port, api_key="fixture", sink_effects=effects
+        )
+        for _ in range(2):
+            block.run(**arguments(fire_and_forget=True))
+            assert effects.drain(5)
+
+    assert len(port.calls) == 2
+
+
+def test_denial_cache_evicts_oldest_project(monkeypatch):
+    monkeypatch.setattr(upload, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(upload, "_MAX_DENIALS", 2)
+    port = DeniedPort()
+    with BackgroundEffects() as effects:
+        block = DatasetUploadBlock(
+            dataset_upload_port=port, api_key="fixture", sink_effects=effects
+        )
+        for project in ("a", "b", "c", "b", "a"):
+            block.run(**arguments(fire_and_forget=True, target_project=project))
+            assert effects.drain(5)
+
+    assert [call.target_project for call in port.calls] == ["a", "b", "c", "a"]

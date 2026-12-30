@@ -9,7 +9,10 @@ import hashlib
 from typing import Any, Dict, Sequence, Tuple
 from uuid import uuid4
 
-from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload.v2 import DatasetUploadRequest
+from roboflow_workflows.v2.blocks.roboflow_platform.roboflow_dataset_upload.v2 import (
+    QUOTA_DENIED,
+    DatasetUploadRequest,
+)
 from roboflow_workflows.v2.blocks.roboflow_platform.ports import PlatformRequestError
 from roboflow_workflows.v2.data.secrets import Secret, reveal_secrets
 
@@ -183,7 +186,7 @@ class RoboflowAssetsAdapter:
             daily_usage_limit=request.daily_usage_limit,
         )
         if strategy is None:
-            return False, "Registration skipped due to usage quota exceeded"
+            return QUOTA_DENIED
 
         refund = True
         try:
