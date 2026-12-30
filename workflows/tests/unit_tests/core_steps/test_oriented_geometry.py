@@ -283,6 +283,28 @@ def test_degenerate_boxes() -> None:
     assert translate_obb(degenerate, 1, 2)[0].tolist() == [[4.0, 5.0]] * 4
 
 
+def test_bounds_of_a_line_are_empty_only_when_it_is_upright() -> None:
+    diagonal = [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]
+    vertical = [[5.0, 0.0], [5.0, 10.0], [5.0, 10.0], [5.0, 0.0]]
+    lines = np.array([diagonal, LINE, vertical, POINT])
+
+    bounds = corners_to_xyxy(lines)
+    width, height = bounds[:, 2] - bounds[:, 0], bounds[:, 3] - bounds[:, 1]
+
+    assert bounds.tolist() == [
+        [0.0, 0.0, 3.0, 3.0],
+        [0.0, 0.0, 10.0, 0.0],
+        [5.0, 0.0, 5.0, 10.0],
+        [3.0, 3.0, 3.0, 3.0],
+    ]
+    # A slanted line has bounds of 3 x 3 px; only `quad_area` shows it is empty.
+    assert (width.tolist(), height.tolist()) == (
+        [3.0, 10.0, 0.0, 0.0],
+        [3.0, 0.0, 10.0, 0.0],
+    )
+    assert quad_area(lines).tolist() == [0.0, 0.0, 0.0, 0.0]
+
+
 def test_non_finite_boxes() -> None:
     broken = np.array([WITH_NAN, WITH_INF])
 
@@ -479,7 +501,9 @@ def test_oriented_iou_matrix_matches_pairwise_calls() -> None:
 
     assert matrix.shape == (40, 30)
     assert np.abs(matrix - reference).max() <= 1e-4
-    # Passing one object twice takes the symmetric shortcut of supervision.
+    # Passing one object twice takes the shortcut of supervision: one direction
+    # is computed and mirrored. On these random boxes both directions agree.
+    # For nearly identical boxes they can differ; see the argument-order tests.
     assert oriented_iou(first, first) == pytest.approx(
         oriented_iou(first, first.copy()), abs=1e-6
     )
@@ -608,6 +632,100 @@ def test_oriented_iou_of_bit_for_bit_equal_boxes_is_not_affected() -> None:
         first = np.array([corners])
 
         assert oriented_iou(first, first.copy())[0, 0] == pytest.approx(1.0, abs=1e-4)
+
+
+ARGUMENT_ORDER_DEFECT = pytest.mark.xfail(
+    strict=False,
+    reason=(
+        "supervision 0.30.9: for two nearly identical boxes "
+        "sv.oriented_box_iou_batch gives different scores for the two argument "
+        "orders (0.99998 and 0.64497 for the pair below), and its "
+        "self-comparison shortcut mirrors one of them. Decision 2 of the OBB "
+        "consumer blocks plan binds oriented_iou to that function, so the "
+        "defect is recorded here and not worked around. These cases pass once "
+        "the function is fixed upstream or decision 2 changes."
+    ),
+)
+
+
+def order_dependent_pair() -> tuple:
+    """A 120x4 px box at 128 degrees and the same box turned by 1e-6 rad."""
+    first = np.array([box(200, 150, 120, 4, 128)])
+    second = np.array([box(200, 150, 120, 4, 128 + math.degrees(1e-6))])
+    assert not np.array_equal(first, second)
+    assert np.abs(first - second).max() < 2e-4
+    return first, second
+
+
+@ARGUMENT_ORDER_DEFECT
+def test_oriented_iou_of_a_nearly_identical_pair_is_exact_in_both_orders() -> None:
+    """Known defect: see "argument order" in the ``oriented_iou`` docstring."""
+    first, second = order_dependent_pair()
+    reference = shapely_iou(first[0], second[0])
+    assert reference == pytest.approx(0.99998498, abs=1e-7)
+
+    forward = oriented_iou(first, second)[0, 0]
+    backward = oriented_iou(second, first)[0, 0]
+
+    # Measured: 0.99998423 and 0.64497003.
+    assert forward == pytest.approx(reference, abs=1e-4)
+    assert backward == pytest.approx(reference, abs=1e-4)
+
+
+@ARGUMENT_ORDER_DEFECT
+def test_oriented_iou_does_not_depend_on_the_argument_order() -> None:
+    first, second = order_dependent_pair()
+
+    forward, backward = oriented_iou(first, second), oriented_iou(second, first)
+
+    assert forward.shape == backward.T.shape == (1, 1)
+    assert forward == pytest.approx(backward.T, abs=1e-4)
+
+
+@ARGUMENT_ORDER_DEFECT
+def test_oriented_iou_of_one_object_equals_oriented_iou_of_its_copy() -> None:
+    both = np.concatenate(order_dependent_pair())
+
+    same_object, copied = oriented_iou(both, both), oriented_iou(both, both.copy())
+
+    # Measured at [1, 0]: 0.99998423 (mirrored from [0, 1]) and 0.64497003.
+    assert same_object.shape == copied.shape == (2, 2)
+    assert same_object == pytest.approx(copied, abs=1e-4)
+
+
+@ARGUMENT_ORDER_DEFECT
+def test_oriented_iou_does_not_depend_on_the_row_order() -> None:
+    first, second = order_dependent_pair()
+    rows = np.concatenate((first, second))
+    reversed_rows = np.concatenate((second, first))
+
+    matrix = oriented_iou(rows, rows)
+    reversed_matrix = oriented_iou(reversed_rows, reversed_rows)
+
+    # Measured off the diagonal: 0.99998423 and 0.64497003.
+    assert matrix.shape == reversed_matrix.shape == (2, 2)
+    assert matrix == pytest.approx(reversed_matrix[::-1, ::-1], abs=1e-4)
+
+
+def test_oriented_iou_of_random_pairs_does_not_depend_on_the_argument_order() -> None:
+    """Random pairs are not affected. Largest difference measured: 2.5e-7."""
+    count = 3_000
+    first, second = random_boxes(count, seed=53), random_boxes(count, seed=59)
+    # Move half of the second set next to the first so that many pairs overlap.
+    rng, half = np.random.default_rng(61), count // 2
+    second[:half] += (first[:half].mean(axis=1) - second[:half].mean(axis=1))[
+        :, None, :
+    ] + rng.uniform(-20, 20, (half, 1, 2))
+
+    forward = np.array(
+        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
+    )
+    backward = np.array(
+        [oriented_iou(second[i : i + 1], first[i : i + 1])[0, 0] for i in range(count)]
+    )
+
+    assert (forward > 0.05).sum() > 1_000, "the pairs must overlap"
+    assert np.abs(forward - backward).max() <= 1e-4
 
 
 def test_oriented_iou_known_values() -> None:

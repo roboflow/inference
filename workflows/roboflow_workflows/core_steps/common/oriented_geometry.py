@@ -24,8 +24,13 @@ Behaviour per function
 =====================  ==============  ==========================================
 function               result          degenerate boxes and non-finite values
 =====================  ==============  ==========================================
-``corners_to_xyxy``    ``(N, 4)``      a point or a line gives a zero-size bound;
-                                       NaN or inf propagate
+``corners_to_xyxy``    ``(N, 4)``      a point gives a bound of zero width and
+                                       height; a line gives zero width or zero
+                                       height only when it is vertical or
+                                       horizontal; a slanted line gives a bound
+                                       with positive width and height, so test
+                                       for an empty footprint with ``quad_area``,
+                                       not with the bound; NaN or inf propagate
 ``obb_side_lengths``   ``(N, 2)``      a collapsed side has length 0; NaN or inf
                                        propagate
 ``obb_angle``          ``(N,)``        0.0 when the front edge has zero length;
@@ -237,7 +242,12 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
 
     A thin wrapper over ``sv.oriented_box_iou_batch``. Both sets must hold convex
     quadrilaterals; the result for a non-convex one is undefined. Passing the
-    same object twice keeps the self-comparison shortcut of ``supervision``.
+    same object twice keeps the self-comparison shortcut of ``supervision``: it
+    computes ``[i, j]`` for ``i <= j`` only and copies each value to ``[j, i]``.
+    The matrix is then symmetric by construction. For the pairs of the known
+    defect below, the copied value can differ from the value a separate
+    computation of ``[j, i]`` gives, so ``oriented_iou(X, X)`` can differ from
+    ``oriented_iou(X, X.copy())``.
 
     Accuracy is that of ``supervision``, which intersects the two polygons in
     ``float32`` with ``cv2.intersectConvexConvex``. Measured on supervision
@@ -272,11 +282,42 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     20x20 px box at 36 degrees against itself moved by 1e-6 px along both axes
     scores 0.0 instead of 1.0.
 
+    For the affected pairs the result also depends on the argument order, on
+    object identity and on the row order:
+
+    * ``oriented_iou(A, B)`` can differ from ``oriented_iou(B, A)``;
+    * passing the same object twice computes one direction and mirrors it (see
+      above), so ``oriented_iou(X, X)`` can differ from
+      ``oriented_iou(X, X.copy())``;
+    * reordering the rows changes which direction is computed, so the score of
+      one pair of boxes can change with the order of the rows.
+
+    Example (the tests keep it as expected failures): ``A`` is a 120x4 px box
+    at (200, 150) and 128 degrees, ``B`` is ``A`` turned by 1e-6 rad.
+    ``oriented_iou(A, B)`` is 0.99998423 and ``oriented_iou(B, A)`` is
+    0.64497003; ``shapely`` gives 0.99998498. With ``X = [A, B]``,
+    ``oriented_iou(X, X)`` holds 0.99998423 at ``[0, 1]`` and at ``[1, 0]``,
+    ``oriented_iou(X, X.copy())[1, 0]`` is 0.64497003, and with the rows
+    reversed (``Y = [B, A]``) ``oriented_iou(Y, Y)`` holds 0.64497003 at both
+    places. A threshold of 0.8 therefore decides differently for the same two
+    boxes.
+
+    Measured on supervision 0.30.9, difference between the two argument orders:
+
+    * nearly identical pairs: 5,400 pairs (widths 20, 60, 120, 200 and 300 px,
+      heights 1, 4, 10, 20, 40 and 120 px, 180 whole-degree angles, the second
+      box turned by 1e-6 rad): 672 pairs differ by more than 0.01, largest
+      difference 0.386.
+    * random pairs: 3,000 pairs of boxes with both sides between 1 and 300 px,
+      1,387 of them overlapping: largest difference 2.5e-7 (the tests pin 1e-4).
+
     There is no shortcut for identical boxes. Do not use this function to decide
     that two boxes are the same box (a threshold such as ``iou >= 0.9999``, or
-    removing duplicates among boxes that differ only by rounding). This limit
-    stays until the use of ``sv.oriented_box_iou_batch`` for oriented overlap is
-    reviewed by the maintainers.
+    removing duplicates among boxes that differ only by rounding). Callers must
+    not rely on symmetry, on object identity or on the row order for boxes that
+    are nearly the same box. These limits stay until the use of
+    ``sv.oriented_box_iou_batch`` for oriented overlap is reviewed by the
+    maintainers.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
