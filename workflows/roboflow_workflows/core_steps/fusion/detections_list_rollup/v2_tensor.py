@@ -267,6 +267,7 @@ class DetectionsListRollUpBlockV2(WorkflowBlock):
                 child_detections,
                 confidence_strategy,
                 overlap_threshold,
+                raise_on_class_name_conflict=raise_on_class_name_conflict,
             )
             return {"rolled_up_detections": detections, "crop_zones": zones}
 
@@ -1370,6 +1371,7 @@ def roll_up_oriented_predictions(
     child_predictions: List,
     confidence_strategy: str = "max",
     overlap_threshold: float = 0.0,
+    raise_on_class_name_conflict: bool = False,
 ) -> Tuple:
     """Roll oriented detections of crops up to the parent image.
 
@@ -1395,6 +1397,9 @@ def roll_up_oriented_predictions(
         child_predictions: Native oriented detections, one prediction per crop.
         confidence_strategy: ``max``, ``mean`` or ``min`` of a group.
         overlap_threshold: Smallest overlap of rotated boxes that merges them.
+        raise_on_class_name_conflict: What to do when the rows give one class id
+            different class names: ``True`` raises; ``False`` logs a warning and
+            every row keeps its own name.
 
     Returns:
         ``(detections, crop_zones)``: one oriented prediction (zero rows with
@@ -1403,7 +1408,9 @@ def roll_up_oriented_predictions(
 
     Raises:
         ValueError: If the number of children differs from the number of
-            parent boxes, or the parent states no ``root_parent_dimensions``.
+            parent boxes, or the parent states no ``root_parent_dimensions``,
+            or the rows give one class id different class names while
+            ``raise_on_class_name_conflict`` is set.
         RuntimeInputError: If the children disagree on whether a class has a
             front, or if a child holds detections that are not oriented (an
             empty prediction without a header is skipped).
@@ -1433,6 +1440,7 @@ def roll_up_oriented_predictions(
 
     first_header = None
     class_heading = {}
+    class_names = {}
     class_rows = {}
     for crop_bbox, child in zip(parent_xyxy, child_predictions):
         if not is_native_obb(child):
@@ -1464,11 +1472,21 @@ def roll_up_oriented_predictions(
             native_corners(child), int(crop_bbox[0]), int(crop_bbox[1])
         )
         for row in range(len(child)):
-            class_rows.setdefault(int(child.class_id[row]), []).append(
+            class_id = int(child.class_id[row])
+            class_name = str(child.data["class_name"][row])
+            if class_names.setdefault(class_id, class_name) != class_name:
+                _handle_class_name_conflict(
+                    class_id=class_id,
+                    existing_name=class_names[class_id],
+                    new_name=class_name,
+                    raise_on_class_name_conflict=raise_on_class_name_conflict,
+                )
+                class_names[class_id] = class_name
+            class_rows.setdefault(class_id, []).append(
                 {
                     "corners": corners[row],
                     "confidence": float(child.confidence[row]),
-                    "class_name": str(child.data["class_name"][row]),
+                    "class_name": class_name,
                     "heading": bool(child.data["heading"][row]),
                     INFERENCE_ID_KEY: str(child.data[INFERENCE_ID_KEY][row]),
                 }

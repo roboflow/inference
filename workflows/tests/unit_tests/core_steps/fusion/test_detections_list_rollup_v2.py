@@ -573,6 +573,45 @@ def test_class_tables_of_the_children_are_combined() -> None:
     assert header_of(rolled_up)["class_heading"] == {"forklift": True, "crate": False}
 
 
+def _children_with_two_names_for_one_class_id():
+    # Two boxes that do not overlap in the image, both with class id 0, as
+    # Detections Classes Replacement gives every text label.
+    truck = {**IN_LEFT, "class": "truck", "heading": False}
+    crate = box(
+        150.0, 40.0, 40.0, 20.0, 0.0, confidence=0.8, name="crate", heading=False
+    )
+    return [
+        oriented(truck, image=LEFT, class_heading={"truck": False}),
+        oriented(crate, image=RIGHT, class_heading={"crate": False}),
+    ]
+
+
+@pytest.mark.skipif(not TENSOR, reason="only the tensor manifest has the setting")
+def test_two_names_for_one_class_id_are_rejected_when_asked() -> None:
+    # given
+    children = _children_with_two_names_for_one_class_id()
+
+    # when
+    with pytest.raises(ValueError, match="Conflicting class names"):
+        _rolled_up(children, raise_on_class_name_conflict=True)
+
+
+@pytest.mark.skipif(not TENSOR, reason="only the tensor manifest has the setting")
+def test_two_names_for_one_class_id_are_kept_by_default() -> None:
+    # given
+    children = _children_with_two_names_for_one_class_id()
+
+    # when
+    rolled_up = _rolled_up(children, raise_on_class_name_conflict=False)
+
+    # then: both rows stay, each with its own name
+    assert_native_invariants(rolled_up)
+    assert [(row["class"], row["class_id"]) for row in serialized_rows(rolled_up)] == [
+        ("truck", 0),
+        ("crate", 0),
+    ]
+
+
 def test_children_that_disagree_on_a_front_are_rejected() -> None:
     # given
     other = {**AGAIN_IN_RIGHT, "heading": False}
