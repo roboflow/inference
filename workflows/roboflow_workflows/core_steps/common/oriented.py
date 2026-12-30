@@ -160,6 +160,8 @@ SOURCE_DETECTION_ID_KEY = "source_detection_id"
 # rows that state a source detection write it as their `parent_id`, so the
 # frame parent has no place in them. `serialise_native_obb` writes the key only
 # when a row states a source detection; every other response is what it was.
+# It also leaves the key out when the first row names the frame parent and a
+# row states that parent as its source: that is a response read without the key.
 # `native_obb_from_inference` reads the frame parent from the key and the
 # source detections from the rows. A response without the key is read as
 # before: the frame parent is the `parent_id` of the first row.
@@ -523,7 +525,9 @@ def serialise_native_obb(detections):
         source detection that a block stated for the row
         (``SOURCE_DETECTION_ID_KEY``). When a row states a source detection,
         the response also holds the parent of the image frame under
-        ``frame_parent_id``; otherwise it has no such key.
+        ``frame_parent_id``; otherwise it has no such key. It has no such key
+        either when the first row names the parent of the image frame and a
+        row states that parent as its source detection.
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -585,7 +589,15 @@ def serialise_native_obb(detections):
     if "parent_id" in detections.metadata and any(
         SOURCE_DETECTION_ID_KEY in values for values in optional
     ):
-        result[FRAME_PARENT_ID_KEY] = str(detections.metadata["parent_id"])
+        frame_parent_id = str(detections.metadata["parent_id"])
+        # A response read without the key has its frame parent in the first
+        # row and as the source of a row (see `native_obb_from_inference`).
+        # It stays without the key: with it, that row would lose its source.
+        if rows[0].get("parent_id") != frame_parent_id or all(
+            str(values.get(SOURCE_DETECTION_ID_KEY)) != frame_parent_id
+            for values in optional
+        ):
+            result[FRAME_PARENT_ID_KEY] = frame_parent_id
     if "original_image" in detections.metadata:
         result["original_image"] = dict(detections.metadata["original_image"])
     if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:

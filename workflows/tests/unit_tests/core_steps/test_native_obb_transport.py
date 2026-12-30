@@ -5259,3 +5259,63 @@ def test_combine_v1_workflow_gives_the_same_for_an_offset_result_and_its_json(
         b=_whole_image_json("c", rows),
     )
     assert _parent_ids(again["own"]) == untouched
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_input_whose_rows_name_different_parents_is_saved_without_frame_parent_id(
+    monkeypatch, tensor
+):
+    # Such an input states no `frame_parent_id`: its image frame is the parent
+    # of the first row, and every row keeps its parent as its source detection.
+    # Saved without the key it is read back the same. With the key, the first
+    # row came back without its source, so Detections Combine gave it the
+    # parent of the other input.
+    rows_name_parents, whole_image = _two_inputs(
+        monkeypatch, parents=("src1", "src2"), tensor=tensor
+    )
+    module = detections_combine_v1_tensor if tensor else detections_combine_v1
+    combine = module.DetectionsCombineBlockV1().run
+
+    # Detections Filter passes both rows on; the result goes through JSON.
+    saved = json.loads(
+        json.dumps(serialise_native_obb(_keep_rows(rows_name_parents, [0, 1])))
+    )
+    direct = combine(whole_image, rows_name_parents)["predictions"]
+    replayed = combine(whole_image, deserialize_native_obb("a", saved))["predictions"]
+
+    assert _parent_ids(saved) == ["src1", "src2"]
+    assert _parent_ids(serialise_native_obb(direct)) == [
+        "image",
+        "image",
+        "src1",
+        "src2",
+    ]
+    assert _parent_ids(serialise_native_obb(replayed)) == _parent_ids(
+        serialise_native_obb(direct)
+    )
+    assert FRAME_PARENT_ID not in saved
+
+
+def test_combine_v1_workflow_gives_the_same_for_such_an_input_and_its_json():
+    # The same through the Execution Engine, in the data representation the
+    # environment selects.
+    step = {
+        "type": "roboflow_core/detections_combine@v1",
+        "prediction_one": "$steps.filter_a.predictions",
+        "prediction_two": "$steps.filter_b.predictions",
+    }
+    rows_name_parents = _json_input_with_row_parents("b", ["src1", "src2"])
+    saved = serialise_native_obb(
+        _keep_rows(deserialize_native_obb("b", rows_name_parents), [0, 1])
+    )
+    results = {
+        carrier: _run_two_json_inputs_through_filters(
+            step, a=_whole_image_json("a"), b=payload
+        )
+        for carrier, payload in (("direct", rows_name_parents), ("json", saved))
+    }
+
+    for carrier, result in results.items():
+        assert _parent_ids(result["own"]) == ["image", "image", "src1", "src2"], carrier
+        assert _parent_ids(result["parent"]) == _parent_ids(result["own"]), carrier
+    assert FRAME_PARENT_ID not in saved

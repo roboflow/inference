@@ -91,8 +91,11 @@ for contributor and maintainer responsibilities.
   it together with other predictions of the same image, for one detection as
   well as for many. Without the field, such JSON could not say which image it
   belongs to: the `parent_id` of its first detection was taken as the image.
-  An input without the field is read as before, and the schema of the kind
-  lists the field as optional.
+  An input without the field is read as before. When a block passes on such
+  an input whose detections name different `parent_id` values, and the first
+  detection of the output still names the image, the output has no field
+  either, so it is read back the same. The schema of the kind lists the field
+  as optional.
 
 ### Fixed
 

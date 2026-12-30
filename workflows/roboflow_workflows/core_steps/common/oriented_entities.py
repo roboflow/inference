@@ -161,7 +161,7 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
         "Present only when the parent_id of a prediction names something else, "
         "such as the detection it was made from; the parent_id of every other "
         "prediction then equals this value. When absent, the parent_id of the "
-        "predictions is that identity.",
+        "first prediction is that identity.",
     )
     original_image: Optional[InferenceResponseImage] = Field(
         default=None,
