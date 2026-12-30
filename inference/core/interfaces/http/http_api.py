@@ -232,7 +232,10 @@ from inference.core.env import (
     SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE,
     STRUCTURED_API_LOGGING,
     USE_INFERENCE_MODELS,
+    WEBRTC_MODAL_TOKEN_ID,
+    WEBRTC_MODAL_TOKEN_SECRET,
     WEBRTC_WORKER_ENABLED,
+    WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED,
     WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE,
     WORKFLOWS_MAX_CONCURRENT_STEPS,
     WORKFLOWS_PROFILER_BUFFER_SIZE,
@@ -302,6 +305,7 @@ from inference.core.interfaces.http.video_processing import (
 )
 from inference.core.interfaces.http.workflow_dispatch import (
     has_workflow_credential,
+    inspect_dispatch_body,
     resolve_dispatch,
 )
 from inference.core.interfaces.roboflow_platform_client import (
@@ -953,9 +957,9 @@ class HttpInterface(BaseInterface):
                 )
 
                 dispatch_body = {}
-                if get_content_type(request) == "application/json" and (
+                if (
                     not skip_check or scope_path.startswith("/workflows/")
-                ):
+                ) and inspect_dispatch_body(request.scope):
                     try:
                         parsed = await request.json()
                         if isinstance(parsed, dict):
@@ -1056,6 +1060,25 @@ class HttpInterface(BaseInterface):
                                 json_params=json_params,
                             )
                         )
+                        cache_key = (api_key, enforce_credits_verification)
+                        cache_entry = (
+                            None if delegated else cached_api_keys.get(cache_key)
+                        )
+                        workspace_id = None
+                        workspace_db_id = None
+                        cache_entry_needs_workspace_db_refresh = (
+                            bool(ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN)
+                            and enforce_credits_verification
+                            and cache_entry is not None
+                            and cache_entry.expires_at >= time.time()
+                            and cache_entry.status_code == 200
+                            and cache_entry.workspace_db_id is None
+                        )
+                        if auth_span is not None:
+                            auth_span.set_attribute(
+                                "auth.enforce_credits_verification",
+                                enforce_credits_verification,
+                            )
                         if delegated:
                             proof = request.headers.get("x-roboflow-workflow-dispatch")
                             if not service_secret_is_valid(proof):
@@ -1074,6 +1097,18 @@ class HttpInterface(BaseInterface):
                                     401, "Unauthorized api_key"
                                 )
 
+                            # The Modal quota watchdog needs session callbacks. A scoped
+                            # dispatch does not authorize those workspace-wide calls.
+                            if (
+                                dispatch.operation == "stream"
+                                and WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED
+                                and WEBRTC_MODAL_TOKEN_ID
+                                and WEBRTC_MODAL_TOKEN_SECRET
+                            ):
+                                return _authorization_error_response(
+                                    503, "Delegated stream admission unavailable"
+                                )
+
                             result = await get_workflow_dispatch_authorization(
                                 dispatch=dispatch
                             )
@@ -1082,32 +1117,8 @@ class HttpInterface(BaseInterface):
                                     result.status_code,
                                     "Workflow authorization failed",
                                 )
-                            response = await _call_next_with_assume_identity_authorised_workspace_db_id(
-                                request=request,
-                                call_next=call_next,
-                                workspace_db_id=None,
-                            )
-                            response.headers[WORKSPACE_ID_HEADER] = result.workspace_id
-                            return response
-
-                        cache_key = (api_key, enforce_credits_verification)
-                        cache_entry = cached_api_keys.get(cache_key)
-                        workspace_id = None
-                        workspace_db_id = None
-                        cache_entry_needs_workspace_db_refresh = (
-                            bool(ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN)
-                            and enforce_credits_verification
-                            and cache_entry is not None
-                            and cache_entry.expires_at >= time.time()
-                            and cache_entry.status_code == 200
-                            and cache_entry.workspace_db_id is None
-                        )
-                        if auth_span is not None:
-                            auth_span.set_attribute(
-                                "auth.enforce_credits_verification",
-                                enforce_credits_verification,
-                            )
-                        if (
+                            workspace_id = result.workspace_id
+                        elif (
                             cache_entry
                             and cache_entry.expires_at >= time.time()
                             and not cache_entry_needs_workspace_db_refresh

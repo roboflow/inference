@@ -3078,3 +3078,97 @@ def test_serverless_dispatch_authorizes_metadata_before_skip(serverless_dispatch
     calls = next(iter(issuer.requests.values()))
     assert calls[0].kwargs["headers"]["X-Roboflow-Workflow-Operation"] == "describe"
     execution.init.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "application/json",
+        "Application/JSON",
+        "application/vnd.test+json; charset=utf-8",
+        None,
+    ],
+)
+def test_serverless_dispatch_inspects_every_json_credential(
+    serverless_dispatch, media_type
+):
+    client, issuer, execution = serverless_dispatch
+    response = client.post(
+        "/workflows/run?api_key=ordinary",
+        content=json.dumps(_dispatch_request()["json"]),
+        headers={"Content-Type": media_type} if media_type else {},
+    )
+    assert response.status_code == 401
+    assert not issuer.requests
+    execution.init.assert_not_called()
+
+
+def test_serverless_dispatch_invalid_issuer_json(serverless_dispatch):
+    client, issuer, execution = serverless_dispatch
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true", body="invalid"
+    )
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    execution.init.assert_not_called()
+
+
+def test_serverless_dispatch_modal_quota_requires_session_callbacks(monkeypatch):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
+    monkeypatch.setattr(http_api, "WEBRTC_WORKER_ENABLED", False)
+    monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
+    monkeypatch.setattr(http_api, "WEBRTC_MODAL_TOKEN_ID", "test-id")
+    monkeypatch.setattr(http_api, "WEBRTC_MODAL_TOKEN_SECRET", "test-secret")
+    accepted = ServerlessUsageCheckResponse(
+        status_code=200, workspace_id="ws", under_cap=True
+    )
+    check = AsyncMock(return_value=accepted)
+    monkeypatch.setattr(http_api, "get_workflow_dispatch_authorization", check)
+    interface, _, usage, _ = _build_serverless_interface(monkeypatch, accepted)
+    path = "/initialise_webrtc_worker"
+    calls = []
+
+    @interface.app.post(path)
+    def run():
+        calls.append(True)
+        return {"status": "ok"}
+
+    # Exercise admission ahead of the application's catch-all static mount.
+    routes = interface.app.router.routes
+    routes.insert(0, routes.pop())
+
+    dispatch = _dispatch_request()
+    dispatch["json"] = {
+        "api_key": "wfgr_example",
+        "workflow_configuration": {"workflow_specification": {"steps": []}},
+    }
+    with TestClient(interface.app) as client:
+        assert client.post(path, **dispatch).status_code == 503
+        check.assert_not_awaited()
+        assert not calls
+        assert client.post(path, json={"api_key": "ordinary"}).status_code == 200
+        usage.assert_awaited_once_with(api_key="ordinary")
+        monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", False)
+        assert client.post(path, **dispatch).status_code == 200
+    assert len(calls) == 2
+    check.assert_awaited_once()
+
+
+def test_serverless_raw_image_does_not_decode_sdk_bytes(monkeypatch):
+    accepted = ServerlessUsageCheckResponse(
+        status_code=200, workspace_id="ws", under_cap=True
+    )
+    interface, _, usage, _ = _build_serverless_interface(monkeypatch, accepted)
+
+    async def reject_json(*args, **kwargs):
+        pytest.fail("The SDK image body must remain raw")
+
+    monkeypatch.setattr(http_api.Request, "json", reject_json)
+    with TestClient(interface.app) as client:
+        for _ in range(2):
+            response = client.post(
+                "/dataset/1?api_key=ordinary",
+                headers={"Content-Type": "application/json"},
+                content=b"aW1hZ2U=",
+            )
+            assert response.status_code != 401
+    assert usage.await_count == 1

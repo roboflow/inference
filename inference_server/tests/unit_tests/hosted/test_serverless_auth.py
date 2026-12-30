@@ -1052,3 +1052,62 @@ def test_dispatch_rejects_hidden_grant_without_dispatch_header(client, platform)
     request["headers"] = {"Authorization": "Bearer ordinary"}
     assert client.post("/workflows/run", **request).status_code == 401
     assert not platform.calls
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "application/json",
+        "Application/JSON",
+        "application/vnd.test+json; charset=utf-8",
+        None,
+    ],
+)
+def test_serverless_dispatch_inspects_every_json_credential(
+    client, platform, media_type
+):
+    response = client.post(
+        "/workflows/run?api_key=ordinary",
+        content=json.dumps(_dispatch_request()["json"]),
+        headers={"Content-Type": media_type} if media_type else {},
+    )
+    assert response.status_code == 401
+    assert not platform.calls
+
+
+def test_dispatch_invalid_issuer_json_is_unavailable(client, dispatcher, monkeypatch):
+    def malformed():
+        raise ValueError("invalid JSON")
+
+    monkeypatch.setattr(
+        platform_http,
+        "_platform_request",
+        lambda *args, **kwargs: SimpleNamespace(status_code=200, json=malformed),
+    )
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not serverless_auth._cache
+
+
+def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform):
+    app = FastAPI()
+
+    @app.post("/{dataset_id}/{version_id}")
+    async def image(request: Request):
+        return {"size": len(await request.body())}
+
+    app.add_middleware(ServerlessAuthMiddleware)
+    platform.answer = (200, _ok_payload())
+
+    async def reject_json(*args, **kwargs):
+        pytest.fail("The SDK image body must remain raw")
+
+    monkeypatch.setattr(serverless_auth.HostedRequest, "json", reject_json)
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.post(
+                "/dataset/1?api_key=ordinary",
+                headers={"Content-Type": "application/json"},
+                content=b"aW1hZ2U=",
+            )
+            assert response.json() == {"size": 8}
+    assert len(platform.calls) == 1

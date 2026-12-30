@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
 from starlette.datastructures import Headers, QueryParams
+from starlette.routing import Match
 
 _OPERATIONS = {
     "/workflows/run": "run",
@@ -19,6 +20,45 @@ _OPERATIONS = {
     "/sam3/visual_segment": "sam3/visual_segment",
 }
 _NON_BILLABLE = {"describe", "sam3/concept_segment", "sam3/visual_segment"}
+
+
+def inspect_dispatch_body(scope: Mapping[str, Any]) -> bool:
+    """Check whether FastAPI could materialize a credential from the body.
+
+    Args:
+        scope: ASGI request before routing.
+
+    Returns:
+        True for JSON body candidates, excluding the SDK's raw image endpoint.
+    """
+    headers = Headers(raw=scope.get("headers", []))
+    media_type = headers.get("content-type", "").partition(";")[0].strip().lower()
+    if (
+        media_type
+        and media_type != "application/json"
+        and not (media_type.startswith("application/") and media_type.endswith("+json"))
+    ):
+        return False
+    if headers.get("content-length") == "0":
+        return False
+    if (
+        not media_type
+        and scope["method"] == "GET"
+        and not ("content-length" in headers or "transfer-encoding" in headers)
+    ):
+        return False
+
+    # The SDK labels raw image bytes as JSON. Check the first matching route
+    # so a more specific endpoint with the same number of segments still wins.
+    if scope["path"].count("/") == 2:
+        for route in getattr(scope.get("app"), "routes", ()):
+            match, _ = route.matches(scope)
+            if match == Match.FULL:
+                return (
+                    getattr(route, "path_format", None) != "/{dataset_id}/{version_id}"
+                )
+
+    return True
 
 
 def has_workflow_credential(scope: Mapping[str, Any], body: Mapping[str, Any]) -> bool:

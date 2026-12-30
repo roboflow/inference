@@ -31,6 +31,7 @@ from inference_server.hosted.common import (
 from inference_server.hosted.workflow_dispatch import (
     WorkflowDispatch,
     has_workflow_credential,
+    inspect_dispatch_body,
     resolve_dispatch,
 )
 from inference_server.legacy.errors import LegacyHTTPError
@@ -366,9 +367,14 @@ def _check_workflow_dispatch(
     if response.status_code != 200:
         return unavailable, None
 
-    payload = _json_payload(response)
+    try:
+        payload = response.json()
+    except ValueError:
+        return unavailable, None
+
     if (
-        not workspace_id_is_valid(payload.get("workspace"))
+        not isinstance(payload, dict)
+        or not workspace_id_is_valid(payload.get("workspace"))
         or not workspace_db_id_is_valid(payload.get("workspaceId"))
         or not dispatch.approved(payload)
     ):
@@ -485,9 +491,9 @@ class ServerlessAuthMiddleware:
                 raise RequestBodyTooLarge()
             api_key = None if skipped else await resolve_api_key(request)
             dispatch_body = request.json_params
-            if request.content_type == "application/json" and (
+            if (
                 not skipped or request.path.startswith("/workflows/")
-            ):
+            ) and inspect_dispatch_body(scope):
                 # Looking for a conflicting key must not change how billing intent is resolved.
                 dispatch_body = await request.json(record_params=False)
             delegated = has_workflow_credential(scope, dispatch_body)
