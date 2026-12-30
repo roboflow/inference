@@ -16,6 +16,44 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- With the default NumPy data representation, selecting an oriented object
+  detection model in a block for ordinary detections (for example Object
+  Detection Model) now returns an input error (HTTP 400) instead of a server
+  error (HTTP 500). The message is unchanged. Behaviour with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` is unchanged.
+- Oriented detections now state their `prediction_type`
+  (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
+  other detections do. A prediction without an inference id (a VLM answer, a
+  Workflow input without `inference_id`) gets a new one.
+  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
+  output of the Oriented Object Detection Model directly. The change applies
+  to oriented detections that reach them through a block that passes them on
+  (for example Detections Filter): Custom Metadata no longer answers that it
+  received no inference ids, and Model Monitoring Inference Aggregator reports
+  their model type and inference id.
+  Dataset Upload v1 and v2 now send the inference id of an oriented prediction
+  when they register the image (URL parameter `inference_id`): the id of the
+  prediction, or the new one when it had none, as they do for other
+  detections. Before, they registered the image without an inference id.
+  Existing blocks that read these two values now get them for oriented
+  detections. Known effects: a block that uses the query language (for example
+  Detections Filter) and reads the `prediction_type` property gets
+  `oriented-object-detection` where it got no value. Detections List Roll-Up v1
+  labels its output `instance-segmentation`, as it does for every input that
+  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
+  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
+  report the inference id of the first input for all rows, as they do for
+  other detections.
+  Workflow JSON for oriented detections is unchanged.
+  One case stops working, with the default NumPy data representation: a custom
+  or plugin block that builds oriented detections itself, without the
+  `prediction_type` and `inference_id` data columns, can no longer send them
+  to Detections Stitch v1 or Detections Consensus v1 together with detections
+  from a model. The step fails with `All data dictionaries must have the same
+  keys to merge`. Add the two columns in that block.
+
 ## `0.10.0`
 
 Bundled execution engine: `1.22.0`.
@@ -60,41 +98,6 @@ Bundled execution engine: `1.22.0`.
   It reports an input error if the original dimensions disagree or if it
   cannot verify that both sets of oriented detections use the same image
   coordinate system.
-- With the default NumPy data representation, selecting an oriented object
-  detection model in a block for ordinary detections (for example Object
-  Detection Model) now returns an input error (HTTP 400) instead of a server
-  error (HTTP 500). The message is unchanged. Behaviour with
-  `ENABLE_TENSOR_DATA_REPRESENTATION` is unchanged.
-- Oriented detections now state their `prediction_type`
-  (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
-  other detections do. A prediction without an inference id (a VLM answer, a
-  Workflow input without `inference_id`) gets a new one.
-  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
-  output of the Oriented Object Detection Model directly. The change applies
-  to oriented detections that reach them through a block that passes them on
-  (for example Detections Filter): Custom Metadata no longer answers that it
-  received no inference ids, and Model Monitoring Inference Aggregator reports
-  their model type and inference id.
-  Dataset Upload v1 and v2 now send the inference id of an oriented prediction
-  when they register the image (URL parameter `inference_id`): the id of the
-  prediction, or the new one when it had none, as they do for other
-  detections. Before, they registered the image without an inference id.
-  Existing blocks that read these two values now get them for oriented
-  detections. Known effects: a block that uses the query language (for example
-  Detections Filter) and reads the `prediction_type` property gets
-  `oriented-object-detection` where it got no value. Detections List Roll-Up v1
-  labels its output `instance-segmentation`, as it does for every input that
-  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
-  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
-  report the inference id of the first input for all rows, as they do for
-  other detections.
-  Workflow JSON for oriented detections is unchanged.
-  One case stops working, with the default NumPy data representation: a custom
-  or plugin block that builds oriented detections itself, without the
-  `prediction_type` and `inference_id` data columns, can no longer send them
-  to Detections Stitch v1 or Detections Consensus v1 together with detections
-  from a model. The step fails with `All data dictionaries must have the same
-  keys to merge`. Add the two columns in that block.
 
 ### Execution engine
 
