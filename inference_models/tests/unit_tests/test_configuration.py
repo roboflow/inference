@@ -84,10 +84,15 @@ def test_get_rfdetr_pipeline_depth_rejects_invalid_environment(
         get_rfdetr_pipeline_depth()
 
 
-def test_roboflow_api_host_defaults_to_us_production(reload_configuration) -> None:
-    configuration = reload_configuration()
+@pytest.mark.parametrize("variables", [{}, {"PROJECT": "roboflow-platform"}])
+def test_roboflow_api_host_defaults_to_us_production(
+    reload_configuration, variables
+) -> None:
+    configuration = reload_configuration(**variables)
     assert configuration.ROBOFLOW_REGION == "us"
     assert configuration.ROBOFLOW_API_HOST == "https://api.roboflow.com"
+    assert configuration.WORKFLOW_API_BASE_URL == "https://api.roboflow.com"
+    assert configuration.WORKFLOW_WEIGHTS_HOST == "https://api.roboflow.com"
 
 
 @pytest.mark.parametrize(

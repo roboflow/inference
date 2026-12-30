@@ -1,12 +1,31 @@
 """Exercise Modal startup imports and cancellation in a fresh interpreter."""
 
 import os
+import runpy
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+
+
+def test_modal_worker_preserves_deployment_issuer(monkeypatch):
+    from inference.core import env
+
+    monkeypatch.setitem(sys.modules, "modal", MagicMock())
+    monkeypatch.setattr(env, "PROJECT", "roboflow-platform")
+    monkeypatch.setattr(env, "ROBOFLOW_REGION", "eu")
+    monkeypatch.setenv("ROBOFLOW_ENVIRONMENT", "staging")
+    monkeypatch.setattr(env, "API_BASE_URL", "https://issuer.example")
+    deployment = runpy.run_path(
+        str(Path(env.__file__).parent / "interfaces/webrtc_worker/modal.py")
+    )
+    worker = deployment["decorator_kwargs"]["env"]
+    assert worker["API_BASE_URL"] == "https://issuer.example"
+    assert worker["ROBOFLOW_REGION"] == "eu"
+    assert worker["ROBOFLOW_ENVIRONMENT"] == "staging"
 
 
 @pytest.mark.parametrize(

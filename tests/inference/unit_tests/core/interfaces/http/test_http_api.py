@@ -256,6 +256,24 @@ def _build_dedicated_deployment_interface(
     return interface, model_manager, workspace_lookup_mock
 
 
+@pytest.mark.parametrize(
+    "params, headers, body",
+    [
+        ({"api_key": "ordinary"}, {}, {"api_key": "wfgr_scoped"}),
+        ({"api_key": "ordinary"}, {"Authorization": "Bearer wfgr_scoped"}, {}),
+        ({}, {"Authorization": "Bearer ordinary"}, {"api_key": "wfgr_scoped"}),
+    ],
+)
+def test_dedicated_auth_rejects_mixed_workflow_keys(monkeypatch, params, headers, body):
+    interface, _, lookup = _build_dedicated_deployment_interface(monkeypatch)
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/workflows/run", params=params, headers=headers, json=body
+        )
+    assert response.status_code == 401
+    lookup.assert_not_awaited()
+
+
 def test_dedicated_auth_refuses_workflow_grants_before_lookup(monkeypatch):
     interface, _, lookup = _build_dedicated_deployment_interface(monkeypatch)
     with TestClient(interface.app) as client:

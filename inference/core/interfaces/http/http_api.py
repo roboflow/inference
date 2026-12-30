@@ -1476,19 +1476,26 @@ class HttpInterface(BaseInterface):
                 api_key = req_params.get("api_key", None)
                 if api_key is None:
                     api_key = extract_api_key_from_headers(request.headers)
-                if (
+                use_body_key = (
                     api_key is None
                     and get_content_type(request) == "application/json"
                     and int(request.headers.get("content-length", 0)) > 0
-                ):
-                    # have to try catch here, because some legacy endpoints that abuse Content-Type header but dont actually receive json
+                )
+                # A route can read a different key than the one selected here.
+                # Preserve ordinary key precedence while refusing every grant.
+                if use_body_key or inspect_dispatch_body(request.scope):
                     try:
-                        json_params = await request.json()
-                    except Exception:
-                        pass
-                api_key = json_params.get("api_key", api_key)
+                        parsed = await request.json()
+                        if isinstance(parsed, dict):
+                            json_params = parsed
+                    except ValueError:
+                        pass  # Some legacy clients label binary data as JSON.
+                if use_body_key:
+                    api_key = json_params.get("api_key")
 
-                if api_key is None or is_workflow_grant(api_key):
+                if api_key is None or has_workflow_credential(
+                    request.scope, json_params
+                ):
                     return _unauthorized_response("Unauthorized api_key")
 
                 cache_entry = cached_api_keys.get(api_key)

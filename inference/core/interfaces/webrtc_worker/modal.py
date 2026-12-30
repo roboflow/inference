@@ -11,6 +11,7 @@ from inference.core import logger
 from inference.core.env import (
     ALLOW_CUSTOM_PYTHON_EXECUTION_IN_WORKFLOWS,
     ALLOW_WEBHOOK_WORKFLOWS_SINK_TO_NON_GLOBAL_ADDRESSES,
+    API_BASE_URL,
     INTERNAL_WEIGHTS_URL_SUFFIX,
     LOG_LEVEL,
     MODAL_TOKEN_ID,
@@ -24,6 +25,7 @@ from inference.core.env import (
     MODELS_CACHE_AUTH_ENABLED,
     PROJECT,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
+    ROBOFLOW_REGION,
     WEBEXEC_TRANSPORT,
     WEBEXEC_WS_CONNECT_TIMEOUT_SECONDS,
     WEBEXEC_WS_CONNECTION_POOL_SIZE,
@@ -85,6 +87,7 @@ from inference.core.interfaces.webrtc_worker.utils import (
 from inference.core.managers.base import ModelManager
 from inference.core.registries.roboflow import RoboflowModelRegistry
 from inference.core.roboflow_api import get_workflow_specification
+from inference.core.utils.regions import get_roboflow_environment
 from inference.core.version import __version__
 from inference.models.aliases import resolve_roboflow_model_alias
 from inference.models.owlv2.owlv2 import PRELOADED_HF_MODELS, preload_owlv2_model
@@ -177,9 +180,10 @@ if modal is not None:
             "ONNXRUNTIME_EXECUTION_PROVIDERS": "[CUDAExecutionProvider,CPUExecutionProvider]",
             "PROJECT": PROJECT,
             "PYTHONASYNCIODEBUG": os.getenv("PYTHONASYNCIODEBUG", ""),
-            "ROBOFLOW_ENVIRONMENT": (
-                "prod" if PROJECT == "roboflow-platform" else "staging"
-            ),
+            # Resolve workflow grants and usage against the deployment's issuer.
+            "API_BASE_URL": API_BASE_URL,
+            "ROBOFLOW_REGION": ROBOFLOW_REGION,
+            "ROBOFLOW_ENVIRONMENT": get_roboflow_environment(project=PROJECT),
             "ROBOFLOW_INTERNAL_SERVICE_NAME": WEBRTC_MODAL_ROBOFLOW_INTERNAL_SERVICE_NAME,
             "ROBOFLOW_INTERNAL_SERVICE_SECRET": ROBOFLOW_INTERNAL_SERVICE_SECRET,
             "WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE": WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE,
