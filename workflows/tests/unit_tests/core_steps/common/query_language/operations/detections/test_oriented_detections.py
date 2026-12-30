@@ -23,7 +23,6 @@ import supervision as sv
 import torch
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     is_native_obb,
     native_corners,
     native_obb_from_inference,
@@ -49,6 +48,7 @@ from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from inference_models.models.base.object_detection import Detections
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 HEIGHT, WIDTH = 300, 400
 # (centre x, centre y, width, height, degrees, class id, heading, class name)
