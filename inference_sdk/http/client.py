@@ -267,6 +267,17 @@ def wrap_errors_async(function: callable) -> callable:
     return decorate
 
 
+def _sam3_embedding_payload(
+    inference_input: Union[ImagesReference, List[ImagesReference]],
+    image_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    if image_id is None:
+        return None
+    if isinstance(inference_input, list) and len(inference_input) > 1:
+        raise InvalidParameterError("Only a single image can use an explicit image_id.")
+    return {"image_id": image_id}
+
+
 class InferenceHTTPClient:
     """HTTP client for making inference requests to Roboflow's API.
 
@@ -2116,6 +2127,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam2/segment_image",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return result
 
@@ -2157,6 +2169,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam2/segment_image",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return result
 
@@ -2352,6 +2365,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/concept_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2389,6 +2403,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/concept_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors
@@ -2424,6 +2439,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/visual_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2455,6 +2471,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/visual_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors
@@ -2467,18 +2484,17 @@ class InferenceHTTPClient:
 
         Args:
             inference_input: Input image(s) to embed.
-            image_id: Optional cache ID for embeddings. Defaults to None.
+            image_id: Cache ID for a single image. Omit for multiple images
+                so the server can cache each embedding separately.
 
         Returns:
             Embedding results with image_id and processing time.
         """
-        extra_payload = {}
-        if image_id is not None:
-            extra_payload["image_id"] = image_id
         return self._post_images(
             inference_input=inference_input,
             endpoint="/sam3/embed_image",
-            extra_payload=extra_payload if extra_payload else None,
+            extra_payload=_sam3_embedding_payload(inference_input, image_id),
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2491,18 +2507,17 @@ class InferenceHTTPClient:
 
         Args:
             inference_input: Input image(s) to embed.
-            image_id: Optional cache ID for embeddings. Defaults to None.
+            image_id: Cache ID for a single image. Omit for multiple images
+                so the server can cache each embedding separately.
 
         Returns:
             Embedding results with image_id and processing time.
         """
-        extra_payload = {}
-        if image_id is not None:
-            extra_payload["image_id"] = image_id
         return await self._post_images_async(
             inference_input=inference_input,
             endpoint="/sam3/embed_image",
-            extra_payload=extra_payload if extra_payload else None,
+            extra_payload=_sam3_embedding_payload(inference_input, image_id),
+            single_image_per_request=True,
         )
 
     @deprecated(
