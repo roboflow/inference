@@ -17,7 +17,17 @@ from enum import Enum
 from hashlib import sha256
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 
 import aiohttp
 import backoff
@@ -135,6 +145,10 @@ ASSUME_IDENTITY_AUTHORISED_WORKSPACE_HEADER = "x-assume-identity-authorised-work
 assume_identity_authorised_workspace_db_id: contextvars.ContextVar[
     Optional[WorkspaceID]
 ] = contextvars.ContextVar("assume_identity_authorised_workspace_db_id", default=None)
+
+
+if TYPE_CHECKING:
+    from inference.core.interfaces.http.workflow_dispatch import WorkflowDispatch
 
 
 def service_secret_is_valid(service_secret: object) -> bool:
@@ -480,6 +494,56 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                 message="Connectivity error", inner_error=error
             ) from error
         raise error
+
+
+async def get_workflow_dispatch_authorization(
+    dispatch: "WorkflowDispatch",
+) -> ServerlessUsageCheckResponse:
+    """Ask the issuer for a decision restricted to one dispatch.
+
+    Args:
+        dispatch: Workflow credential and operation from a trusted caller.
+
+    Returns:
+        A status and public workspace slug. No workspace impersonation is granted.
+    """
+    url = f"{API_BASE_URL.rstrip('/')}/serverless/usage-check?nocache=true"
+    secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if OFFLINE_MODE or not secret or wrap_url(url) != url:
+        return ServerlessUsageCheckResponse(status_code=503)
+
+    headers = build_roboflow_api_headers(
+        explicit_headers={**dispatch.headers, INTERNAL_SERVICE_SECRET_HEADER: secret}
+    )
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url,
+                headers=headers,
+                timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+                allow_redirects=False,
+            ) as response:
+                if response.status in (401, 403):
+                    return ServerlessUsageCheckResponse(status_code=401)
+                if response.status == 402:
+                    return ServerlessUsageCheckResponse(status_code=402)
+                if response.status != 200:
+                    return ServerlessUsageCheckResponse(status_code=503)
+                payload = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return ServerlessUsageCheckResponse(status_code=503)
+
+    if (
+        not isinstance(payload, dict)
+        or not workspace_id_is_valid(payload.get("workspace"))
+        or not workspace_db_id_is_valid(payload.get("workspaceId"))
+        or not dispatch.approved(payload)
+    ):
+        return ServerlessUsageCheckResponse(status_code=401)
+
+    return ServerlessUsageCheckResponse(
+        status_code=200, workspace_id=payload["workspace"]
+    )
 
 
 @wrap_roboflow_api_errors_async()

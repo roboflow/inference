@@ -300,6 +300,10 @@ from inference.core.interfaces.http.request_metrics import (
 from inference.core.interfaces.http.video_processing import (
     infer_action_recognition_request,
 )
+from inference.core.interfaces.http.workflow_dispatch import (
+    has_workflow_credential,
+    resolve_dispatch,
+)
 from inference.core.interfaces.roboflow_platform_client import (
     install_workflows_platform_bindings,
 )
@@ -364,6 +368,7 @@ from inference.core.roboflow_api import (
     get_roboflow_workspace,
     get_roboflow_workspace_async,
     get_serverless_usage_check_async,
+    get_workflow_dispatch_authorization,
     get_workflow_specification,
     service_secret_is_valid,
     workspace_db_id_is_valid,
@@ -947,6 +952,18 @@ class HttpInterface(BaseInterface):
                     or scope_path.startswith("/_next/")
                 )
 
+                dispatch_body = {}
+                if get_content_type(request) == "application/json" and (
+                    not skip_check or scope_path.startswith("/workflows/")
+                ):
+                    try:
+                        parsed = await request.json()
+                        if isinstance(parsed, dict):
+                            dispatch_body = parsed
+                    except ValueError:
+                        pass
+                delegated = has_workflow_credential(request.scope, dispatch_body)
+
                 # for these routes we only want to auth if dynamic python modules are provided
                 if scope_path in [
                     "/workflows/blocks/describe",
@@ -959,14 +976,13 @@ class HttpInterface(BaseInterface):
                         get_content_type(request) == "application/json"
                         and int(request.headers.get("content-length", 0)) > 0
                     ):
-                        json_params = await request.json()
-                        dynamic_blocks_definitions = json_params.get(
+                        dynamic_blocks_definitions = dispatch_body.get(
                             "dynamic_blocks_definitions", None
                         )
                         if not dynamic_blocks_definitions:
                             skip_check = True
 
-                if skip_check:
+                if skip_check and not delegated:
                     return await call_next(request)
 
                 def _authorization_error_response(
@@ -1021,14 +1037,10 @@ class HttpInterface(BaseInterface):
                             and get_content_type(request) == "application/json"
                             and int(request.headers.get("content-length", 0)) > 0
                         ):
-                            # have to try catch here, because some legacy endpoints that abuse Content-Type header but dont actually receive json
-                            try:
-                                json_params = await request.json()
-                            except Exception:
-                                pass
+                            json_params = dispatch_body
                         api_key = json_params.get("api_key", api_key)
 
-                        if api_key is None:
+                        if not isinstance(api_key, str):
                             if auth_span is not None:
                                 auth_span.set_attribute("http.status_code", 401)
                                 auth_span.set_attribute(
@@ -1044,6 +1056,40 @@ class HttpInterface(BaseInterface):
                                 json_params=json_params,
                             )
                         )
+                        if delegated:
+                            proof = request.headers.get("x-roboflow-workflow-dispatch")
+                            if not service_secret_is_valid(proof):
+                                return _authorization_error_response(
+                                    401, "Unauthorized api_key"
+                                )
+
+                            dispatch = resolve_dispatch(
+                                scope=request.scope,
+                                credential=api_key,
+                                body=dispatch_body,
+                                non_billable=not enforce_credits_verification,
+                            )
+                            if dispatch is None:
+                                return _authorization_error_response(
+                                    401, "Unauthorized api_key"
+                                )
+
+                            result = await get_workflow_dispatch_authorization(
+                                dispatch=dispatch
+                            )
+                            if result.status_code != 200:
+                                return _authorization_error_response(
+                                    result.status_code,
+                                    "Workflow authorization failed",
+                                )
+                            response = await _call_next_with_assume_identity_authorised_workspace_db_id(
+                                request=request,
+                                call_next=call_next,
+                                workspace_db_id=None,
+                            )
+                            response.headers[WORKSPACE_ID_HEADER] = result.workspace_id
+                            return response
+
                         cache_key = (api_key, enforce_credits_verification)
                         cache_entry = cached_api_keys.get(cache_key)
                         workspace_id = None

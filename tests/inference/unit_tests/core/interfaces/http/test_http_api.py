@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import numpy as np
 import pytest
+from aioresponses import aioresponses
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
@@ -2896,3 +2897,184 @@ def test_failed_key_check_log_names_the_error_and_status_only(monkeypatch) -> No
     assert log.call_args.args[1:] == ("RoboflowAPIUnsuccessfulRequestError", 503)
     assert "my-key" not in str(log.call_args_list)
     assert "upstream body" not in str(log.call_args_list)
+
+
+@pytest.fixture
+def serverless_dispatch(monkeypatch):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
+    monkeypatch.setattr(roboflow_api, "API_BASE_URL", "https://api.example")
+    interface, _, usage, lookup = _build_serverless_interface(monkeypatch, None)
+    execution = MagicMock()
+    execution.init.return_value.run.return_value = []
+    monkeypatch.setattr(http_api, "ExecutionEngine", execution)
+    with TestClient(interface.app) as client, aioresponses() as issuer:
+        yield client, issuer, execution
+    usage.assert_not_awaited()
+    lookup.assert_not_awaited()
+
+
+def _dispatch_request():
+    return {
+        "headers": {
+            "X-Roboflow-Workflow-Dispatch": "dispatcher",
+            "X-Roboflow-Workflow-Id": "a",
+        },
+        "json": {
+            "api_key": "wfgr_example",
+            "workflow_id": "a",
+            "specification": {"version": "1.0", "inputs": [], "steps": []},
+            "inputs": {},
+        },
+    }
+
+
+def _dispatch_approval(**changes):
+    return {
+        "workspace": "ws-1",
+        "workspaceId": "db-1",
+        "underCap": True,
+        "workflowGrant": {
+            "workflowId": "a",
+            "operation": "run",
+            "expiresAt": int(time.time()) + 60,
+            **changes,
+        },
+    }
+
+
+def test_serverless_dispatch_rechecks_each_workflow_execution(serverless_dispatch):
+    client, issuer, execution = serverless_dispatch
+    url = "https://api.example/serverless/usage-check?nocache=true"
+    issuer.get(url, payload=_dispatch_approval())
+    issuer.get(url, status=401)
+    issuer.get(url, payload=_dispatch_approval(expiresAt=int(time.time())))
+    issuer.get(url, status=402)
+    issuer.get(url, payload=_dispatch_approval())
+    results = [client.post("/workflows/run", **_dispatch_request()) for _ in range(5)]
+
+    assert [r.status_code for r in results] == [200, 401, 401, 402, 200]
+    assert results[0].headers[WORKSPACE_ID_HEADER] == "ws-1"
+    assert execution.init.call_count == 2
+    for call in execution.init.call_args_list:
+        assert (
+            call.kwargs["init_parameters"]["workflows_core.api_key"] == "wfgr_example"
+        )
+    calls = next(iter(issuer.requests.values()))
+    assert len(calls) == 5
+    for call in calls:
+        assert call.kwargs["allow_redirects"] is False
+        headers = call.kwargs["headers"]
+        assert headers["Authorization"] == "Bearer wfgr_example"
+        assert headers["X-Roboflow-Internal-Service-Secret"] == "issuer"
+        assert headers["X-Roboflow-Workflow-Id"] == "a"
+        assert headers["X-Roboflow-Workflow-Operation"] == "run"
+        assert "dispatcher" not in headers.values()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "proof",
+        "wrong",
+        "id",
+        "query",
+        "bearer",
+        "billing",
+        "route",
+        "method",
+        "empty_describe",
+    ],
+)
+def test_serverless_dispatch_rejects_ambiguous_requests(
+    serverless_dispatch, monkeypatch, field
+):
+    client, issuer, execution = serverless_dispatch
+    request = _dispatch_request()
+    path = "/workflows/run"
+    if field == "proof":
+        request["headers"].pop("X-Roboflow-Workflow-Dispatch")
+    elif field == "wrong":
+        request["headers"]["X-Roboflow-Workflow-Dispatch"] = "other"
+    elif field == "id":
+        request["json"]["workflow_id"] = "b"
+    elif field == "query":
+        request["params"] = {"api_key": "other"}
+    elif field == "bearer":
+        request["headers"]["Authorization"] = "Bearer other"
+    elif field == "billing":
+        request["params"] = {"countinference": "false", "service_secret": "dispatcher"}
+    elif field == "route":
+        path = "/infer/x"
+    elif field == "empty_describe":
+        path = "/workflows/blocks/describe"
+        request["headers"] = {}
+        request["json"] = {"api_key": "wfgr_example", "dynamic_blocks_definitions": []}
+    response = client.request("GET" if field == "method" else "POST", path, **request)
+    assert response.status_code == 401
+    assert not issuer.requests
+    execution.init.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "status,payload,expected",
+    [
+        (200, {"workspace": "ws-1", "workspaceId": "db-1", "underCap": True}, 401),
+        (200, _dispatch_approval(operation="stream"), 401),
+        (200, _dispatch_approval(workflowId="b"), 401),
+        (200, {**_dispatch_approval(), "workspaceId": None}, 401),
+        (200, {**_dispatch_approval(), "underCap": False}, 401),
+        (302, {}, 503),
+        (503, {}, 503),
+    ],
+)
+def test_serverless_dispatch_requires_approval(
+    serverless_dispatch, status, payload, expected
+):
+    client, issuer, execution = serverless_dispatch
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true",
+        status=status,
+        payload=payload,
+    )
+    response = client.post("/workflows/run", **_dispatch_request())
+    assert response.status_code == expected
+    execution.init.assert_not_called()
+
+
+@pytest.mark.parametrize("gateway", [True, False])
+def test_serverless_dispatch_requires_direct_authenticated_issuer(
+    serverless_dispatch, monkeypatch, gateway
+):
+    client, issuer, execution = serverless_dispatch
+    if gateway:
+        monkeypatch.setattr(
+            roboflow_api, "wrap_url", lambda _: "https://gateway.example"
+        )
+    else:
+        monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not issuer.requests
+    execution.init.assert_not_called()
+
+
+def test_serverless_dispatch_does_not_upgrade_to_a_regular_key(serverless_dispatch):
+    client, issuer, execution = serverless_dispatch
+    request = _dispatch_request()
+    request["headers"] = {"Authorization": "Bearer ordinary"}
+    assert client.post("/workflows/run", **request).status_code == 401
+    execution.init.assert_not_called()
+    assert not issuer.requests
+
+
+def test_serverless_dispatch_authorizes_metadata_before_skip(serverless_dispatch):
+    client, issuer, execution = serverless_dispatch
+    url = "https://api.example/serverless/usage-check?nocache=true"
+    issuer.get(url, status=401)
+    request = _dispatch_request()
+    request["json"] = {"api_key": "wfgr_example", "dynamic_blocks_definitions": []}
+    request["params"] = {"countinference": "false", "service_secret": "dispatcher"}
+    assert client.post("/workflows/blocks/describe", **request).status_code == 401
+    calls = next(iter(issuer.requests.values()))
+    assert calls[0].kwargs["headers"]["X-Roboflow-Workflow-Operation"] == "describe"
+    execution.init.assert_not_called()
