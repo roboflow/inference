@@ -9,6 +9,9 @@ from uuid import uuid4
 import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field, PositiveInt
+from roboflow_workflows.core_steps.common.oriented import (
+    align_native_obb_optional_values,
+)
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     IMAGE_DIMENSIONS_KEY,
@@ -406,6 +409,10 @@ def agree_on_consensus_for_all_detections_sources(
         detections_from_sources=detections_from_sources
     ):
         return "undefined", False, {}, sv.Detections.empty()
+    # Oriented detections read from Workflow JSON can differ in the tracker id
+    # and the optional values of their rows; the detections that agree are
+    # merged below. Other detections are passed on as they are.
+    detections_from_sources = align_native_obb_optional_values(detections_from_sources)
     parent_id = get_parent_id_of_detections_from_sources(
         detections_from_sources=detections_from_sources,
     )

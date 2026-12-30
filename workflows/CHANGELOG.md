@@ -59,12 +59,20 @@ for contributor and maintainer responsibilities.
     Event Log v1, Detections Difference v1, Overlap Filter v1, Detections
     Stitch v1, Detections Classes Replacement v1, and the blocks listed for
     the other keys (for example `tracker_id` after Time in Zone).
-  With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 and
-  Detections Stitch v1 accept tracked and untracked oriented detections
-  together. Before, serializing their output failed; now the detections that
-  came in with a `tracker_id` have the key and the others do not, as for other
-  detections. With the default NumPy data representation these two blocks
-  refuse such inputs, as before.
+  Oriented detections whose inputs differ in these values still join.
+  Detections Combine v1 and Detections Stitch v1 keep the values each
+  detection came in with, in both data representations: a detection without a
+  value gets no key. So they accept tracked and untracked oriented detections
+  together, and the detections that came in with a `tracker_id` have the key,
+  as for other detections. Before, that failed: with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` when the output was serialized, with the
+  default NumPy data representation in the step (`All or none of the
+  'tracker_id' fields must be None`). One exception, with the default NumPy
+  data representation: `velocity`, `smoothed_velocity` and
+  `nearest_target_distance` are left out of the output of the two blocks when
+  one of their inputs has none, because a response states them for every
+  detection or for none. Detections Consensus v1 accepts such inputs as well
+  and returns what it returned before: its output never holds these values.
 - A Workflow input of kind `oriented_object_detection_prediction` whose
   detections name different `parent_id` values now keeps the `parent_id` of
   each detection in Workflow JSON. Before, every detection got the `parent_id`

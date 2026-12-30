@@ -4,6 +4,9 @@ from typing import Dict, List, Literal, Optional, Tuple, Type, Union
 import numpy as np
 import supervision as sv
 from pydantic import ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import (
+    align_native_obb_optional_values,
+)
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
@@ -275,6 +278,12 @@ class DetectionsStitchBlockV1(WorkflowBlock):
                 "masks, or none may."
             )
 
+        # Oriented detections read from Workflow JSON can differ in the tracker
+        # id and the optional values of their rows. Other detections are passed
+        # on as they are.
+        re_aligned_predictions = align_native_obb_optional_values(
+            re_aligned_predictions
+        )
         merged = sv.Detections.merge(detections_list=re_aligned_predictions)
         preserve_compact = use_compact_masks and compact_inputs_only
         if overlap_filter is OverlapFilter.NONE and not preserve_compact:

@@ -780,6 +780,108 @@ def _native_obb_in_frame(detections, metadata):
     return result
 
 
+# Optional values that a response states in every row or in none (see
+# `_OPTIONAL_ROW_FIELDS`).
+_EVERY_ROW_OR_NONE_KEYS = (
+    VELOCITY_KEY_IN_SV_DETECTIONS,
+    SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+    NEAREST_TARGET_DISTANCE_KEY,
+)
+
+
+def align_native_obb_optional_values(carriers):
+    """Give NumPy carriers of oriented detections the same optional columns.
+
+    ``sv.Detections.merge`` joins carriers only when all of them hold the same
+    data columns and when all or none of them hold tracker ids. Oriented
+    detections read from Workflow JSON keep the optional values of their rows
+    (the tracker id, ``_OPTIONAL_ROW_FIELDS``, the source detection), so two
+    inputs of one block can differ in these columns. Call this function on
+    the carriers right before ``sv.Detections.merge``. It makes the columns
+    equal:
+
+    * the tracker id and every optional value that a row may lack are kept. A
+      carrier without the column gets one that holds ``None`` in every row,
+      the form such a column has after ``native_obb_from_inference``;
+    * ``velocity``, ``smoothed_velocity`` and ``nearest_target_distance`` are
+      stated in every row or in none. When one carrier lacks such a column, it
+      is removed from the others. No value is made up for a row;
+    * when the source detection column is kept, every carrier gets its header
+      mark, so the headers stay equal as well.
+
+    Only non-empty NumPy carriers of oriented detections are compared and
+    changed: ``sv.Detections.merge`` skips empty carriers, and other detections
+    keep the behaviour of ``sv.Detections.merge``. The columns
+    ``prediction_type`` and ``inference_id`` are not touched (decision D3b).
+
+    When nothing differs, the given sequence itself is returned and nothing is
+    copied. A changed carrier is a new object that shares the arrays of its
+    source; no input is modified.
+
+    Args:
+        carriers: A sequence of the detections that are about to be merged.
+
+    Returns:
+        The given sequence, or a new list with the carriers in the same order.
+    """
+    native = [
+        index
+        for index, carrier in enumerate(carriers)
+        if isinstance(carrier, sv.Detections)
+        and len(carrier)
+        and is_native_obb(carrier)
+    ]
+    if len(native) < 2:
+        return carriers
+
+    stated = [
+        {key for key in _OPTIONAL_ROW_KEYS if key in carriers[index].data}
+        for index in native
+    ]
+    tracked = [carriers[index].tracker_id is not None for index in native]
+    marked = [
+        bool(carriers[index].metadata.get(_ROWS_STATE_SOURCE_DETECTION_KEY))
+        for index in native
+    ]
+    if (
+        all(keys == stated[0] for keys in stated)
+        and len(set(tracked)) == 1
+        and len(set(marked)) == 1
+    ):
+        return carriers
+
+    removed = {
+        key
+        for key in _EVERY_ROW_OR_NONE_KEYS
+        if not all(key in keys for keys in stated)
+    }
+    kept = set().union(*stated) - removed
+    mark = SOURCE_DETECTION_ID_KEY in kept or any(marked)
+    result = list(carriers)
+    for index, keys, has_tracker_ids, has_mark in zip(native, stated, tracked, marked):
+        carrier = carriers[index]
+        changes = {}
+        if keys != kept:
+            data = {
+                key: value for key, value in carrier.data.items() if key not in removed
+            }
+            for key in _OPTIONAL_ROW_KEYS:
+                if key in kept and key not in data:
+                    data[key] = np.full(len(carrier), None, dtype=object)
+            changes["data"] = data
+        if any(tracked) and not has_tracker_ids:
+            changes["tracker_id"] = np.full(len(carrier), None, dtype=object)
+        if mark and not has_mark:
+            changes["metadata"] = {
+                **carrier.metadata,
+                _ROWS_STATE_SOURCE_DETECTION_KEY: True,
+            }
+        if changes:
+            result[index] = replace(carrier, **changes)
+
+    return result
+
+
 def _move_native_obb_perspective_transform_to_root(
     metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
 ) -> None:
