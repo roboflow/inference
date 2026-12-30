@@ -193,12 +193,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1 import (
         MaskEdgeSnapBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v2 import (
+        MaskEdgeSnapBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v1_tensor import (
         MaskAreaMeasurementBlockV1,
     )
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1_tensor import (
         MaskEdgeSnapBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v2_tensor import (
+        MaskEdgeSnapBlockV2,
     )
 
 from roboflow_workflows.core_steps.classical_cv.morphological_transformation.v1 import (
@@ -2200,6 +2206,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         DetectionsCombineBlockV1,
         MaskAreaMeasurementBlockV1,
         MaskEdgeSnapBlockV1,
+        MaskEdgeSnapBlockV2,
         ContrastEnhancementBlock,
         MorphologicalTransformationBlockV2,
     ]

@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Mask Edge Snap v2 (`roboflow_core/mask_edge_snap@v2`) keeps the holes of a mask and
+  snaps their edges too. v1 is unchanged and still fills them.
+
 ## `0.10.0`
 
 Bundled execution engine: `1.22.0`.
