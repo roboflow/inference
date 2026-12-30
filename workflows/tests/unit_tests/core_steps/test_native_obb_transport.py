@@ -11,7 +11,6 @@ from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     SOURCE_DETECTION_ID_KEY,
     annotate_native_obb,
-    assert_native_invariants,
     native_corners,
     native_obb_from_inference,
     native_obb_to_sv,
@@ -50,6 +49,8 @@ from roboflow_workflows.core_steps.transformations.detections_combine import (
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 
 def response():

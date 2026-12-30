@@ -6,19 +6,21 @@ representation the process is configured for. The helpers pick their branch
 from the carrier type.
 """
 
+import inspect
 import json
 import math
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
+import roboflow_workflows
 import supervision as sv
 import torch
 from roboflow_workflows.core_steps.common import oriented
 from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
-    assert_native_invariants,
     combined_native_header,
     empty_native_like,
     is_native_obb,
@@ -57,6 +59,8 @@ from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
 )
+
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 HEIGHT, WIDTH = 300, 400
 # (centre x, centre y, width, height, degrees, class id, heading, class name)
@@ -854,6 +858,43 @@ def test_relabel_native_rejects_wrong_lengths_and_a_missing_class_table(
 
 
 # ------------------------------------------------------------- invariants
+
+_INVARIANTS_COPIES = (
+    "workflows/tests/unit_tests/core_steps/_oriented_invariants.py",
+    "tests/workflows/integration_tests/execution/_oriented_invariants.py",
+)
+
+
+def test_no_production_module_names_the_invariants_check() -> None:
+    # Maintainer decision (2026-12-30): `assert_native_invariants` is test
+    # code only. No file of the package may hold or mention it.
+    package = Path(roboflow_workflows.__file__).resolve().parent
+    files = [
+        path
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+    assert any(path.name == "oriented.py" for path in files)
+
+    offenders = [
+        str(path.relative_to(package))
+        for path in files
+        if b"assert_native_invariants" in path.read_bytes()
+    ]
+
+    assert offenders == []
+
+
+def test_the_two_copies_of_the_invariants_check_are_identical() -> None:
+    # The two test trees cannot import each other, so each holds a copy.
+    repository = Path(__file__).resolve().parents[4]
+    first, second = (repository / path for path in _INVARIANTS_COPIES)
+    assert first.samefile(inspect.getsourcefile(assert_native_invariants))
+    if not second.parent.is_dir():
+        pytest.skip(f"{_INVARIANTS_COPIES[1]}: this tree is not present")
+
+    assert second.is_file(), f"{_INVARIANTS_COPIES[1]} is missing"
+    assert first.read_bytes() == second.read_bytes()
 
 
 def test_assert_native_invariants_accepts_what_the_producers_emit(kind: str) -> None:
