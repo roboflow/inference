@@ -25,6 +25,8 @@ for contributor and maintainer responsibilities.
   - The class is selected as in v1. When no matched oriented detection has that class, the class of the selected oriented detection is used.
   - A group of matched detections without an oriented detection is dropped.
   - Sources of oriented detections must use the same image coordinate system; otherwise the step fails with an input error.
+  - A source of ordinary detections is checked against the oriented sources only by what it states: the crop offset and size of its image. A different offset or size fails with an input error. Ordinary detections do not record a flip, resize or perspective warp, so the block cannot tell whether an ordinary source was made on the same warped image as an oriented source or on the original one: run all sources of one consensus step on the same image. v1 has the same limit.
+  - For a group that holds both ordinary and oriented detections, the confidence threshold is applied with a tolerance of 1e-7, so that both data representations decide alike.
   - With several sources of oriented detections, class IDs follow the sorted class names of those sources. Compare the result with the original predictions by class name.
   - Two consensus detections that would share a detection ID get new IDs.
   - A source of oriented detections built without the `prediction_type` and `inference_id` data columns is accepted.
