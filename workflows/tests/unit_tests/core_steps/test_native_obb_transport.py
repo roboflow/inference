@@ -4423,3 +4423,28 @@ def test_consensus_v1_of_two_json_inputs_whose_rows_name_different_parents():
     assert len(result["parent"]["predictions"]) == 2
     assert _parent_ids(result["own"]) == ["image", "image"]
     assert _parent_ids(result["parent"]) == ["image", "image"]
+
+
+@pytest.mark.parametrize(
+    "first, expected",
+    [
+        ("a", ["image", "other", "image", "image"]),
+        ("b", ["image", "image", "image", "other"]),
+    ],
+)
+def test_combine_v1_of_json_inputs_keeps_the_parent_each_row_named(first, expected):
+    # The rows of input `b` name `image`. They must not get the name of the
+    # other input, and both coordinate systems must say the same.
+    second = "b" if first == "a" else "a"
+    result = _run_two_json_inputs_through_filters(
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "prediction_one": f"$steps.filter_{first}.predictions",
+            "prediction_two": f"$steps.filter_{second}.predictions",
+        },
+        a=_json_input_with_row_parents("a", ["image", "other"]),
+        b=_json_input_with_row_parents("b", ["image", "image"]),
+    )
+
+    assert _parent_ids(result["own"]) == expected
+    assert _parent_ids(result["parent"]) == expected
