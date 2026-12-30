@@ -34,7 +34,9 @@ import math
 import tarfile
 from dataclasses import replace
 from datetime import datetime
+from typing import Optional
 from unittest import mock
+from uuid import UUID
 
 import cv2
 import numpy as np
@@ -145,10 +147,17 @@ def _carrier(detections: sv.Detections):
     return native_obb_to_tensor(detections) if TENSOR else detections
 
 
-def _obb(*rows, frame: int = 0):
-    """Build the carrier the Oriented Object Detection Model block emits."""
+def _obb(*rows, frame: int = 0, inference_id: Optional[str] = None):
+    """Build the carrier the Oriented Object Detection Model block emits.
+
+    ``inference_id`` is the id the model response states; ``None`` is a
+    response without one.
+    """
+    response = _response(list(rows or (TILTED,)))
+    if inference_id is not None:
+        response[INFERENCE_ID_KEY] = inference_id
     detections = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(_response(list(rows or (TILTED,)))), _image(frame)
+        native_obb_from_inference(response), _image(frame)
     )
     return _carrier(detections)
 
@@ -1040,36 +1049,55 @@ def _dataset_upload(version: str):
     def case() -> dict:
         module = _module(f"sinks.roboflow.dataset_upload.{version}")
         implementation = _module("sinks.roboflow.dataset_upload.v1")
-        client = mock.MagicMock()
-        client.get_roboflow_workspace.return_value = "workspace"
-        client.register_image_at_roboflow.return_value = {"id": "image-1"}
-        block = _block(
-            module,
-            cache=mock.MagicMock(**{"get.return_value": None}),
-            api_key="key",
-            background_tasks=None,
-            thread_pool_executor=None,
-            disable_sinks=False,
-            platform_client=client,
-        )
-        with mock.patch.object(
-            implementation, "use_credit_of_matching_strategy", return_value="quota"
-        ), mock.patch.object(implementation, "return_strategy_credit"):
-            result = _run(
-                block,
-                images=[_image()],
-                predictions=[_obb()],
-                target_project="project",
-                usage_quota_name="quota",
-                fire_and_forget=False,
-                image_name=None,
+
+        def register(predictions) -> mock.MagicMock:
+            client = mock.MagicMock()
+            client.get_roboflow_workspace.return_value = "workspace"
+            client.register_image_at_roboflow.return_value = {"id": "image-1"}
+            block = _block(
+                module,
+                cache=mock.MagicMock(**{"get.return_value": None}),
+                api_key="key",
+                background_tasks=None,
+                thread_pool_executor=None,
+                disable_sinks=False,
+                platform_client=client,
             )
-        assert result == [
-            {
-                "error_status": False,
-                "message": "Successfully registered image and annotation",
-            }
-        ]
+            with mock.patch.object(
+                implementation, "use_credit_of_matching_strategy", return_value="quota"
+            ), mock.patch.object(implementation, "return_strategy_credit"):
+                result = _run(
+                    block,
+                    images=[_image()],
+                    predictions=[predictions],
+                    target_project="project",
+                    usage_quota_name="quota",
+                    fire_and_forget=False,
+                    image_name=None,
+                )
+            assert result == [
+                {
+                    "error_status": False,
+                    "message": "Successfully registered image and annotation",
+                }
+            ]
+            return client
+
+        def registered_inference_id(client: mock.MagicMock) -> str:
+            # The platform client puts this value in the URL parameter
+            # `inference_id` of the image registration, unless it is None.
+            value = client.register_image_at_roboflow.call_args.kwargs["inference_id"]
+            if value == "inference-1":
+                return "the id of the response"
+            try:
+                is_uuid4 = UUID(value).version == 4 and str(UUID(value)) == value
+            except (AttributeError, TypeError, ValueError):
+                is_uuid4 = False
+            return "a new uuid4" if is_uuid4 else f"other: {value!r}"
+
+        client = register(_obb())
+        generated = registered_inference_id(client)
+        stated = registered_inference_id(register(_obb(inference_id="inference-1")))
         upload = client.annotate_image_at_roboflow.call_args.kwargs
         annotation = json.loads(upload["annotation_content"])
         source = _response([TILTED])
@@ -1098,6 +1126,10 @@ def _dataset_upload(version: str):
                 else f"other: {json.dumps(annotation, sort_keys=True)}"
             ),
             "annotation file type": upload["annotation_file_type"],
+            # Maintainer decision D3b gave oriented detections an inference id.
+            # On main these blocks registered the image without one.
+            "registered inference id, response with an id": stated,
+            "registered inference id, response without an id": generated,
         }
 
     return case
@@ -1175,6 +1207,8 @@ _TRACKER = {
 _UPLOAD = {
     "annotation": "oriented JSON with the true box",
     "annotation file type": "json",
+    "registered inference id, response with an id": "the id of the response",
+    "registered inference id, response without an id": "a new uuid4",
 }
 
 # name -> (case, expectation). An expectation is one dict for both
