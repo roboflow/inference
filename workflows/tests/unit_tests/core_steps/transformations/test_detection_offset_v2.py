@@ -1,10 +1,16 @@
 """Detection Offset v2: upright input as v1, oriented boxes grown along their axes."""
 
+import json
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
+    deserialize_native_obb,
     native_corners,
+    native_obb_to_sv,
+    serialise_native_obb,
 )
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (
@@ -39,6 +45,7 @@ from tests.unit_tests.core_steps._oriented_invariants import assert_native_invar
 
 V1 = block_module("transformations.detection_offset.v1")
 V2 = block_module("transformations.detection_offset.v2")
+COMBINE_V1 = block_module("transformations.detections_combine.v1")
 
 
 def _run(predictions, offset_width=20, offset_height=10, units="Pixels"):
@@ -359,6 +366,189 @@ def test_workflow_json_names_the_source_detection_of_each_grown_box() -> None:
         assert all(
             row["detection_id"] not in ("forklift-0", "pallet-1") for row in grown
         ), coordinates_system
+
+
+# Finding R18: the grown boxes go through Workflow JSON and stay boxes of their
+# image. A grown box names the detection it grew from as its `parent_id`, so
+# the JSON states the parent of the image frame in `frame_parent_id`. Before,
+# an input read from that JSON took the first source detection for its image.
+
+ONE_AND_TWO_DETECTIONS = pytest.mark.parametrize(
+    "rows", [[TILTED], [TILTED, PALLET]], ids=["one detection", "two detections"]
+)
+
+
+def _frame_and_sources(detections) -> tuple:
+    """Read the parent of the image frame and the source detection of every row."""
+    as_numpy = native_obb_to_sv(detections)
+    sources = as_numpy.data.get(SOURCE_DETECTION_ID_KEY, [None] * len(as_numpy))
+    return (
+        as_numpy.metadata["parent_id"],
+        [None if value is None else str(value) for value in sources],
+    )
+
+
+def _through_json(payload: dict) -> dict:
+    return json.loads(json.dumps(payload))
+
+
+def _parent_ids(payload: dict) -> list:
+    return [row.get("parent_id") for row in payload["predictions"]]
+
+
+@ONE_AND_TWO_DETECTIONS
+def test_grown_boxes_keep_their_image_and_their_sources_through_workflow_json(
+    rows,
+) -> None:
+    # given
+    source_ids = [row["detection_id"] for row in rows]
+    result = _run(oriented(*rows))
+
+    # when: the output is written as Workflow JSON, read back and written again
+    saved = _through_json(serialise_native_obb(result))
+    replayed = deserialize_native_obb("predictions", saved)
+    saved_again = _through_json(serialise_native_obb(replayed))
+
+    # then: the image and the source of every row are the same at each stage
+    assert _frame_and_sources(result) == ("image", source_ids)
+    assert _frame_and_sources(replayed) == ("image", source_ids)
+    for payload in (saved, saved_again):
+        assert payload["frame_parent_id"] == "image"
+        assert _parent_ids(payload) == source_ids
+    assert [row["detection_id"] for row in saved_again["predictions"]] == [
+        str(value) for value in stored(result, "detection_id")
+    ]
+    np.testing.assert_allclose(
+        serialized_boxes(replayed), serialized_boxes(result), atol=1e-9
+    )
+    assert_native_invariants(replayed)
+
+
+@ONE_AND_TWO_DETECTIONS
+@pytest.mark.parametrize("grown_first", [True, False])
+def test_detections_combine_v1_joins_grown_boxes_and_their_workflow_json_alike(
+    rows, grown_first
+) -> None:
+    # given: the grown boxes as the block returns them and as read from their
+    # Workflow JSON, and another prediction of the same image
+    source_ids = [row["detection_id"] for row in rows]
+    untouched = oriented(
+        *[dict(row, detection_id=f"other-{index}") for index, row in enumerate(rows)]
+    )
+    result = _run(oriented(*rows))
+    replayed = deserialize_native_obb(
+        "predictions", _through_json(serialise_native_obb(result))
+    )
+    image = [None] * len(rows)
+    expected = source_ids + image if grown_first else image + source_ids
+
+    for grown in (result, replayed):
+        # when
+        inputs = (grown, untouched) if grown_first else (untouched, grown)
+        combined = checked(
+            COMBINE_V1.DetectionsCombineBlockV1().run(*inputs)["predictions"]
+        )
+
+        # then: one image; the untouched rows state no source detection and
+        # are written with the image as their parent
+        assert _frame_and_sources(combined) == ("image", expected)
+        payload = serialise_native_obb(combined)
+        assert payload["frame_parent_id"] == "image"
+        assert _parent_ids(payload) == [value or "image" for value in expected]
+        # and the mixed rows come back from their own Workflow JSON the same
+        mixed = deserialize_native_obb("predictions", _through_json(payload))
+        assert _frame_and_sources(mixed) == ("image", expected)
+
+
+def _offset_and_combine_definition(prediction_one: str) -> dict:
+    """Build Offset v2 on input ``a`` next to Combine v1 of two predictions.
+
+    ``prediction_one`` of Combine is the Offset output or input ``a`` itself;
+    ``prediction_two`` is input ``b``.
+    """
+    return {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowBatchInput", "name": name, "kind": [ORIENTED_KIND]}
+            for name in ("a", "b")
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detection_offset@v2",
+                "name": "offset",
+                "predictions": "$inputs.a",
+                "offset_width": 20,
+                "offset_height": 10,
+            },
+            {
+                "type": "roboflow_core/detections_combine@v1",
+                "name": "combine",
+                "prediction_one": prediction_one,
+                "prediction_two": "$inputs.b",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": name,
+                "selector": f"$steps.{name}.predictions",
+            }
+            for name in ("offset", "combine")
+        ],
+    }
+
+
+@ONE_AND_TWO_DETECTIONS
+def test_workflow_gives_the_same_for_grown_boxes_and_their_workflow_json(rows) -> None:
+    # given: two predictions of the image named "image"
+    source_ids = [row["detection_id"] for row in rows]
+    prediction = response([dict(row, parent_id="image") for row in rows])
+
+    # when: Combine v1 takes the Offset output directly, and in a second run
+    # the JSON of that output as a Workflow input
+    (direct,) = run_workflow(
+        _offset_and_combine_definition("$steps.offset.predictions"),
+        {"a": [prediction], "b": [prediction]},
+    )
+    saved = _through_json(direct["offset"])
+    (replay,) = run_workflow(
+        _offset_and_combine_definition("$inputs.a"),
+        {"a": [saved], "b": [prediction]},
+    )
+
+    # then: the JSON names the image and the source of every grown box
+    assert saved["frame_parent_id"] == "image"
+    assert _parent_ids(saved) == source_ids
+    # and both runs give the same rows: the untouched rows belong to the image
+    for name, combined in (
+        ("direct", direct["combine"]),
+        ("replay", replay["combine"]),
+    ):
+        assert combined["frame_parent_id"] == "image", name
+        assert _parent_ids(combined) == source_ids + ["image"] * len(rows), name
+    assert [row["detection_id"] for row in replay["combine"]["predictions"]] == [
+        row["detection_id"] for row in direct["combine"]["predictions"]
+    ]
+    for replayed_row, direct_row in zip(
+        replay["combine"]["predictions"], direct["combine"]["predictions"]
+    ):
+        assert replayed_row["obb"] == pytest.approx(direct_row["obb"], abs=1e-9)
+
+
+def test_workflow_json_without_frame_parent_id_is_read_as_before() -> None:
+    # given: JSON of two grown boxes without the key, as written before it existed
+    result = _run(oriented(TILTED, PALLET))
+    saved = _through_json(serialise_native_obb(result))
+    del saved["frame_parent_id"]
+
+    # when
+    replayed = deserialize_native_obb("predictions", saved)
+
+    # then: read as before: every row keeps its parent, and the image frame is
+    # the parent of the first row
+    assert _frame_and_sources(replayed) == ("forklift-0", ["forklift-0", "pallet-1"])
+    assert _parent_ids(serialise_native_obb(replayed)) == ["forklift-0", "pallet-1"]
+    assert_native_invariants(replayed)
 
 
 # T5: manifest.
