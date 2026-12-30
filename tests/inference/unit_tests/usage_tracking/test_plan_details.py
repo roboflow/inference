@@ -39,6 +39,26 @@ def test_unknown_grant_quota_blocks_only_until_a_successful_lookup(failure):
         assert api.call_count == 2
 
 
+def test_partial_plan_classifies_usage_without_authorizing_or_caching_quota():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    with requests_mock.Mocker() as api:
+        api.get(
+            PLAN_URL,
+            [
+                {"json": {"is_enterprise": False}},
+                {"json": {"is_enterprise": True, "over_quota": False}},
+            ],
+        )
+        plan = plans.get_api_key_plan("wfgr_stream")
+        assert plan["is_enterprise"] is False
+        assert plan["over_quota"] is True
+        assert plan["quota_error"] == "unavailable"
+        fresh = plans.get_api_key_plan("wfgr_stream")
+        assert fresh["is_enterprise"] is True
+        assert fresh["over_quota"] is False
+        assert api.call_count == 2
+
+
 @pytest.mark.parametrize("enterprise", [True, False])
 def test_expired_decision_keeps_usage_metadata_without_extending_quota(enterprise):
     plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)

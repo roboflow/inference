@@ -235,13 +235,14 @@ class PlanDetails(SQLiteWrapper):
                         return api_key_plan
             else:
                 api_key_plan_from_api: Dict[str, bool] = response.json()
+                api_key_plan[self._is_enterprise_col_name] = api_key_plan_from_api.get(
+                    self._is_enterprise_col_name, self._is_enterprise_default
+                )
+                # A partial response can classify usage without granting a stream.
                 if grant and not isinstance(
                     api_key_plan_from_api.get(self._over_quota_col_name), bool
                 ):
                     raise ValueError("Missing or invalid workflow quota decision")
-                api_key_plan[self._is_enterprise_col_name] = api_key_plan_from_api.get(
-                    self._is_enterprise_col_name, self._is_enterprise_default
-                )
                 api_key_plan[self._is_pro_col_name] = api_key_plan_from_api.get(
                     self._is_pro_col_name, self._is_pro_default
                 )
