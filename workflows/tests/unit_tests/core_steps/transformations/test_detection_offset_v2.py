@@ -11,6 +11,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     COS_30,
     HEIGHT,
     ORIENTED_KIND,
+    PALLET,
     SIN_30,
     TILTED,
     TILTED_CORNERS,
@@ -310,6 +311,54 @@ def test_block_runs_in_a_workflow_with_oriented_input() -> None:
     assert (row["class"], row["heading"]) == ("forklift", True)
     assert second["result"]["predictions"] == []
     assert second["result"]["task_type"] == "oriented-object-detection"
+
+
+def test_workflow_json_names_the_source_detection_of_each_grown_box() -> None:
+    # given: two detections of an image named "image"
+    rows = [dict(TILTED, parent_id="image"), dict(PALLET, parent_id="image")]
+    definition = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": "predictions",
+                "kind": [ORIENTED_KIND],
+            }
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detection_offset@v2",
+                "name": "offset",
+                "predictions": "$inputs.predictions",
+                "offset_width": 20,
+                "offset_height": 10,
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": coordinates_system,
+                "selector": "$steps.offset.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+
+    # when
+    (result,) = run_workflow(definition, {"predictions": [response(rows)]})
+
+    # then: in both coordinate systems the parent of each grown box is the
+    # detection it grew from, as v1 states for upright boxes
+    for coordinates_system in ("own", "parent"):
+        grown = result[coordinates_system]["predictions"]
+        assert [row["parent_id"] for row in grown] == [
+            "forklift-0",
+            "pallet-1",
+        ], coordinates_system
+        assert all(
+            row["detection_id"] not in ("forklift-0", "pallet-1") for row in grown
+        ), coordinates_system
 
 
 # T5: manifest.

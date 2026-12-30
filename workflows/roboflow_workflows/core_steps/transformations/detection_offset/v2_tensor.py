@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from pydantic import AliasChoices, ConfigDict, Field, PositiveInt
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
     is_native_obb,
     native_corners,
     replace_native_corners,
@@ -397,6 +398,7 @@ def offset_oriented_detections(
         offset_width: Pixels or percent to add to the width of every box.
         offset_height: Pixels or percent to add to the height of every box.
         parent_id_key: Per-row key that receives the previous detection id.
+            ``SOURCE_DETECTION_ID_KEY`` receives it too.
         detection_id_key: Per-row key that receives a new detection id.
         use_percentage: Read the offsets as a percentage of each side.
 
@@ -422,6 +424,7 @@ def offset_oriented_detections(
             {
                 **entry,
                 parent_id_key: entry.get(detection_id_key),
+                SOURCE_DETECTION_ID_KEY: entry.get(detection_id_key),
                 detection_id_key: str(uuid4()),
             }
             for entry in grown.bboxes_metadata

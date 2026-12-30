@@ -6,6 +6,7 @@ import numpy as np
 import supervision as sv
 from pydantic import AliasChoices, ConfigDict, Field, PositiveInt
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
     is_native_obb,
     native_corners,
     replace_native_corners,
@@ -290,6 +291,7 @@ def offset_oriented_detections(
         offset_width: Pixels or percent to add to the width of every box.
         offset_height: Pixels or percent to add to the height of every box.
         parent_id_key: Column that receives the previous detection ids.
+            ``SOURCE_DETECTION_ID_KEY`` receives them too.
         detection_id_key: Column that receives new detection ids.
         use_percentage: Read the offsets as a percentage of each side.
 
@@ -307,6 +309,9 @@ def offset_oriented_detections(
     _detections = replace_native_corners(
         detections, grow_obb(corners, growth_width, growth_height)
     )
+    # The frame owns the per-row parent_id; this column names the source
+    # detection of each row in Workflow JSON.
+    _detections[SOURCE_DETECTION_ID_KEY] = detections[detection_id_key].copy()
     _detections[parent_id_key] = detections[detection_id_key].copy()
     _detections[detection_id_key] = [str(uuid.uuid4()) for _ in detections]
     return _detections

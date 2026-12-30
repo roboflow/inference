@@ -29,7 +29,9 @@ for contributor and maintainer responsibilities.
     side along the front of the box, `offset_height` to the other side. The
     amounts follow the rule for upright boxes (`offset // 2` pixels per side,
     or the percentage of that side in whole pixels). An oriented box is not
-    clipped to the image.
+    clipped to the image. As for upright boxes, each grown box gets a new
+    `detection_id`, and its `parent_id` in Workflow JSON is the
+    `detection_id` of the box it grew from.
   - `roboflow_core/detections_merge@v3` merges oriented detections into the
     smallest rotated rectangle around them. The merged detection has no front
     (`heading` is false). The step fails with an input error when `class_name`
