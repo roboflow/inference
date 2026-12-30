@@ -481,6 +481,7 @@ async def test_watch_renewal_retries_and_playback_ends_normally(client):
         side_effect=[
             CloudStreamingError("busy", status_code=429),
             {"job": {"state": "running"}},
+            {"job": {"state": "completed"}},
         ]
     )
     grants = iter(
@@ -682,7 +683,7 @@ async def test_interrupted_playback_uses_fresh_peer_and_grant(client):
 
     session = client.stream("camera", workflow="detect")
     client._get_cloud_video_job_async = AsyncMock(
-        return_value={"job": {"state": "running"}}
+        side_effect=[{"job": {"state": "running"}}, {"job": {"state": "completed"}}]
     )
     client._watch_cloud_video_job_async = AsyncMock(
         side_effect=[{"whepUrl": f"https://relay.invalid/{n}"} for n in (1, 2)]
@@ -720,3 +721,81 @@ async def test_interrupted_playback_uses_fresh_peer_and_grant(client):
     peers[1]._answer.assert_awaited_once_with("answer")
     for peer in peers:
         peer.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [True, False])
+@pytest.mark.parametrize("stall", [True, False])
+async def test_active_playback_loss_while_predictions_continue(client, recover, stall):
+    pytest.importorskip("aiortc")
+    from aiortc.mediastreams import MediaStreamError
+
+    from inference_sdk import _cloud_media as media
+
+    session = client.stream("camera", workflow="detect")
+    client._get_cloud_video_job_async = AsyncMock(
+        return_value={"job": {"state": "running"}}
+    )
+    peers = [Mock(close=AsyncMock()) for _ in range(2 if recover else 3)]
+    urls = [f"https://relay.invalid/{i}" for i in range(len(peers))]
+    client._watch_cloud_video_job_async = AsyncMock(
+        side_effect=[{"whepUrl": url} for url in urls]
+    )
+    lost, predicted = asyncio.Event(), asyncio.Event()
+    frames = []
+    delivered = asyncio.Event()
+
+    async def predictions(*args, **kwargs):
+        await lost.wait()
+        yield {"type": "result", "result": {"outputs": {}}}
+        await asyncio.Future()
+
+    client.iter_live_results_async = predictions
+    session.on_data()(lambda *_: predicted.set())
+
+    @session.on_frame
+    def receive(image, metadata):
+        frames.append(metadata["time"])
+        delivered.set()
+        if recover and len(frames) == 2:
+            session.close()
+
+    async def play(peer, url):
+        index = peers.index(peer)
+        assert url == urls[index]
+        if index:
+            peers[index - 1].close.assert_awaited_once()
+            await predicted.wait()
+
+        delivered.clear()
+
+        async def stream():
+            yield Mock(time=index)
+            await delivered.wait()
+            lost.set()
+            if stall:
+                raise TimeoutError
+            raise MediaStreamError
+
+        return Mock(recv=stream().__anext__)
+
+    sleep = asyncio.sleep
+
+    async def tick(seconds):
+        if seconds == 30:
+            await asyncio.Future()
+        await sleep(0)
+
+    with patch.object(media, "_peer", side_effect=peers), patch.object(
+        media, "_play", play
+    ), patch("asyncio.sleep", tick):
+        if recover:
+            await asyncio.wait_for(session.run_async(), 2)
+        else:
+            with pytest.raises(CloudStreamingError, match="playback"):
+                await asyncio.wait_for(session.run_async(), 2)
+    assert frames == list(range(len(peers)))
+    assert predicted.is_set()
+    for peer in peers:
+        peer.close.assert_awaited_once()
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")

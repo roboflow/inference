@@ -1035,17 +1035,18 @@ class CloudStreamingSession:
     async def _video(self, job_id: str) -> None:
         from inference_sdk import _cloud_media as media
 
-        while True:
+        async def job_state():
             response = await _retry(
                 lambda: self._client._get_cloud_video_job_async(job_id)
             )
             state = _field(_field(response, "job", dict), "state")
-            if state == "running":
-                break
-
             if state == "error":
                 raise CloudStreamingError("Cloud Streaming job failed")
-            if state in {"cancelled", "completed", "stopped"}:
+            return state
+
+        terminal = {"cancelled", "completed", "stopped"}
+        while (state := await job_state()) != "running":
+            if state in terminal:
                 return
 
             await asyncio.sleep(1)
@@ -1066,7 +1067,7 @@ class CloudStreamingSession:
                 await asyncio.sleep(30)
                 await watch()
 
-        async def consume():
+        async def play_once():
             # The processor may still be starting the selected video output.
             for attempt in range(6):
                 peer = media._peer()
@@ -1089,6 +1090,19 @@ class CloudStreamingSession:
                 finally:
                     await peer.close()
 
+        async def consume():
+            # A track can end independently of its metered preview. Bound the
+            # total reconnects even if each new peer delivers a few frames.
+            for attempt in range(3):
+                await play_once()
+                if self._close_requested.is_set() or await job_state() in terminal:
+                    return
+
+                if attempt == 2:
+                    raise CloudStreamingError("Lost processed video playback")
+
+                await asyncio.sleep(2)
+
         await _until_first(consume(), renew())
 
     async def _deliver_frames(self, track) -> None:
@@ -1102,12 +1116,8 @@ class CloudStreamingSession:
                 try:
                     async with asyncio.timeout(30):
                         frame = await track.recv()
-                except MediaStreamError:
+                except (MediaStreamError, TimeoutError):
                     return
-                except TimeoutError:
-                    raise CloudStreamingError(
-                        "Timed out waiting for processed video"
-                    ) from None
                 if pending.full():
                     pending.get_nowait()
                 pending.put_nowait(frame)

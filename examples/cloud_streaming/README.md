@@ -103,6 +103,8 @@ finally:
 
 The SDK allocates a temporary source, publishes webcam video directly to the assigned media relay over WebRTC (WHIP), and starts a preview on that source. Registering a frame callback opens a separate WebRTC connection (WHEP) for processed video. Predictions and decoded BGR frames arrive independently. While a frame callback runs, only the newest pending frame is kept. Keep synchronous callbacks short. For blocking work, use `await asyncio.to_thread(...)` inside an async callback. Video metadata contains playback time in seconds when available. Do not assume a frame matches the latest prediction.
 
+If playback ends or no frame arrives for 30 seconds while the preview is active, the SDK tries to reconnect up to twice per session. Predictions can continue during recovery. If playback cannot recover, the SDK raises `CloudStreamingError` and cleans up the preview. You can also call `session.close()` from another thread while frames are unavailable.
+
 A webcam session requires a workspace credential eligible for temporary sources. Folder-scoped keys cannot allocate them. The SDK renews the preview lease while running. Sessions end after at most one hour. Closing a session cancels its preview and releases its temporary source. A connected camera and its other deployments remain in place. If cancellation still fails after retries, check the job ID in the error and stop the preview in the web app.
 
 The SDK retries temporary connection errors and rate limits. On an uncertain start it retries once with the same idempotency key. Results readers stop after five consecutive failures. A lost preview lease ends the session. Catch `CloudStreamingError` around `run()` or `await session.run_async()` to handle these failures.
