@@ -16,6 +16,62 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Workflow JSON for oriented detections now holds the values that blocks add
+  to a detection, as the JSON for other detections does. Before, an oriented
+  detection was written with a fixed set of fields, and these values never
+  reached the response. The keys and value types are those of other
+  detections: `tracker_id`, `time_in_zone`, `path_deviation`, `velocity`,
+  `speed`, `smoothed_velocity`, `smoothed_speed`, `area_px`, `area_converted`,
+  `nearest_target_distance` and `data`. They follow the fields that were
+  already written. A detection gets a key only when it has the value, so a
+  response without such values is the same as before. `prediction_type` and
+  `inference_id` are not written per detection, as for other detections.
+  The values also survive when the JSON is sent back as a Workflow input of
+  kind `oriented_object_detection_prediction`, and the schema of that kind
+  lists them as optional fields. A Workflow input where only some oriented
+  detections hold `nearest_target_distance` is refused, as for other
+  detections. One where only some hold `velocity` or `smoothed_velocity` is
+  refused as well: state the value for every detection or for none. With
+  `ENABLE_TENSOR_DATA_REPRESENTATION`, the output of Detections Combine v1 or
+  Detections Stitch v1 after Nearest Neighbor Detection Match v1 or Velocity
+  v1 on one input can be such JSON. The response of the Oriented Object
+  Detection Model outside Workflows (HTTP API, SDK) is unchanged.
+  Existing workflows get new keys in their JSON where oriented detections pass
+  through one of the blocks below. These blocks do not accept the output of the
+  Oriented Object Detection Model directly; oriented detections reach them
+  through a block that passes them on (for example Detections Filter).
+  - `tracker_id`: Byte Tracker v1, v2 and v3, ByteTrack Tracker v1, SORT
+    Tracker v1, OC-SORT Tracker v1 and BoT-SORT Tracker v1 (every detections
+    output).
+  - `time_in_zone`: Time in Zone v1, v2, v3 and v4.
+  - `path_deviation`: Path Deviation v1 and v2.
+  - `velocity`, `speed`, `smoothed_velocity`, `smoothed_speed`: Velocity v1.
+  - `area_px`, `area_converted`: Mask Area Measurement v1.
+  - `nearest_target_distance`: Nearest Neighbor Detection Match v1 (`null`
+    when a detection has no target).
+  - Every key above that the input already holds, after a block that passes
+    detections on: Detections Filter v1, Per-Class Confidence Filter v1,
+    Detections Transformation v1, Detections Combine v1, Detection Offset v1,
+    Dynamic Crop v1 and v2, Perspective Correction v1 and v2, Detections
+    Stabilizer v1 and v2, Track Class Lock v1, Line Counter v2, Detection
+    Event Log v1, Detections Difference v1, Overlap Filter v1, Detections
+    Stitch v1, Detections Classes Replacement v1, and the blocks listed for
+    the other keys (for example `tracker_id` after Time in Zone).
+  With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 and
+  Detections Stitch v1 accept tracked and untracked oriented detections
+  together. Before, serializing their output failed; now the detections that
+  came in with a `tracker_id` have the key and the others do not, as for other
+  detections. With the default NumPy data representation these two blocks
+  refuse such inputs, as before.
+- A Workflow input of kind `oriented_object_detection_prediction` whose
+  detections name different `parent_id` values now keeps the `parent_id` of
+  each detection in Workflow JSON. Before, every detection got the `parent_id`
+  of the first one. The image frame of such an input is read as before, so
+  blocks that compare the image of their inputs (for example Detections
+  Consensus) accept the same inputs as before.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object
@@ -42,11 +98,12 @@ for contributor and maintainer responsibilities.
   Detections Filter) and reads the `prediction_type` property gets
   `oriented-object-detection` where it got no value. Detections List Roll-Up v1
   labels its output `instance-segmentation`, as it does for every input that
-  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
-  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
-  report the inference id of the first input for all rows, as they do for
-  other detections.
-  Workflow JSON for oriented detections is unchanged.
+  states a type. After Detections Combine, Custom Metadata and Model
+  Monitoring Inference Aggregator use the inference id of each oriented
+  detection that reaches them, in both data representations: a detection that
+  a filter removed adds no inference id, and when no detection is left Custom
+  Metadata sends nothing.
+  The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the
   `prediction_type` and `inference_id` data columns, can no longer send them
