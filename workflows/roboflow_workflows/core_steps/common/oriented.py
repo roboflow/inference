@@ -13,19 +13,38 @@ from uuid import uuid4
 import cv2
 import numpy as np
 import supervision as sv
+import torch
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     _as_corners,
-    _host_float64,
     corners_to_xyxy,
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
+    AREA_CONVERTED_KEY_IN_INFERENCE_RESPONSE,
+    AREA_CONVERTED_KEY_IN_SV_DETECTIONS,
+    AREA_KEY_IN_INFERENCE_RESPONSE,
+    AREA_KEY_IN_SV_DETECTIONS,
     CLASS_NAME_KEY,
+    DETECTED_CODE_KEY,
     INFERENCE_ID_KEY,
+    NEAREST_TARGET_DISTANCE_KEY,
+    PATH_DEVIATION_KEY_IN_INFERENCE_RESPONSE,
+    PATH_DEVIATION_KEY_IN_SV_DETECTIONS,
     PERSPECTIVE_TRANSFORM_KEY,
     PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
+    SMOOTHED_SPEED_KEY_IN_INFERENCE_RESPONSE,
+    SMOOTHED_SPEED_KEY_IN_SV_DETECTIONS,
+    SMOOTHED_VELOCITY_KEY_IN_INFERENCE_RESPONSE,
+    SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+    SPEED_KEY_IN_INFERENCE_RESPONSE,
+    SPEED_KEY_IN_SV_DETECTIONS,
+    TIME_IN_ZONE_KEY_IN_INFERENCE_RESPONSE,
+    TIME_IN_ZONE_KEY_IN_SV_DETECTIONS,
+    TRACKER_ID_KEY,
+    VELOCITY_KEY_IN_INFERENCE_RESPONSE,
+    VELOCITY_KEY_IN_SV_DETECTIONS,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
@@ -38,14 +57,17 @@ NATIVE_OBB = "native_obb"
 # * a NumPy carrier, per row, in the data columns `prediction_type` and
 #   `inference_id`. Never in its header: `sv.Detections.merge` needs equal
 #   headers, and two predictions have two inference ids;
-# * a tensor carrier, per row as well, and once per image in its header, where
-#   the tensor siblings of the sink blocks read them. A carrier without rows
-#   has no row to take the id from, so its header states the type only;
+# * a tensor carrier, per row as well, and once per image in its header. A
+#   carrier without rows has no row to take the id from, so its header states
+#   the type only. The header id is the id of the first row when the carrier
+#   is built, and a block that removes rows keeps the header. So a block that
+#   needs the inference of a row reads the row (the tensor siblings of Custom
+#   Metadata and Model Monitoring Inference Aggregator do);
 # * a prediction without an inference id (a VLM answer, a workflow input
 #   without one, a carrier built outside this module) gets a fresh uuid4, as
 #   the outputs of the VLM detection formatters do. Every carrier then has the
 #   same columns, which `sv.Detections.merge` requires;
-# * `serialise_native_obb` writes neither, so Workflow JSON is unchanged.
+# * `serialise_native_obb` writes neither, as for ordinary detections.
 # Accepted regression: a carrier built without the two columns outside this
 # module no longer merges directly with one built here (Detections Stitch v1,
 # Detections Consensus v1). `_native_obb_to_sv` adds the columns, so workflow
@@ -65,6 +87,160 @@ _NATIVE_FRAME_KEYS = (
     "scaling_relative_to_parent",
     "scaling_relative_to_root_parent",
 )
+
+
+def _plain(value):
+    return value.tolist() if isinstance(value, (np.ndarray, np.generic)) else value
+
+
+# Optional values that blocks add to a row: a tracker id and the data values
+# listed below. Oriented detections hold them where ordinary detections do:
+# * a NumPy carrier in `tracker_id` and in data columns;
+# * a tensor carrier in its per-row entries.
+# `serialise_native_obb` writes them under the keys and with the value types of
+# `serialise_sv_detections`, after the fields it always wrote, and only in a
+# row that has the value. `native_obb_from_inference` reads them back.
+# `None` means "this row has no value". One exception: the `None` of
+# `nearest_target_distance` means "no target" and is written as null, as for
+# ordinary detections. So a response states `nearest_target_distance` in every
+# row or in none: `native_obb_from_inference` refuses one that states it in
+# some rows only, because it could not tell "no key" from null afterwards.
+# A response also states `velocity` and `smoothed_velocity` in every row or in
+# none: a NumPy column of vectors cannot hold "no value" for one row, so the
+# blocks that read it (Property Definition, Detections Filter) would take the
+# row as having one.
+# Not written, as before:
+# * `points`, `polygon`, `rect`/`width`/`height`/`angle` and `keypoints`: they
+#   describe a mask or keypoints, which oriented detections do not have;
+# * `parent_origin`, `root_parent_id` and `root_parent_origin`: this response
+#   states the lineage in `original_image` and `perspective_transform`.
+# Each entry: (key on the carrier, key in the response, value in the response).
+_OPTIONAL_ROW_FIELDS = (
+    (
+        PATH_DEVIATION_KEY_IN_SV_DETECTIONS,
+        PATH_DEVIATION_KEY_IN_INFERENCE_RESPONSE,
+        _plain,
+    ),
+    (TIME_IN_ZONE_KEY_IN_SV_DETECTIONS, TIME_IN_ZONE_KEY_IN_INFERENCE_RESPONSE, _plain),
+    (DETECTED_CODE_KEY, DETECTED_CODE_KEY, _plain),
+    (VELOCITY_KEY_IN_SV_DETECTIONS, VELOCITY_KEY_IN_INFERENCE_RESPONSE, _plain),
+    (SPEED_KEY_IN_SV_DETECTIONS, SPEED_KEY_IN_INFERENCE_RESPONSE, float),
+    (
+        SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+        SMOOTHED_VELOCITY_KEY_IN_INFERENCE_RESPONSE,
+        _plain,
+    ),
+    (
+        SMOOTHED_SPEED_KEY_IN_SV_DETECTIONS,
+        SMOOTHED_SPEED_KEY_IN_INFERENCE_RESPONSE,
+        float,
+    ),
+    (AREA_KEY_IN_SV_DETECTIONS, AREA_KEY_IN_INFERENCE_RESPONSE, float),
+    (
+        AREA_CONVERTED_KEY_IN_SV_DETECTIONS,
+        AREA_CONVERTED_KEY_IN_INFERENCE_RESPONSE,
+        float,
+    ),
+    (NEAREST_TARGET_DISTANCE_KEY, NEAREST_TARGET_DISTANCE_KEY, float),
+)
+# The detection a row was made from. A block that makes one output row from
+# one input row and gives it a new detection id (Detection Offset v2) states
+# the previous detection id of the row under this key: a data column on a
+# NumPy carrier, a per-row entry on a tensor carrier.
+# `serialise_native_obb` writes the value as the `parent_id` of the row, as
+# the JSON of ordinary detections does. A row without the value keeps the
+# parent of the image frame there, as before.
+# It is a value of its own because the per-row `parent_id` cannot hold it: the
+# header owns the image frame, so every conversion writes the frame parent to
+# that column (see `_native_obb_in_frame`), and Detections Consensus compares
+# the frame parent of its inputs there.
+# Like the optional values above, a row either has the value or holds `None`.
+SOURCE_DETECTION_ID_KEY = "source_detection_id"
+# Header mark of a NumPy carrier whose rows can state a source detection.
+# `sv.Detections.merge` needs equal columns, so `_native_obb_in_frame` gives a
+# carrier that joins such a frame the column, holding `None`.
+_ROWS_STATE_SOURCE_DETECTION_KEY = "_native_obb_rows_state_source_detection"
+_OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS) + (
+    SOURCE_DETECTION_ID_KEY,
+)
+
+
+def _vector_length(value):
+    """Return the length of a flat sequence of scalars, ``None`` for other values."""
+    if isinstance(value, np.ndarray):
+        return len(value) if value.ndim == 1 else None
+    if isinstance(value, (list, tuple)) and not any(
+        isinstance(cell, (list, tuple, np.ndarray)) for cell in value
+    ):
+        return len(value)
+    return None
+
+
+def _optional_column(values):
+    """Build one column of optional values; a row without a value holds ``None``.
+
+    Vector values (``velocity``, ``smoothed_velocity``) keep their second
+    dimension when some rows have no value: such a row holds ``None`` in every
+    cell. ``sv.Detections.merge`` can then join the column with a column that
+    has a value in every row.
+    """
+    if all(value is not None for value in values):
+        return np.asarray(values)
+    lengths = {_vector_length(value) for value in values if value is not None}
+    length = lengths.pop() if len(lengths) == 1 else None
+    shape = (len(values), length) if length else len(values)
+    column = np.full(shape, None, dtype=object)
+    for index, value in enumerate(values):
+        if value is not None:
+            column[index] = value
+    return column
+
+
+def _is_vector_without_value(value) -> bool:
+    """Tell whether a row of a vector column holds ``None`` in every cell."""
+    return (
+        isinstance(value, np.ndarray)
+        and value.dtype == object
+        and value.size > 0
+        and all(cell is None for cell in value.flat)
+    )
+
+
+def _optional_row_values(detections) -> list:
+    """Read the optional values of every row of either carrier, one dict per row."""
+    if isinstance(detections, sv.Detections):
+        columns = {
+            key: detections.data[key]
+            for key in _OPTIONAL_ROW_KEYS
+            if key in detections.data
+        }
+        if detections.tracker_id is not None:
+            columns[TRACKER_ID_KEY] = detections.tracker_id
+        rows = [
+            {
+                key: column[index]
+                for key, column in columns.items()
+                if not _is_vector_without_value(column[index])
+            }
+            for index in range(len(detections))
+        ]
+    else:
+        rows = [
+            {
+                key: entry[key]
+                for key in (TRACKER_ID_KEY,) + _OPTIONAL_ROW_KEYS
+                if key in entry
+            }
+            for entry in detections.bboxes_metadata or []
+        ]
+    return [
+        {
+            key: value
+            for key, value in row.items()
+            if value is not None or key == NEAREST_TARGET_DISTANCE_KEY
+        }
+        for row in rows
+    ]
 
 
 def is_native_obb(detections: object, *, include_wire_format: bool = False) -> bool:
@@ -228,7 +404,35 @@ def native_obb_from_inference(response):
         },
     )
     if parent_ids and all(parent_ids):
+        # The parent of the image frame is read as before: `_native_obb_to_sv`
+        # takes it from the first row. Rows that name different parents also
+        # state them as the source detection of each row.
         result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
+        if len(set(parent_ids)) > 1:
+            result.data[SOURCE_DETECTION_ID_KEY] = np.asarray(parent_ids, dtype=str)
+    tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
+    if any(value is not None for value in tracker_ids):
+        result.tracker_id = _optional_column(tracker_ids)
+    stated = [NEAREST_TARGET_DISTANCE_KEY in row for row in rows]
+    if any(stated) and not all(stated):
+        raise ValueError(
+            "Native OBB nearest_target_distance must be provided for every row"
+        )
+    for carrier_key, response_key, _ in _OPTIONAL_ROW_FIELDS:
+        values = [row.get(response_key) for row in rows]
+        if (
+            carrier_key
+            in (VELOCITY_KEY_IN_SV_DETECTIONS, SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS)
+            and len({value is None for value in values}) == 2
+        ):
+            raise ValueError(
+                f"Native OBB {response_key} must be provided for every row"
+            )
+        if any(value is not None for value in values) or (
+            carrier_key == NEAREST_TARGET_DISTANCE_KEY
+            and any(response_key in row for row in rows)
+        ):
+            result.data[carrier_key] = _optional_column(values)
 
     perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
     if PERSPECTIVE_TRANSFORM_KEY in response and perspective is None:
@@ -286,12 +490,21 @@ def serialise_native_obb(detections):
 
     Returns:
         Native response with the source mapping for crop-local coordinates.
-        Nonrectangular warps explicitly emit quadrilaterals.
+        Nonrectangular warps explicitly emit quadrilaterals. A row also holds
+        the optional values a block added to it (see ``_OPTIONAL_ROW_FIELDS``).
+        The ``parent_id`` of a row is the parent of the image frame, or the
+        source detection that a block stated for the row
+        (``SOURCE_DETECTION_ID_KEY``).
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
     """
-    detections = _native_obb_to_sv(detections)
+    source = detections
+    detections = _native_obb_to_sv(source)
+    # Read from the carrier as it came in. A tensor carrier can hold a value in
+    # some rows only; its NumPy copy holds `None` in the other rows, which for
+    # `nearest_target_distance` would read as "no target".
+    optional = _optional_row_values(source)
     rows = []
     if not isinstance(detections.metadata.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
@@ -320,8 +533,16 @@ def serialise_native_obb(detections):
             row.update(geometry_type="quadrilateral", corners=corners.tolist())
         else:
             row["obb"] = rectangle
-        if "parent_id" in data:
+        if SOURCE_DETECTION_ID_KEY in optional[i]:
+            row["parent_id"] = str(optional[i][SOURCE_DETECTION_ID_KEY])
+        elif "parent_id" in data:
             row["parent_id"] = str(data["parent_id"][i])
+        if TRACKER_ID_KEY in optional[i]:
+            row[TRACKER_ID_KEY] = int(optional[i][TRACKER_ID_KEY])
+        for carrier_key, response_key, convert in _OPTIONAL_ROW_FIELDS:
+            if carrier_key in optional[i]:
+                value = optional[i][carrier_key]
+                row[response_key] = None if value is None else convert(value)
         rows.append(row)
     dimensions = detections.metadata.get("image_dimensions")
     if dimensions is None:
@@ -434,6 +655,8 @@ def native_obb_to_tensor(detections):
 
     Returns:
         Tensor detections; ordered corners and heading remain per-row metadata.
+        A tracker id becomes the per-row ``tracker_id`` entry. A row gets no
+        entry for an optional value it does not have.
     """
     import torch
 
@@ -453,10 +676,23 @@ def native_obb_to_tensor(detections):
         if len(detections)
         else {}
     )
+    optional = _optional_row_values(detections)
     entries = [
-        {key: value[i] for key, value in detections.data.items()}
+        {
+            key: value[i]
+            for key, value in detections.data.items()
+            if key not in _OPTIONAL_ROW_KEYS or key in optional[i]
+        }
         for i in range(len(detections))
     ]
+    for entry, values in zip(entries, optional):
+        if TRACKER_ID_KEY in values:
+            entry[TRACKER_ID_KEY] = _plain(values[TRACKER_ID_KEY])
+        # A vector value from a column where some rows have none is an object
+        # array, which a JSON encoder refuses. The entry holds a list.
+        for key, value in values.items():
+            if isinstance(value, np.ndarray) and value.dtype == object:
+                entry[key] = value.tolist()
     result = Detections(
         xyxy=torch.as_tensor(detections.xyxy),
         class_id=torch.as_tensor(detections.class_id),
@@ -482,17 +718,34 @@ def _native_obb_to_sv(detections):
 
         entries = [{**stated, **e} for e in detections.bboxes_metadata or []]
         # Device host mirrors are derived caches, not SV detection columns.
-        keys = set().union(*(e.keys() for e in entries)).difference(HOST_MIRROR_KEYS)
+        # Tracker ids go where `sv.Detections` holds them.
+        keys = set().union(*(e.keys() for e in entries))
+        keys = keys.difference(HOST_MIRROR_KEYS, (TRACKER_ID_KEY,))
+        tracker_ids = [e.get(TRACKER_ID_KEY) for e in entries]
         result = sv.Detections(
             xyxy=detections.xyxy.detach().cpu().numpy(),
             confidence=detections.confidence.detach().cpu().numpy(),
             class_id=detections.class_id.detach().cpu().numpy(),
-            data={key: np.asarray([e[key] for e in entries]) for key in keys},
+            tracker_id=(
+                _optional_column(tracker_ids)
+                if any(value is not None for value in tracker_ids)
+                else None
+            ),
+            data={
+                key: (
+                    _optional_column([e.get(key) for e in entries])
+                    if key in _OPTIONAL_ROW_KEYS
+                    else np.asarray([e[key] for e in entries])
+                )
+                for key in keys
+            },
             metadata=deepcopy(detections.image_metadata or {}),
         )
     for key, value in stated.items():
         if key not in result.data:
             result.data[key] = np.asarray([value] * len(result), dtype=str)
+    if SOURCE_DETECTION_ID_KEY in result.data:
+        result.metadata[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
     for key in _NATIVE_FRAME_KEYS:
@@ -516,6 +769,13 @@ def _native_obb_in_frame(detections, metadata):
     for key in _NATIVE_FRAME_KEYS:
         if key in metadata:
             data[key] = np.asarray([metadata[key]] * len(detections))
+    if (
+        metadata.get(_ROWS_STATE_SOURCE_DETECTION_KEY)
+        and SOURCE_DETECTION_ID_KEY not in data
+    ):
+        # Another carrier of this frame states source detections. Hold the
+        # column as well, so that `sv.Detections.merge` can join the two.
+        data[SOURCE_DETECTION_ID_KEY] = np.full(len(detections), None, dtype=object)
     result = replace(detections, data=data, metadata=metadata)
     return result
 
@@ -694,6 +954,8 @@ def set_native_projection(
 def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
     """Keep the first input's lineage and reconcile the shared source dimensions."""
     header = {**first, "class_heading": class_heading}
+    if second.get(_ROWS_STATE_SOURCE_DETECTION_KEY):
+        header[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     left, right = _original_image(first), _original_image(second)
     if left and right and left != right:
         # Older crop JSON only reported local dimensions. For matching projections
@@ -805,6 +1067,14 @@ def native_obb_to_sv(detections):
     header lacks is first filled from row 0. Every frame key the header then
     holds is written to all rows as one data column.
 
+    Tracker ids of a tensor carrier (the per-row ``tracker_id`` entry) become
+    ``tracker_id`` of the result, where ``sv.Detections`` holds them, and not
+    a data column. When only some rows of a tensor carrier have a tracker id
+    or another optional value (``_OPTIONAL_ROW_FIELDS``), the other rows hold
+    ``None`` (in every cell, for ``velocity`` and ``smoothed_velocity``).
+    ``native_obb_to_tensor`` gives such a row no entry again, except
+    for ``nearest_target_distance``, whose ``None`` is a value ("no target").
+
     Args:
         detections: Native oriented detections, as ``sv.Detections`` or as
             ``inference_models`` ``Detections``.
@@ -915,7 +1185,7 @@ def replace_native_corners(detections, corners):
         result.xyxy = bounds.astype(np.promote_types(result.xyxy.dtype, np.float32))
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(detections, dropped=HOST_MIRROR_KEYS)
@@ -1104,7 +1374,7 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
             result.metadata["class_names"] = class_names
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(
@@ -1129,103 +1399,3 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         },
         bboxes_metadata=entries,
     )
-
-
-def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
-    """Check the rules every block output with oriented detections must keep.
-
-    This is a test helper. No block calls it, so it adds nothing to any
-    execution path. It lives in this module, next to the carrier it describes,
-    because both test trees (the package tests under ``workflows/tests`` and the
-    server tests under ``tests/workflows``) and plugin authors can import it
-    from the installed package; the two test trees cannot import each other.
-    The rules:
-
-    1. the value is a native oriented carrier, also when it has zero rows, and
-       its header holds ``native_obb`` (True), ``class_heading`` (a dict) and
-       ``image_dimensions``;
-    2. every row has corners, and ``xyxy`` equals their upright bounds within
-       ``atol`` pixels;
-    3. every row's ``heading`` equals ``class_heading`` of its class;
-    4. in tensor mode, a per-box host mirror of ``xyxy`` or of the class id
-       equals the tensor it mirrors (visualization blocks read the mirror);
-    5. the carrier can leave the workflow and come back: ``serialise_native_obb``
-       accepts it, the payload matches ``OrientedWorkflowInferenceResponse`` and
-       ``native_obb_from_inference`` reads it. This is the second half of plan
-       test T4, so a block test needs no separate serialization check;
-    6. the carrier states its prediction type and its inference id: a NumPy
-       carrier in the two data columns, a tensor carrier at least the type in
-       its header. A block that rebuilds a carrier must carry them over.
-
-    Args:
-        detections: A block output in either representation.
-        atol: Tolerance in pixels for the bounds in rules 2 and 4.
-
-    Raises:
-        AssertionError: Listing every broken rule.
-    """
-    if not is_native_obb(detections):
-        raise AssertionError("not a native oriented detections carrier")
-    is_sv = isinstance(detections, sv.Detections)
-    header = detections.metadata if is_sv else (detections.image_metadata or {})
-    problems = []
-    if header.get(NATIVE_OBB) is not True:
-        problems.append(f"header `{NATIVE_OBB}` is not True")
-    class_heading = header.get("class_heading")
-    if not isinstance(class_heading, dict):
-        problems.append("header `class_heading` is not a dict")
-        class_heading = {}
-    if header.get("image_dimensions") is None:
-        problems.append("header `image_dimensions` is missing")
-    stated = set(detections.data) if is_sv else set(header)
-    for key in (PREDICTION_TYPE_KEY,) + ((INFERENCE_ID_KEY,) if is_sv else ()):
-        if key not in stated:
-            problems.append(f"the carrier does not state `{key}`")
-    try:
-        corners = native_corners(detections)
-        names, headings, class_ids, _ = _native_rows(detections)
-    except (ValueError, KeyError, TypeError) as error:
-        problems.append(f"rows cannot be read: {error}")
-    else:
-        xyxy = _host_float64(detections.xyxy).reshape(-1, 4)
-        if not np.allclose(xyxy, corners_to_xyxy(corners), rtol=0.0, atol=atol):
-            problems.append("`xyxy` differs from the upright bounds of the corners")
-        for index, (name, heading) in enumerate(zip(names, headings)):
-            if name not in class_heading or class_heading[name] != bool(heading):
-                problems.append(
-                    f"row {index}: `heading` is {bool(heading)} but `class_heading` "
-                    f"of '{name}' is {class_heading.get(name)}"
-                )
-        from roboflow_workflows.core_steps.common.tensor_native import (
-            HOST_CLASS_ID_KEY,
-            HOST_XYXY_KEY,
-        )
-
-        rows = [] if is_sv else (detections.bboxes_metadata or [])
-        for index, entry in enumerate(rows):
-            if HOST_XYXY_KEY in entry and not np.allclose(
-                entry[HOST_XYXY_KEY], xyxy[index], rtol=0.0, atol=atol
-            ):
-                problems.append(f"row {index}: stale host mirror of `xyxy`")
-            if entry.get(HOST_CLASS_ID_KEY, class_ids[index]) != class_ids[index]:
-                problems.append(f"row {index}: stale host mirror of `class_id`")
-    # Whatever a step raises is the finding, so every exception type is caught
-    # here; this is test-only code.
-    try:
-        from roboflow_workflows.core_steps.common.oriented_entities import (
-            OrientedWorkflowInferenceResponse,
-        )
-
-        payload = serialise_native_obb(detections)
-        OrientedWorkflowInferenceResponse.model_validate(payload)
-        native_obb_from_inference(payload)
-    except Exception as error:
-        problems.append(
-            "the carrier does not serialize and read back: "
-            f"{type(error).__name__}: {error}"
-        )
-    if problems:
-        raise AssertionError(
-            "Native oriented detections break the carrier rules:\n- "
-            + "\n- ".join(problems)
-        )
