@@ -79,6 +79,9 @@ def _resolve_colors(
     palette: sv.ColorPalette, detections: sv.Detections, color_axis: str
 ) -> List[sv.Color]:
     """Pick the color supervision annotators give each detection for ``color_axis``."""
+    if len(detections) == 0:
+        # Nothing to color: an empty prediction carries no tracker ids.
+        return []
     lookup = getattr(sv.ColorLookup, color_axis)
     if lookup == sv.ColorLookup.INDEX:
         indices = range(len(detections))

@@ -179,9 +179,11 @@ def test_corner_v2_needs_tracker_ids_to_color_by_track() -> None:
 
 
 @pytest.mark.parametrize("copy_image", [True, False])
+@pytest.mark.parametrize("color_axis", ["CLASS", "INDEX", "TRACK"])
 def test_corner_v2_returns_the_image_for_an_empty_oriented_prediction(
-    copy_image: bool,
+    copy_image: bool, color_axis: str
 ) -> None:
+    # An empty prediction carries no tracker ids.
     predictions = empty_oriented()
     untouched = UntouchedInput(predictions)
     image = workflow_image(noise())
@@ -191,6 +193,7 @@ def test_corner_v2_returns_the_image_for_an_empty_oriented_prediction(
         image=image,
         predictions=predictions,
         copy_image=copy_image,
+        color_axis=color_axis,
     )
 
     assert np.array_equal(pixels_of(result), noise())
