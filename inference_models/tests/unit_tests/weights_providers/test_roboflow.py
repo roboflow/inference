@@ -1124,7 +1124,7 @@ def test_workflow_grant_requires_direct_package_lookup(
     monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", origin)
     monkeypatch.setattr(
         roboflow_module,
-        "ROBOFLOW_API_HOST",
+        "WORKFLOW_WEIGHTS_HOST",
         "https://weights.example" if override == "other" else origin,
     )
 
@@ -1146,12 +1146,33 @@ def test_workflow_grant_requires_direct_package_lookup(
     assert not requests_mock.called
 
 
+def test_delegated_package_discovery_uses_issuer_instead_of_ordinary_default(
+    monkeypatch, requests_mock
+):
+    issuer = "https://issuer.example"
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", issuer)
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_WEIGHTS_HOST", issuer)
+    monkeypatch.setattr(
+        roboflow_module, "ROBOFLOW_API_HOST", "https://ordinary.example"
+    )
+    requests_mock.get(f"{issuer}/models/v1/external/weights", status_code=404)
+    with pytest.raises(roboflow_module.ModelNotFoundError):
+        get_one_page_of_model_metadata(
+            "model/1",
+            api_key="wfgr_scoped",
+            extra_headers={"X-Roboflow-Internal-Service-Secret": "test-proof"},
+        )
+    assert requests_mock.call_count == 1
+    assert requests_mock.last_request.headers["Authorization"] == "Bearer wfgr_scoped"
+
+
 @pytest.mark.parametrize("key, expected_calls", [("ordinary", 2), ("wfgr_scoped", 1)])
 def test_workflow_grant_never_follows_package_redirects(
     monkeypatch, requests_mock, key, expected_calls
 ):
     host = "https://api.example"
     monkeypatch.setattr(roboflow_module, "WORKFLOW_API_BASE_URL", host)
+    monkeypatch.setattr(roboflow_module, "WORKFLOW_WEIGHTS_HOST", host)
     monkeypatch.setattr(roboflow_module, "ROBOFLOW_API_HOST", host)
     target = f"{host}/moved"
     requests_mock.get(

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Delegated Workflow runs request model package metadata directly from the
+  issuer over HTTPS, including when the deployment selects staging through
+  PROJECT. Lookups require service authentication and refuse redirects,
+  gateways and conflicting model host overrides. Ordinary API keys retain
+  their existing host selection.
+
 ## `0.45.1`
 
 ### Fixed

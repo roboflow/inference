@@ -14,6 +14,8 @@ from inference_models.configuration import (
 from inference_models.errors import InvalidEnvVariable
 
 REGION_ENVIRONMENT_KEYS = [
+    "PROJECT",
+    "API_BASE_URL",
     "ROBOFLOW_REGION",
     "ROBOFLOW_ENVIRONMENT",
     "ROBOFLOW_API_HOST",
@@ -107,6 +109,47 @@ def test_roboflow_api_host_follows_region_and_environment_matrix(
         ROBOFLOW_REGION=region, ROBOFLOW_ENVIRONMENT=environment
     )
     assert configuration.ROBOFLOW_API_HOST == expected_api_host
+
+
+@pytest.mark.parametrize(
+    "region, environment, issuer, ordinary",
+    [
+        ("us", None, "https://api.roboflow.one", "https://api.roboflow.com"),
+        ("eu", None, "https://api.roboflow-eu.one", "https://api.roboflow.eu"),
+        ("eu", "prod", "https://api.roboflow.eu", "https://api.roboflow.eu"),
+        ("us", " PROD ", "https://api.roboflow.com", "https://api.roboflow.one"),
+    ],
+)
+def test_workflow_package_host_follows_legacy_issuer(
+    reload_configuration, region, environment, issuer, ordinary
+):
+    variables = {"PROJECT": "roboflow-staging", "ROBOFLOW_REGION": region}
+    if environment is not None:
+        variables["ROBOFLOW_ENVIRONMENT"] = environment
+    config = reload_configuration(**variables)
+    assert config.WORKFLOW_API_BASE_URL == issuer
+    assert config.WORKFLOW_WEIGHTS_HOST == issuer
+    assert config.ROBOFLOW_API_HOST == ordinary
+
+
+def test_weights_override_does_not_choose_workflow_issuer(reload_configuration):
+    config = reload_configuration(
+        PROJECT="roboflow-staging",
+        ROBOFLOW_REGION="eu",
+        ROBOFLOW_API_HOST="https://weights.example",
+    )
+    assert config.WORKFLOW_API_BASE_URL == "https://api.roboflow-eu.one"
+    assert config.WORKFLOW_WEIGHTS_HOST == "https://weights.example"
+    assert config.ROBOFLOW_API_HOST == "https://weights.example"
+
+
+def test_workflow_package_discovery_uses_explicit_issuer(reload_configuration):
+    config = reload_configuration(
+        PROJECT="roboflow-staging", API_BASE_URL="https://issuer.example"
+    )
+    assert config.WORKFLOW_API_BASE_URL == "https://issuer.example"
+    assert config.WORKFLOW_WEIGHTS_HOST == "https://issuer.example"
+    assert config.ROBOFLOW_API_HOST == "https://api.roboflow.com"
 
 
 def test_explicit_roboflow_api_host_beats_region_selection(

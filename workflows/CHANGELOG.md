@@ -29,6 +29,9 @@ for contributor and maintainer responsibilities.
   `(H, W, 1)` image that Morphological Transformation v1 returns.
 - Polygon Zone and Line Counter visualizations no longer fail when one step
   receives both grayscale and color images of the same size.
+- The Vision Events cloud sink rejects delegated Workflow credentials before
+  sending an image, clip or event. API keys and the local event store keep their
+  existing behavior.
 - Seg Preview and remote SAM3 blocks use the hosted platform client for delegated Workflow requests. Both preserve platform authorization errors so callers can distinguish a refusal from an empty prediction. Ordinary API keys retain the previous behavior.
  
 ### Added

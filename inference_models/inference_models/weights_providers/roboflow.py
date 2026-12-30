@@ -16,6 +16,7 @@ from inference_models.configuration import (
     ROBOFLOW_API_KEY,
     SECURE_GATEWAY,
     WORKFLOW_API_BASE_URL,
+    WORKFLOW_WEIGHTS_HOST,
 )
 from inference_models.utils.secure_gateway import validate_secure_gateway_url
 
@@ -346,12 +347,12 @@ def get_one_page_of_model_metadata(
             or origin.query
             or origin.fragment
             or proxy_url_builder is not None
-            or ROBOFLOW_API_HOST.rstrip("/") != WORKFLOW_API_BASE_URL.rstrip("/")
+            or WORKFLOW_WEIGHTS_HOST.rstrip("/") != WORKFLOW_API_BASE_URL.rstrip("/")
             or not (headers or {}).get("X-Roboflow-Internal-Service-Secret")
         ):
             raise ModelRetrievalError("Delegated model lookup unavailable")
 
-    host = ROBOFLOW_API_HOST.rstrip("/") if delegated else ROBOFLOW_API_HOST
+    host = WORKFLOW_API_BASE_URL.rstrip("/") if delegated else ROBOFLOW_API_HOST
     url = f"{host}/models/v1/external/weights"
     if proxy_url_builder:
         full_url = proxy_url_builder(url, query)

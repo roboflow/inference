@@ -86,8 +86,25 @@ _REGIONAL_API_HOST = _ROBOFLOW_API_HOSTS[
     (ROBOFLOW_REGION, "prod" if ROBOFLOW_ENVIRONMENT.lower() == "prod" else "staging")
 ]
 ROBOFLOW_API_HOST = os.getenv("ROBOFLOW_API_HOST", _REGIONAL_API_HOST)
-# A separate weights host is not the authority that approved a delegated run.
-WORKFLOW_API_BASE_URL = os.getenv("API_BASE_URL", _REGIONAL_API_HOST)
+# The hosted issuer honors PROJECT when ROBOFLOW_ENVIRONMENT is absent.
+# Mirror its precedence without changing defaults for ordinary model downloads.
+_workflow_environment = os.getenv("ROBOFLOW_ENVIRONMENT")
+if _workflow_environment is None:
+    _workflow_environment = (
+        "prod"
+        if os.getenv("PROJECT", "roboflow-platform") == "roboflow-platform"
+        else "staging"
+    )
+WORKFLOW_API_BASE_URL = os.getenv(
+    "API_BASE_URL",
+    _ROBOFLOW_API_HOSTS[
+        (
+            ROBOFLOW_REGION,
+            "prod" if _workflow_environment.strip().lower() == "prod" else "staging",
+        )
+    ],
+)
+WORKFLOW_WEIGHTS_HOST = os.getenv("ROBOFLOW_API_HOST", WORKFLOW_API_BASE_URL)
 _legacy_license_server = os.getenv("LICENSE_SERVER")
 # Bare hosts use HTTPS with a migration warning; explicit HTTP is loopback-only.
 SECURE_GATEWAY = os.getenv("SECURE_GATEWAY") or _legacy_license_server or None
