@@ -19,6 +19,7 @@ from roboflow_workflows.core_steps.common.oriented_geometry import (
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAME_KEY,
     PERSPECTIVE_TRANSFORM_KEY,
     PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
@@ -1085,7 +1086,11 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     another name to that id and leaves the ids alone. The rule is the same in
     both representations.
 
-    In tensor mode the per-row ``class_name`` entries are rewritten. The header
+    In tensor mode the per-row ``class_name`` entries are rewritten. A row that
+    also holds a ``class`` entry (the per-row class name override that Track
+    Class Lock writes, and that it reads before ``class_name`` and before the
+    header) gets the new name there too, so no reader sees the old class. The
+    ``class`` entry is not added to a row that lacks it. The header
     ``class_names`` map holds one name per class id, and blocks that resolve a
     class name through it (Vision Events, Model Monitoring) must keep reading
     the same class. The map is therefore updated, not rebuilt:
@@ -1194,6 +1199,9 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     ]
     for entry, name in zip(entries, new_names):
         entry["class_name"] = np.str_(name)
+        if CLASS_NAME_KEY in entry:
+            # A stale override would outrank the new name in Track Class Lock.
+            entry[CLASS_NAME_KEY] = name
     image_metadata = deepcopy(detections.image_metadata or {})
     image_metadata["class_heading"] = class_heading
     image_metadata["class_names"] = _relabelled_class_names(
@@ -1265,7 +1273,16 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
        and a tensor row that takes its class name from the header
        ``class_names`` map are reported, because ``serialise_native_obb``
        rejects both. In NumPy mode every data column has one value per row. In
-       tensor mode every per-row entry is a dict;
+       tensor mode every per-row entry is a dict. Three more checks keep the
+       serialized output valid JSON that can be read back as a workflow input
+       (``native_obb_from_inference`` rejects what they report):
+
+       a. every row has a ``confidence`` that is finite and within ``[0, 1]``;
+          a carrier that has rows and no confidences, or another number of
+          confidences than rows, is reported;
+       b. every row's ``detection_id`` is non-empty after ``str()``;
+       c. in tensor mode, a per-row ``class`` entry (the class name override of
+          Track Class Lock), when present, equals the row's ``class_name``;
     4. ``xyxy`` equals the upright bounds of the corners, within ``atol`` pixels;
     5. every row's ``heading`` equals ``class_heading`` of its class;
     6. in tensor mode, a per-box host mirror of ``xyxy``, when present, equals
@@ -1353,6 +1370,13 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
         for key in ("class_name", "detection_id"):
             if count and key not in detections.data:
                 problems.append(f"rows have no `{key}`")
+        try:
+            identities = list(detections.data.get("detection_id", []))
+        except TypeError:
+            identities = []  # reported above: not a sequence of rows
+        for index, identity in enumerate(identities[:count]):
+            if not str(identity):
+                problems.append(f"row {index}: `detection_id` is empty")
         entries = []
     else:
         entries = detections.bboxes_metadata or []
@@ -1383,6 +1407,18 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
             for key in ("class_name", "detection_id"):
                 if key not in entry:
                     problems.append(f"row {index}: no `{key}`")
+            if "detection_id" in entry and not str(entry["detection_id"]):
+                problems.append(f"row {index}: `detection_id` is empty")
+            if (
+                CLASS_NAME_KEY in entry
+                and "class_name" in entry
+                and str(entry[CLASS_NAME_KEY]) != str(entry["class_name"])
+            ):
+                problems.append(
+                    f"row {index}: `{CLASS_NAME_KEY}` is "
+                    f"'{entry[CLASS_NAME_KEY]}' but `class_name` is "
+                    f"'{entry['class_name']}'"
+                )
 
     xyxy = None
     try:
@@ -1394,12 +1430,40 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
         problems.append(f"{len(xyxy)} `xyxy` rows for {count} detections")
         xyxy = None
 
+    # The serializer writes any float; JSON and the input parser do not take it.
+    confidence = getattr(detections, "confidence", None)
+    if confidence is None:
+        if count:
+            problems.append("`confidence` is missing")
+    else:
+        try:
+            confidence = _host_float64(confidence).reshape(-1)
+        except (TypeError, ValueError, RuntimeError) as error:
+            problems.append(f"`confidence` cannot be read: {error}")
+            confidence = None
+    if confidence is not None:
+        if len(confidence) != count:
+            problems.append(f"{len(confidence)} `confidence` values for {count} rows")
+        else:
+            for index, value in enumerate(confidence):
+                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+                    problems.append(
+                        f"row {index}: `confidence` is {value}; expected a "
+                        "finite number in [0, 1]"
+                    )
+
     # The row readers index every entry, so they run only on well-formed rows.
     if rows_readable:
         corners = None
         try:
             corners = native_corners(detections)
-        except (ValueError, TypeError, KeyError, AttributeError) as error:
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+        ) as error:
             problems.append(f"corners cannot be read: {error}")
         if corners is not None:
             if len(corners) != count:
@@ -1413,7 +1477,14 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
 
         try:
             names, headings, _, _ = _native_rows(detections)
-        except (ValueError, TypeError, KeyError, AttributeError) as error:
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+        ) as error:
+            # OverflowError: a class id of infinity cannot become an integer.
             problems.append(f"rows cannot be read: {error}")
             names, headings = [], []
         for index, (name, heading) in enumerate(zip(names, headings)):

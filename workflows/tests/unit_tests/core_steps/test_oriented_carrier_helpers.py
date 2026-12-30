@@ -5,8 +5,10 @@ carrier (``inference_models`` ``Detections``), whichever representation the
 process is configured for. The helpers pick their branch from the carrier type.
 """
 
+import json
 import math
 from copy import deepcopy
+from datetime import datetime
 
 import numpy as np
 import pytest
@@ -48,9 +50,14 @@ from roboflow_workflows.core_steps.common.utils import (
 from roboflow_workflows.core_steps.transformations.detections_combine import (
     v1_tensor as detections_combine_tensor,
 )
+from roboflow_workflows.core_steps.transformations.track_class_lock import (
+    v1_tensor as track_class_lock_tensor,
+)
 from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.constants import CLASS_NAME_KEY
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
+    VideoMetadata,
     WorkflowImageData,
 )
 
@@ -1004,6 +1011,100 @@ def test_relabel_native_requires_the_class_heading_table(kind: str) -> None:
         relabel_native(detections, ["truck"])
 
 
+def class_locked(*rows):
+    """Run tensor Track Class Lock on one frame and return its real output.
+
+    The block writes the class it decided on into the per-row ``class`` entry
+    and reads that entry before ``class_name`` on the next frame.
+    """
+    detections = build("tensor", *rows)
+    for tracker_id, entry in enumerate(detections.bboxes_metadata):
+        entry["tracker_id"] = 7 + tracker_id
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+        video_metadata=VideoMetadata(
+            video_identifier="video",
+            frame_number=0,
+            frame_timestamp=datetime.fromtimestamp(1_700_000_000),
+            fps=30,
+        ),
+    )
+    output = track_class_lock_tensor.TrackClassLockBlockV1().run(
+        image=image,
+        detections=detections,
+        min_votes=1,
+        vote_confidence=0.8,
+        lead_margin=1,
+        switch_after=15,
+        state_ttl=300,
+        reattach_window=30,
+        reattach_iou=0.3,
+    )["tracked_detections"]
+    assert all(CLASS_NAME_KEY in entry for entry in output.bboxes_metadata)
+    return output
+
+
+def test_relabel_native_rewrites_the_class_override_of_track_class_lock() -> None:
+    locked = class_locked(FORKLIFT, PALLET)
+    # Before the call every name the row states agrees.
+    assert [
+        (str(entry[CLASS_NAME_KEY]), str(entry["class_name"]))
+        for entry in locked.bboxes_metadata
+    ] == [("forklift", "forklift"), ("pallet", "pallet")]
+    assert_native_invariants(locked)
+
+    result = relabel_native(locked, ["truck", "crate"])
+
+    assert [entry[CLASS_NAME_KEY] for entry in result.bboxes_metadata] == [
+        "truck",
+        "crate",
+    ]
+    assert [str(entry["class_name"]) for entry in result.bboxes_metadata] == [
+        "truck",
+        "crate",
+    ]
+    assert result.image_metadata["class_names"] == {0: "truck", 1: "crate"}
+    # Track Class Lock reads the override first: its next vote sees the new names.
+    assert track_class_lock_tensor._resolve_class_names(result) == ["truck", "crate"]
+    assert [row["class"] for row in serialise_native_obb(result)["predictions"]] == [
+        "truck",
+        "crate",
+    ]
+    assert_native_invariants(result)
+    # The input keeps its names.
+    assert track_class_lock_tensor._resolve_class_names(locked) == [
+        "forklift",
+        "pallet",
+    ]
+
+
+def test_relabel_native_rewrites_only_the_overrides_that_exist() -> None:
+    locked = class_locked(FORKLIFT, PALLET)
+    del locked.bboxes_metadata[1][CLASS_NAME_KEY]
+    plain = build("tensor", FORKLIFT, PALLET)
+
+    mixed = relabel_native(locked, ["truck", "crate"])
+    untouched = relabel_native(plain, ["truck", "crate"])
+
+    assert mixed.bboxes_metadata[0][CLASS_NAME_KEY] == "truck"
+    assert CLASS_NAME_KEY not in mixed.bboxes_metadata[1]
+    assert all(CLASS_NAME_KEY not in entry for entry in untouched.bboxes_metadata)
+    # A row without the override is resolved through the header map.
+    assert track_class_lock_tensor._resolve_class_names(mixed) == ["truck", "crate"]
+    assert track_class_lock_tensor._resolve_class_names(untouched) == [
+        "truck",
+        "crate",
+    ]
+
+
+def test_relabel_native_has_no_class_override_on_the_numpy_carrier() -> None:
+    result = relabel_native(build("numpy", FORKLIFT, PALLET), ["truck", "crate"])
+
+    assert CLASS_NAME_KEY not in result.data
+    assert result.data["class_name"].tolist() == ["truck", "crate"]
+
+
 # ---------------------------------------------------------------- invariants
 
 
@@ -1185,10 +1286,20 @@ def test_assert_native_invariants_rejects_a_dropped_header() -> None:
 UPRIGHT = (200.0, 150.0, 120.0, 40.0, 0.0, 0, True, "forklift")
 
 
-def test_assert_native_invariants_rejects_a_collapsed_footprint(kind: str) -> None:
-    detections = build(kind, UPRIGHT, PALLET)
+@pytest.mark.parametrize("degrees", [0.0, 30.0, 113.0, 200.0])
+@pytest.mark.parametrize("axis", ["width", "height", "both"])
+def test_assert_native_invariants_rejects_a_collapsed_footprint(
+    kind: str, degrees: float, axis: str
+) -> None:
+    turned = (200.0, 150.0, 120.0, 40.0, degrees, 0, True, "forklift")
+    detections = build(kind, turned, PALLET)
     corners = native_corners(detections)
-    collapsed = grow_obb(corners, [-120.0, 0.0], 0.0)
+    collapsed = grow_obb(
+        corners,
+        [-121.0 if axis in ("width", "both") else 0.0, 0.0],
+        [-41.0 if axis in ("height", "both") else 0.0, 0.0],
+    )
+    # Exactly zero at every angle: a turned box used to keep an area of 6e-13.
     assert quad_area(collapsed).tolist() == [0.0, pytest.approx(1800.0)]
 
     result = replace_native_corners(detections, collapsed)
@@ -1315,6 +1426,119 @@ def test_assert_native_invariants_reports_unreadable_bounds(kind: str) -> None:
 
     with pytest.raises(AssertionError, match="`xyxy`"):
         assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_a_stale_class_override() -> None:
+    locked = class_locked(FORKLIFT, PALLET)
+    assert_native_invariants(locked)
+    # What a relabel that forgets the override leaves behind.
+    locked.bboxes_metadata[0]["class_name"] = np.str_("truck")
+    locked.image_metadata["class_heading"]["truck"] = True
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(locked)
+
+    message = str(error.value)
+    assert "row 0: `class` is 'forklift' but `class_name` is 'truck'" in message
+    assert message.count("\n- ") == 1
+    # The serializer does not see the override; Track Class Lock does.
+    assert serialise_native_obb(locked)["predictions"][0]["class"] == "truck"
+    assert track_class_lock_tensor._resolve_class_names(locked)[0] == "forklift"
+
+
+def set_confidence(detections, values):
+    if isinstance(detections, sv.Detections):
+        detections.confidence = None if values is None else np.asarray(values)
+    else:
+        detections.confidence = torch.as_tensor(values, dtype=torch.float32)
+    return detections
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, -0.1, 1.5])
+def test_assert_native_invariants_rejects_a_confidence_outside_zero_to_one(
+    kind: str, value: float
+) -> None:
+    detections = set_confidence(build(kind, FORKLIFT, PALLET), [0.9, value])
+    # The serializer writes the value; the output can then not be read back,
+    # and NaN or infinity is not valid JSON.
+    serialized = serialise_native_obb(detections)
+    with pytest.raises(ValueError, match="confidence must be finite and in"):
+        native_obb_from_inference(serialized)
+    if not math.isfinite(value):
+        with pytest.raises(ValueError, match="Out of range float values"):
+            json.dumps(serialized, allow_nan=False)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "row 1: `confidence` is " in message
+    assert "expected a finite number in [0, 1]" in message
+    assert "row 0" not in message
+    assert message.count("\n- ") == 1
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_assert_native_invariants_accepts_a_confidence_at_the_limits(
+    kind: str, value: float
+) -> None:
+    assert_native_invariants(set_confidence(build(kind, FORKLIFT), [value]))
+
+
+def test_assert_native_invariants_rejects_a_missing_confidence() -> None:
+    detections = set_confidence(build("numpy", FORKLIFT, PALLET), None)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    assert "`confidence` is missing" in str(error.value)
+    # A carrier with zero rows needs no confidences.
+    assert_native_invariants(set_confidence(build("numpy"), None))
+
+
+def test_assert_native_invariants_rejects_a_wrong_number_of_confidences(
+    kind: str,
+) -> None:
+    detections = set_confidence(build(kind, FORKLIFT, PALLET), [0.9])
+
+    with pytest.raises(AssertionError, match="1 `confidence` values for 2 rows"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_an_empty_detection_id(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "numpy":
+        detections.data["detection_id"][1] = ""
+    else:
+        detections.bboxes_metadata[1]["detection_id"] = ""
+    # The serializer writes the empty identity; the input parser rejects it.
+    serialized = serialise_native_obb(detections)
+    assert serialized["predictions"][1]["detection_id"] == ""
+    with pytest.raises(ValueError, match="detection identity is required"):
+        native_obb_from_inference(serialized)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "row 1: `detection_id` is empty" in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_reports_a_class_id_of_infinity(kind: str) -> None:
+    detections = build(kind, FORKLIFT)
+    if kind == "numpy":
+        detections.class_id = np.array([np.inf])
+    else:
+        detections.class_id = torch.tensor([math.inf])
+
+    # `int(inf)` used to leave the helper as OverflowError.
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert ("rows cannot be read: cannot convert float infinity to integer") in message
+    assert "the carrier does not serialize: OverflowError" in message
 
 
 # ---------------------------------------------------------------- parity
