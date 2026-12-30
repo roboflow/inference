@@ -6,6 +6,7 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.tensor_native import KeyPointPrediction
 from roboflow_workflows.core_steps.sinks.noop import disabled_sink_message
 from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v1_tensor import (
+    QUOTA_SKIP_MESSAGE,
     is_downscaled_oriented_prediction,
     register_datapoint_at_roboflow,
     reject_batch_with_downscaled_oriented_prediction,
@@ -387,6 +388,8 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
         sampled = [None] * len(images)
+        granted = None
+        sampled_before = 0
         if any(
             is_downscaled_oriented_prediction(
                 image=image,
@@ -399,7 +402,7 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
             # Sampling is decided here, once, so that the whole batch is
             # checked before the first item of it is registered.
             sampled = [random.random() < data_percentage / 100 for _ in images]
-            reject_batch_with_downscaled_oriented_prediction(
+            granted = reject_batch_with_downscaled_oriented_prediction(
                 images=images,
                 predictions=predictions,
                 selected=sampled,
@@ -420,6 +423,15 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
         for image, prediction, img_name, item_sampled in zip(
             images, predictions, image_names, sampled
         ):
+            if granted is not None and item_sampled:
+                position, sampled_before = sampled_before, sampled_before + 1
+                if position >= granted:
+                    # The batch check found no credit for this item. A credit
+                    # given back since then must not let the item through.
+                    result.append(
+                        {"error_status": False, "message": QUOTA_SKIP_MESSAGE}
+                    )
+                    continue
             error_status, message = maybe_register_datapoint_at_roboflow(
                 image=image,
                 prediction=prediction,

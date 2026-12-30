@@ -788,6 +788,42 @@ def test_dataset_upload_does_not_reject_a_batch_item_the_quota_skips(version) ->
     assert _usage(cache) == 1
 
 
+def _client_with_second_registration(second) -> mock.MagicMock:
+    client = _platform_client()
+    client.register_image_at_roboflow.side_effect = [{"id": "a"}, second, {"id": "c"}]
+    return client
+
+
+# The second registration gives its credit back: it is a duplicate, or it fails.
+_SECOND_REGISTRATIONS = [{"duplicate": True}, RuntimeError("registration failed")]
+
+
+@_tensor_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("second", _SECOND_REGISTRATIONS)
+def test_dataset_upload_keeps_the_quota_skip_when_a_credit_is_given_back(
+    version, second
+) -> None:
+    client, widths = _client_with_second_registration(second), (WIDTH, WIDTH, _WIDE)
+
+    # Two credits: the wide third image is the one the quota skips.
+    result = _upload(
+        version,
+        [_oriented() for _ in widths],
+        client,
+        images=[_image(width=width) for width in widths],
+        real_quota=True,
+        max_image_size=_LIMIT,
+        minutely_usage_limit=2,
+    )
+
+    assert result[0] == _REGISTERED[0]
+    assert result[1]["error_status"] is isinstance(second, Exception)
+    assert result[2] == _QUOTA_SKIP[0]
+    assert client.register_image_at_roboflow.call_count == 2
+    assert client.annotate_image_at_roboflow.call_count == 1
+
+
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_dataset_upload_of_an_upright_batch_does_not_touch_the_quota_early(
     version,
@@ -904,6 +940,58 @@ def test_workflow_rejects_the_batch_before_the_first_upload(version, widths) -> 
 
     assert [item["sink"] for item in result] == 2 * _REGISTERED
     assert client.register_image_at_roboflow.call_count == 2
+
+
+@_tensor_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("second", _SECOND_REGISTRATIONS)
+def test_workflow_keeps_the_quota_skip_when_a_credit_is_given_back(
+    version, second
+) -> None:
+    client, widths = _client_with_second_registration(second), (WIDTH, WIDTH, _WIDE)
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {
+                    "type": "WorkflowBatchInput",
+                    "name": "predictions",
+                    "kind": ["oriented_object_detection_prediction"],
+                },
+            ],
+            "steps": [
+                dict(_FILTER, predictions="$inputs.predictions"),
+                dict(_upload_step(version, _LIMIT), minutely_usage_limit=2),
+            ],
+            "outputs": [
+                {"type": "JsonField", "name": "sink", "selector": "$steps.upload.*"}
+            ],
+        },
+        init_parameters={
+            "workflows_core.api_key": "key",
+            "workflows_core.platform_client": client,
+            "workflows_core.cache": InMemoryWorkflowsCache(),
+        },
+    )
+
+    try:
+        result = engine.run(
+            runtime_parameters={
+                "image": [
+                    np.zeros((HEIGHT, width, 3), dtype=np.uint8) for width in widths
+                ],
+                "predictions": [_response() for _ in widths],
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    assert result[0]["sink"] == _REGISTERED[0]
+    assert result[2]["sink"] == _QUOTA_SKIP[0]
+    assert client.register_image_at_roboflow.call_count == 2
+    assert client.annotate_image_at_roboflow.call_count == 1
 
 
 # --------------------------------------------------------------------------

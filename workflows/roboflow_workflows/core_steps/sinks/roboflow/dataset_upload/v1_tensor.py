@@ -408,7 +408,7 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         result = []
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
-        reject_batch_with_downscaled_oriented_prediction(
+        granted = reject_batch_with_downscaled_oriented_prediction(
             images=images,
             predictions=predictions,
             selected=None,
@@ -426,7 +426,14 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
             api_key=self._api_key,
             platform_client=self._platform_client,
         )
-        for image, prediction, img_name in zip(images, predictions, image_names):
+        for position, (image, prediction, img_name) in enumerate(
+            zip(images, predictions, image_names)
+        ):
+            if granted is not None and position >= granted:
+                # The batch check found no credit for this item. A credit
+                # given back since then must not let the item through.
+                result.append({"error_status": False, "message": QUOTA_SKIP_MESSAGE})
+                continue
             error_status, message = register_datapoint_at_roboflow(
                 image=image,
                 prediction=prediction,
@@ -451,6 +458,9 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
             )
             result.append({"error_status": error_status, "message": message})
         return result
+
+
+QUOTA_SKIP_MESSAGE = "Registration skipped due to usage quota exceeded"
 
 
 def is_downscaled_oriented_prediction(
@@ -539,7 +549,7 @@ def reject_batch_with_downscaled_oriented_prediction(
     thread_pool_executor: Optional[ThreadPoolExecutor],
     api_key: str,
     platform_client: Optional[RoboflowPlatformClient] = None,
-) -> None:
+) -> Optional[int]:
     """Reject the whole batch before the first item of it is registered.
 
     Applies `reject_downscaled_oriented_prediction` to every item the block is
@@ -570,6 +580,14 @@ def reject_batch_with_downscaled_oriented_prediction(
         api_key: Roboflow API key.
         platform_client: Client of the Roboflow platform.
 
+    Returns:
+        Optional[int]: The number of selected items, counted from the start of
+        the batch, that the usage quota had a credit for. The caller must skip
+        the selected items after them, since a credit given back during the
+        upload would let an item through that was not checked here. `None`
+        when the quota was not read: no item of the batch is a downscaled
+        oriented upload, or the registration runs in the background.
+
     Raises:
         RuntimeInputError: If the block would upload oriented detections for
             an image larger than `max_image_size`.
@@ -589,7 +607,7 @@ def reject_batch_with_downscaled_oriented_prediction(
         )
         for image, prediction in items
     ):
-        return
+        return None
     in_background = fire_and_forget and (background_tasks or thread_pool_executor)
     matching_strategies_limits = OrderedDict(
         {
@@ -622,7 +640,7 @@ def reject_batch_with_downscaled_oriented_prediction(
                     matching_strategies_limits=matching_strategies_limits,
                 )
                 if strategy_with_spare_credit is None:
-                    return
+                    return len(taken_credits)
                 taken_credits.append(strategy_with_spare_credit)
             reject_downscaled_oriented_prediction(
                 image=image,
@@ -638,6 +656,7 @@ def reject_batch_with_downscaled_oriented_prediction(
                 project=target_project,
                 strategy_name=strategy_name,
             )
+    return None if in_background else len(taken_credits)
 
 
 def register_datapoint_at_roboflow(
