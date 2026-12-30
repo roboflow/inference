@@ -131,9 +131,9 @@ def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
         with patch.object(utils.logger, "warning") as warning:
             worker_watchdog._watchdog_thread()
         if expected != 402:
-            warning.assert_called_once()
-            assert len(warning.call_args.args) == 1
-            assert request.api_key not in warning.call_args.args[0]
+            warning.assert_called_once_with(
+                "Stopping stream after a failed workflow usage plan check"
+            )
         stopped.assert_called_once()
         assert api.call_count == (1 if status == 200 else 2)
         if expected != 402:

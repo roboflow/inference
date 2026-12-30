@@ -120,7 +120,7 @@ class LegacyPipelineHost:
         return player
 
     def is_over_quota(self, api_key: Optional[str]) -> bool:
-        """Check whether the session may continue under its usage plan.
+        """Check whether the session must stop under its usage plan.
 
         Args:
             api_key: API key of the session.

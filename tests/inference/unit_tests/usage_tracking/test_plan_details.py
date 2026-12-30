@@ -137,6 +137,30 @@ def test_grant_quota_check_reuses_the_last_plan_through_a_rate_limited_refresh()
         assert api.call_count == 3
 
 
+def test_grant_in_grace_keeps_its_slot_during_an_overlapping_insertion():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    later = now + datetime.timedelta(seconds=61)
+    allowed = mock.Mock(status_code=200)
+    allowed.json.return_value = {"over_quota": False}
+    with mock.patch("requests.get", return_value=allowed):
+        for index in range(64):
+            plans.get_api_key_plan(f"wfgr_{index}", date_time_now=now)
+
+    def refresh(url, **kwargs):
+        if kwargs["headers"]["Authorization"] == "Bearer wfgr_0":
+            # Simulate the usage sender filling another slot before this reply.
+            plans.get_api_key_plan("wfgr_new", date_time_now=later)
+            return mock.Mock(status_code=429)
+        return allowed
+
+    with mock.patch("requests.get", side_effect=refresh) as get:
+        plan = plans.get_api_key_plan("wfgr_0", date_time_now=later)
+        assert plan["over_quota"] is False
+        assert get.call_count == 2
+        assert len(plans._grant_plans) == 64
+
+
 def test_unavailable_expired_plan_yields_its_slot_to_a_current_grant():
     plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
     now = datetime.datetime.now(tz=datetime.timezone.utc)
@@ -144,23 +168,28 @@ def test_unavailable_expired_plan_yields_its_slot_to_a_current_grant():
     with requests_mock.Mocker() as api:
         api.get(PLAN_URL, json={"over_quota": False, "is_enterprise": False})
         plans.get_api_key_plan("wfgr_expired", date_time_now=now)
+        middle = now + datetime.timedelta(seconds=62)
         for index in range(63):
-            plans.get_api_key_plan(f"wfgr_{index}", date_time_now=later)
+            plans.get_api_key_plan(f"wfgr_{index}", date_time_now=middle)
         api.get(
             PLAN_URL,
             [
+                {"status_code": 429},
                 {"status_code": 503},
                 {"json": {"over_quota": False}},
                 {"status_code": 503},
             ],
         )
+        # Make it most recent while still in grace. At 121s it must yield its slot.
+        recent = plans.get_api_key_plan("wfgr_expired", date_time_now=middle)
+        assert recent["over_quota"] is False
         expired = plans.get_api_key_plan("wfgr_expired", date_time_now=later)
         assert expired["is_enterprise"] is False
         assert expired["over_quota"] is True
         plans.get_api_key_plan("wfgr_new", date_time_now=later)
         current = plans.get_api_key_plan("wfgr_0", date_time_now=later)
         assert current["over_quota"] is False
-        assert api.call_count == 66
+        assert api.call_count == 67
 
 
 def test_grant_rejection_discards_the_previous_plan():

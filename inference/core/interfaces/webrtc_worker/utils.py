@@ -87,9 +87,7 @@ def is_over_quota(api_key: str, *, raise_on_error: bool = False) -> bool:
 
             raise RoboflowAPIConnectionError("Workflow usage plan unavailable")
 
-        logger.warning(
-            "Stopping stream because its workflow usage plan could not be verified"
-        )
+        logger.warning("Stopping stream after a failed workflow usage plan check")
         return True
 
     is_over_quota = api_key_plan_details.get(

@@ -174,10 +174,13 @@ class PlanDetails(SQLiteWrapper):
             checked_at = now or datetime.datetime.now(tz=datetime.timezone.utc)
             with self._grant_plans_lock:
                 cached = self._grant_plans.get(digest)
-                if not force and cached and checked_at <= cached.valid_until:
+                # Touch a usable decision before releasing the cache lock. The
+                # usage sender can insert another grant during the HTTP refresh.
+                if cached and checked_at <= cached.fetched_at + 2 * self._grant_ttl:
                     self._grant_plans.move_to_end(digest)
-                    plan = cached.flags.copy()
-                    return plan
+                    if not force and checked_at <= cached.valid_until:
+                        plan = cached.flags.copy()
+                        return plan
 
             plan = self._refresh_plan(
                 api_key, sqlite_connection=None, checked_at=checked_at
