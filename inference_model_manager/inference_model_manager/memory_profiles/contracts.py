@@ -1,4 +1,4 @@
-"""Closed M1 contracts shared by publication tooling and the admission matcher."""
+"""Memory estimate wire contracts shared by serving and offline publication."""
 
 from typing import Annotated, Literal
 
@@ -27,17 +27,12 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
-class Reference(Contract):
-    """An immutable object selected by ID, version and content hash."""
-
-    id: Identifier = Field(description="Logical object identifier.")
-    version: Identifier = Field(description="Immutable version identifier.")
-    sha256: Digest = Field(description="SHA256 of canonical-json/v1 content.")
-
-
 WorkloadValue = str | int | FiniteFloat | bool
 Direction = Literal["exact", "higher", "lower"]
-Selection = Literal["first_containing", "next_containing", "maximum"]
+HigherAxis = Literal["trainingResolution", "numQueries", "classSlots"]
+StructuralTransfer = dict[
+    Literal["trainingWidth", "trainingHeight", "numQueries", "classSlots"], Positive
+]
 
 
 def _equal_axis(left, right):
@@ -56,7 +51,7 @@ class Workload(Contract):
 
 
 class WorkloadRange(Contract):
-    """Inclusive joint bounds, published in selection order."""
+    """Inclusive joint bounds, with no implicit priority."""
 
     id: Identifier = Field(description="Range identifier within its envelope.")
     lower: Workload = Field(description="Inclusive lower values for all parameters.")
@@ -103,35 +98,13 @@ class WorkloadRange(Contract):
 
         return boundary
 
-    def contains(self, workload: Workload, *, directions: dict[str, Direction]) -> bool:
-        """Check all inputs against this validated range.
-
-        Args:
-            workload: Effective inputs to compare.
-            directions: Parameter comparison rules from the family.
-
-        Returns:
-            Whether every required input is present and within bounds.
-        """
-        if workload.values.keys() != directions.keys():
-            return False
-
-        for key, value in workload.values.items():
-            low, high = self.lower.values[key], self.upper.values[key]
-            if directions[key] == "exact":
-                if not _equal_axis(value, low):
-                    return False
-            elif type(value) not in (float, int) or not low <= value <= high:
-                return False
-        return True
-
 
 class Envelope(Contract):
-    """Reviewed workload ranges in order of selection."""
+    """Reviewed workload ranges without implicit selection order."""
 
     id: Identifier = Field(description="Envelope identifier.")
     ranges: list[WorkloadRange] = Field(
-        min_length=1, description="Ordered joint workload ranges."
+        min_length=1, description="Joint workload ranges."
     )
 
     @model_validator(mode="after")
@@ -147,26 +120,6 @@ class Envelope(Contract):
         if len({item.id for item in self.ranges}) != len(self.ranges):
             raise ValueError("Duplicate workload range ID")
         return self
-
-
-class VersionRule(Contract):
-    """A reviewed directional runtime version rule, scoped to one component."""
-
-    component: Identifier = Field(description="Used component or inference-models.")
-    source: str = Field(
-        description="PEP440 source range; explicit lists are exceptions."
-    )
-    target: str = Field(description="PEP440 target range.")
-    source_versions: list[str] = Field(
-        default_factory=list, description="Exact source exceptions."
-    )
-    target_versions: list[str] = Field(
-        default_factory=list, description="Exact target exceptions."
-    )
-    operator: Literal["range", "same_minor_patch_gte", "exact_build"] = Field(
-        default="range", description="Explicit comparison algorithm."
-    )
-    effect: Literal["allow", "deny"] = Field(description="Deny rules take precedence.")
 
 
 class RuntimeIdentity(Contract):
@@ -196,10 +149,28 @@ class Evidence(Contract):
     sha256: Digest = Field(description="SHA256 of the exact manifest bytes.")
 
 
+class PublishedRange(Contract):
+    """Read-only measurement projection for offline coverage planning."""
+
+    template_id: Digest = Field(description="Approved evidence digest.")
+    structural_transfer: StructuralTransfer = Field(
+        default_factory=dict,
+        description="Larger measured structural values, empty for exact coverage.",
+    )
+    bounds: WorkloadRange = Field(description="One joint applicability range.")
+    case_hashes: list[Digest] = Field(
+        description="Case, dataset and package fingerprints."
+    )
+
+
 class RangeEstimate(Contract):
     """Measured peak and source records for one workload range."""
 
     range_id: Identifier = Field(description="Range in the template envelope.")
+    case_hashes: list[Digest] = Field(
+        default_factory=list,
+        description="Exact measured inputs including source and dataset.",
+    )
     estimated_gpu_peak_bytes: Positive = Field(
         description="Maximum measured process GPU peak for this range."
     )
@@ -216,7 +187,7 @@ class Template(Contract):
     """A validated numeric estimate plus closed applicability and evidence."""
 
     id: Identifier = Field(description="Template identifier.")
-    version: Identifier = Field(description="Immutable template version.")
+    version: Digest = Field(description="SHA-256 of the verified evidence manifest.")
     family_contract_id: Identifier = Field(
         description="Reviewed family adapter contract."
     )
@@ -224,20 +195,29 @@ class Template(Contract):
         min_length=1, description="Complete closed family/execution key."
     )
     environment: dict[str, str] = Field(
-        min_length=1, description="Exact M1 GPU claim fields."
+        min_length=1, description="Exact GPU claim fields."
     )
     runtime: RuntimeIdentity = Field(
         description="Common source runtime of all measurements in this template."
     )
-    envelope_id: Identifier = Field(description="Catalog-owned serving envelope.")
+    envelope_id: Identifier = Field(
+        description="Workload envelope for the measurements."
+    )
     range_estimates: list[RangeEstimate] = Field(
         min_length=1, description="Peaks and supporting evidence for each range."
     )
-    allowed_deployment_policy_id: Identifier = Field(
-        description="Trusted deployment cohort authorized to use this template."
-    )
     validation_status: Literal["validated"] = Field(
         description="Successful evidence and applicability validation."
+    )
+    higher_axes: list[HigherAxis] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Measured structural upper bounds requiring deployment opt-in.",
+    )
+    transfer_levels: list[Literal["gpu-cc", "gpu-family"]] = Field(
+        default_factory=list,
+        max_length=2,
+        description="Reviewed device transfers. The deployment policy must also allow them.",
     )
     limitations: list[str] = Field(description="Accepted limitation registry tags.")
 
@@ -251,6 +231,9 @@ class Template(Contract):
         Raises:
             ValueError: If a tag is outside memory-limitations/v1.
         """
+        if len(set(self.higher_axes)) != len(self.higher_axes):
+            raise ValueError("Duplicate structural axis")
+
         if set(self.limitations) - LIMITATIONS:
             raise ValueError("Unknown limitation tag")
         return self
@@ -259,7 +242,7 @@ class Template(Contract):
 class Family(Contract):
     """Closed fields and known behavior keys maintained by a family owner."""
 
-    id: Identifier = Field(description="Versioned family contract ID.")
+    id: Identifier = Field(description="Reusable execution contract ID.")
     required_fields: list[str] = Field(
         min_length=1, description="Exact structural field set."
     )
@@ -276,61 +259,6 @@ class Family(Contract):
     )
 
 
-class Policy(Contract):
-    """Trusted server policy; callers cannot choose a weaker matching level."""
-
-    id: Identifier = Field(description="Immutable policy version.")
-    deployment_policy_id: Identifier = Field(
-        description="Authorized deployment cohort."
-    )
-    environment_fields: list[str] = Field(
-        default=["deviceFamily", "memoryModel", "computeCapability", "gpuSku"],
-        description="Exact GPU-level fields required by M1.",
-    )
-    version_rules: list[VersionRule] = Field(
-        default_factory=list,
-        description="Explicit approved compatibility rules; none enabled by default.",
-    )
-    runtime_coverage_mode: Literal["observe_only", "enforce"] = Field(
-        default="observe_only",
-        description="Version coverage only; known incompatibility still rejects.",
-    )
-
-    @model_validator(mode="after")
-    def gpu_level(self) -> "Policy":
-        """Keep M1 at exact GPU matching.
-
-        Returns:
-            Checked policy.
-
-        Raises:
-            ValueError: If policy attempts an unsupported matching level.
-        """
-        if set(self.environment_fields) != {
-            "deviceFamily",
-            "memoryModel",
-            "computeCapability",
-            "gpuSku",
-        }:
-            raise ValueError("M1 supports GPU matching only")
-        return self
-
-
-class Catalog(Contract):
-    """Immutable catalog; template order is published priority, never byte size."""
-
-    id: Identifier = Field(description="Catalog version.")
-    templates: list[Reference] = Field(
-        min_length=1, description="Priority-ordered designated template versions."
-    )
-    envelopes: list[Envelope] = Field(
-        min_length=1, description="Pinned finite workload definitions."
-    )
-    families: list[Family] = Field(
-        min_length=1, description="Pinned closed family definitions."
-    )
-
-
 class WorkloadQuery(Contract):
     """Workload observations carried from the gateway to admission."""
 
@@ -343,14 +271,9 @@ class WorkloadQuery(Contract):
 class Request(WorkloadQuery):
     """Authorized pre-load facts supplied by a server-side family adapter."""
 
-    selection: Selection = Field(
-        default="first_containing",
-        description="Range selection supplied by the serving deployment.",
-    )
-
     request_id: str = Field(description="Correlation ID.")
     package_context: dict[str, str] = Field(
-        description="Provider/project/canonical model/package identifiers."
+        description="Local authorization binding, excluded from resolver payloads."
     )
     family_contract_id: str = Field(description="Resolved family contract.")
     structural_key: dict[str, str | int | bool] = Field(

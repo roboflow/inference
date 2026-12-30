@@ -158,7 +158,7 @@ async def test_segmentation_gateway_without_admission_keeps_existing_load_call(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "selection", ["first_containing", "next_containing", "maximum", "unknown"]
+    "selection", ["tightest_containing", "next_containing", "maximum", "unknown"]
 )
 async def test_request_selection_rejects_before_model_load(
     client, app_with_fake_proxy, selection
