@@ -1633,16 +1633,26 @@ ONE_STEP_COPIES = [
 @pytest.mark.parametrize(
     "first,second", ONE_STEP_COPIES, ids=["3px", "110px", "1066px"]
 )
-def test_oriented_iou_of_a_box_and_its_copy_one_float_step_away(first, second) -> None:
+def test_oriented_iou_of_a_box_and_its_copy_one_float_step_away(
+    monkeypatch: pytest.MonkeyPatch, first, second
+) -> None:
     first, second = np.array([first]), np.array([second])
     assert 0 < np.abs(first[0] - second[0][:, None]).min(axis=0).max() < 1e-12
     exact = exact_iou(first[0], second[0])
     assert exact > 1 - 1e-9
 
-    assert oriented_iou(first, second)[0, 0] == pytest.approx(exact, abs=1e-9)
+    score = oriented_iou(first, second)[0, 0]
+
+    assert score == pytest.approx(exact, abs=1e-9)
     assert oriented_iou(second, first)[0, 0] == pytest.approx(exact, abs=1e-9)
     forward = oriented_iou(all_listings(first), all_listings(second))
-    assert np.unique(forward).tolist() == [oriented_iou(first, second)[0, 0]]
+    assert np.unique(forward).tolist() == [score]
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    assert on_the_grid[0] == pytest.approx(exact, abs=1e-9)
+    if shapely.geos_version == (3, 11, 4):
+        # The version these pairs were found with: the plain intersection is
+        # empty, and the grid score is returned.
+        assert plain[0] == 0.0 and score == on_the_grid[0]
 
 
 def one_step_copies(count: int, seed: int) -> tuple:
@@ -1664,7 +1674,12 @@ def one_step_copies(count: int, seed: int) -> tuple:
 def test_oriented_iou_of_one_step_copies_never_collapses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With shapely 2.0.7 the plain score of 20 of these 30,000 pairs is 0.0."""
+    """The plain score of a few of these 30,000 pairs can be 0.0.
+
+    How many depends on the last bit of the generated coordinates, so the
+    number is not asserted: ``ONE_STEP_COPIES`` holds three such pairs as
+    literal coordinates.
+    """
     first, second = one_step_copies(30_000, seed=107)
 
     forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
@@ -1679,8 +1694,6 @@ def test_oriented_iou_of_one_step_copies_never_collapses(
     confirmed = got_the_plain_score(forward, plain, on_the_grid)
     assert confirmed.sum() > 29_000
     assert plain[~confirmed].tolist() == [0.0] * int((~confirmed).sum())
-    if shapely.geos_version == (3, 11, 4):
-        assert (~confirmed).sum() == 20
 
 
 def float64_steps(first: float, second: float) -> int:
@@ -2011,6 +2024,10 @@ def test_oriented_iou_of_seeded_boxes_of_unequal_size_that_abut_is_exact(
     that plain score is within the score tolerance of the grid score. Measured
     on 280,000 such pairs: the largest returned shared area was 1.1e-8 of the
     smaller box, and the largest score error 2.1e-12.
+
+    How many plain intersections fail depends on the last bit of the generated
+    coordinates, so no number of them is asserted here:
+    ``THIN_BOX_ON_A_LARGE_ONE`` holds such a pair as literal coordinates.
     """
     # The pairs whose wrong plain score the score tolerance alone would keep
     # are thinned copies. They are most frequent for a copy moved by its own
@@ -2034,7 +2051,6 @@ def test_oriented_iou_of_seeded_boxes_of_unequal_size_that_abut_is_exact(
     forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
 
     assert np.array_equal(forward, backward)
-    kept_by_the_score_rule = 0
     plain, on_the_grid = both_scores(first, second, monkeypatch)
     for index, (a, b) in enumerate(zip(first, second)):
         shared, area_a, area_b = exact_overlap(a, b)
@@ -2050,12 +2066,7 @@ def test_oriented_iou_of_seeded_boxes_of_unequal_size_that_abut_is_exact(
         wrong_plain = plain[index] * covered / (1 + plain[index]) > 0.01 * smaller
         if wrong_plain:
             assert forward[index] == on_the_grid[index] != plain[index]
-            kept_by_the_score_rule += abs(plain[index] - on_the_grid[index]) <= 1e-5
     got_the_plain_score(forward, plain, on_the_grid)
-    if shapely.geos_version == (3, 11, 4) and defect_layout:
-        # The version these pairs were found with: the wrong plain scores
-        # that are within the score tolerance of the grid score.
-        assert kept_by_the_score_rule >= 3
 
 
 def mixed_scale_pairs(count: int, seed: int, reach: tuple) -> tuple:
@@ -2493,6 +2504,259 @@ def test_oriented_iou_grid_of_a_pair_does_not_depend_on_the_other_pairs() -> Non
     assert np.array_equal(oriented_iou(second, first), matrix.T)
 
 
+# --------------------------------------------- overlap: pairs out of scale
+
+# `oriented_iou` does not measure a pair whose smaller perimeter is below this
+# part of its largest absolute coordinate.
+SMALLEST_PAIR_SCALE = 2.0**-70
+
+# A 2 px box beside a box with corners at 1e33 px. The large box lies in
+# y >= x and the small one in y < x: they share nothing. With shapely 2.0.7
+# (GEOS 3.11.4) the plain intersection is half of the small box. The grid of
+# the pair is 3.7e19 px wide, so it could not contradict that, and the pair
+# scored 5e-67.
+OUT_OF_SCALE = (
+    [[-1e33, -1e33], [1e33, 1e33], [0.0, 2e33], [-2e33, 0.0]],
+    [[2.0, -1.0], [4.0, -1.0], [4.0, 1.0], [2.0, 1.0]],
+)
+
+
+def smaller_perimeter_over_largest_coordinate(first, second) -> np.ndarray:
+    """Row ``i`` against row ``i``: the number the pair-scale rule compares."""
+    first, second = np.asarray(first), np.asarray(second)
+    perimeter = 2 * np.minimum(
+        obb_side_lengths(first).sum(axis=1), obb_side_lengths(second).sum(axis=1)
+    )
+    largest = np.maximum(
+        np.abs(first).max(axis=(1, 2)), np.abs(second).max(axis=(1, 2))
+    )
+    return perimeter / largest
+
+
+def test_oriented_iou_of_the_reported_pair_33_decades_apart_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = (np.array([corners]) for corners in OUT_OF_SCALE)
+    shared, area_first, area_second = exact_overlap(first[0], second[0])
+    assert shared == 0 and area_second == 4
+    # Each box has a footprint, and the pair is below the pair scale.
+    assert oriented_iou(first, first.copy())[0, 0] == 1.0
+    assert oriented_iou(second, second.copy())[0, 0] == 1.0
+    scale = smaller_perimeter_over_largest_coordinate(first, second)[0]
+    assert scale == pytest.approx(4e-33)
+    assert scale < SMALLEST_PAIR_SCALE == oriented_geometry._SMALLEST_PAIR_SCALE
+
+    assert oriented_iou(first, second)[0, 0] == 0.0
+    assert oriented_iou(second, first)[0, 0] == 0.0
+    # All 8 x 8 listings of the pair, in both argument orders.
+    forward = oriented_iou(all_listings(first[0]), all_listings(second[0]))
+    backward = oriented_iou(all_listings(second[0]), all_listings(first[0]))
+    assert forward.shape == backward.shape == (8, 8)
+    assert not forward.any() and not backward.any()
+
+    # The pair is not intersected.
+    calls = record_intersections(monkeypatch)
+    oriented_iou(first, second)
+    oriented_iou(second, first)
+    assert calls == []
+    # Without the rule it is, and the wrong plain intersection is returned.
+    monkeypatch.setattr(oriented_geometry, "_SMALLEST_PAIR_SCALE", 0.0)
+    unchecked = oriented_iou(first, second)[0, 0]
+    assert [pairs for pairs, _ in calls] == [1, 1]
+    if shapely.geos_version == (3, 11, 4):
+        # The version this pair was found with: half of the small box.
+        assert unchecked == pytest.approx(2 / float(area_first), rel=1e-9)
+        assert unchecked == pytest.approx(5e-67, rel=1e-9)
+
+
+def through_origin_pairs(count: int, seed: int, decades: tuple) -> tuple:
+    """A box 1 to 10 px long at the origin and a far longer box through it.
+
+    The second box is ``10**decades[0]`` to ``10**decades[1]`` times as long.
+    One of its long edges passes within 3 lengths of the small box, so the two
+    share a part of the small box, all of it or nothing.
+    """
+    rng = np.random.default_rng(seed)
+    first, second = [], []
+    for _ in range(count):
+        length = 10 ** rng.uniform(0, 1)
+        cx, cy = rng.uniform(-1, 1, 2) * length
+        thickness = length * 10 ** rng.uniform(-1, 0)
+        first.append(box(cx, cy, length, thickness, rng.uniform(0, 180)))
+        far_length = length * 10 ** rng.uniform(*decades)
+        far_thickness = far_length * 10 ** rng.uniform(-3, 0)
+        degrees = rng.uniform(0, 180)
+        angle = math.radians(degrees)
+        normal = np.array([-math.sin(angle), math.cos(angle)])
+        centre = normal * (far_thickness / 2 + rng.uniform(-3, 3) * length)
+        second.append(box(centre[0], centre[1], far_length, far_thickness, degrees))
+    return np.array(first), np.array(second)
+
+
+def test_oriented_iou_of_seeded_pairs_10_to_20_decades_apart_is_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pairs above the pair scale are measured, and measured right.
+
+    Measured on 8,000 such pairs per decade from 1e18 to 1e21: every returned
+    shared area was within 4.7e-14 of the smaller box.
+    """
+    first, second = through_origin_pairs(400, seed=233, decades=(10, 20))
+    assert smaller_perimeter_over_largest_coordinate(first, second).min() > (
+        SMALLEST_PAIR_SCALE
+    )
+    calls = record_intersections(monkeypatch)
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+
+    assert np.array_equal(forward, backward)
+    # Every pair with overlapping bounds is intersected, plain and on its grid.
+    assert sum(pairs for pairs, grid_size in calls if grid_size is None) > 600
+    assert len(calls) % 2 == 0
+    overlapping = substantial = 0
+    for a, b, score in zip(first, second, forward):
+        shared, area_a, area_b = exact_overlap(a, b)
+        exact = float(shared / (area_a + area_b - shared))
+        assert score == pytest.approx(exact, abs=1e-9)
+        # A score of 1e-20 to 1e-40 says little in absolute terms: the shared
+        # area it stands for is compared with the smaller box.
+        returned = score * float(area_a + area_b) / (1 + score)
+        assert abs(returned - float(shared)) < 1e-6 * float(min(area_a, area_b))
+        if shared == 0:
+            assert score == 0.0
+        if shared > Fraction(1, 100) * min(area_a, area_b):
+            assert score == pytest.approx(exact, rel=1e-6)
+            substantial += 1
+        overlapping += shared > 0
+    # Some pairs share a part of the small box, and some share nothing.
+    assert overlapping > 100 and substantial > 80
+    assert len(first) - overlapping > 50
+
+
+def test_oriented_iou_of_seeded_pairs_below_the_pair_scale_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pairs 23 to 40 decades apart are not measured: they score 0.0.
+
+    The exact score of such a pair is below 2**-45 (2.8e-14); the largest one
+    measured on 144,000 such pairs was 9.5e-44.
+    """
+    first, second = through_origin_pairs(400, seed=239, decades=(23, 40))
+    assert smaller_perimeter_over_largest_coordinate(first, second).max() < (
+        SMALLEST_PAIR_SCALE
+    )
+    # Each box has a footprint.
+    for a, b in zip(first[:50], second[:50]):
+        assert oriented_iou(a[None], a[None].copy())[0, 0] == 1.0
+        assert oriented_iou(b[None], b[None].copy())[0, 0] == 1.0
+    calls = record_intersections(monkeypatch)
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+
+    assert calls == []
+    assert forward.tolist() == backward.tolist() == [0.0] * 400
+    assert not oriented_iou(first, second).any()
+    exact = [exact_iou(a, b) for a, b in zip(first, second)]
+    assert max(exact) < 2.0**-45
+    # The pairs are not all disjoint: many of them share a part of the small box.
+    assert sum(score > 0 for score in exact) > 100
+
+
+def test_oriented_iou_measures_a_pair_at_the_pair_scale_and_not_one_below_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert oriented_geometry._SMALLEST_PAIR_SCALE == SMALLEST_PAIR_SCALE
+    # A unit square has a perimeter of exactly 4: 2**-70 of 2**72.
+    small = upright(0.0, 0.0, 1.0, 1.0)[None]
+    at_the_scale = upright(-(2.0**72), 0.5, 2.0**72, 2.0**72)[None]
+    beyond = float(np.nextafter(2.0**72, np.inf))
+    below_the_scale = upright(-beyond, 0.5, beyond, beyond)[None]
+    assert smaller_perimeter_over_largest_coordinate(small, at_the_scale)[0] == (
+        SMALLEST_PAIR_SCALE
+    )
+    assert smaller_perimeter_over_largest_coordinate(small, below_the_scale)[0] < (
+        SMALLEST_PAIR_SCALE
+    )
+    # Both large boxes cover the upper half of the unit square.
+    for large in (at_the_scale, below_the_scale):
+        assert exact_overlap(small[0], large[0])[0] == Fraction(1, 2)
+        assert oriented_iou(large, large.copy())[0, 0] == 1.0
+    exact = exact_iou(small[0], at_the_scale[0])
+    assert 0 < exact < 2.0**-45
+    calls = record_intersections(monkeypatch)
+
+    # Equal to the scale: measured.
+    score = oriented_iou(small, at_the_scale)[0, 0]
+    assert calls == [(1, None), (1, grid_of(small, at_the_scale))]
+    assert score == pytest.approx(exact, rel=1e-9)
+    assert oriented_iou(at_the_scale, small)[0, 0] == score
+
+    # One float64 step below the scale: not measured.
+    calls.clear()
+    assert oriented_iou(small, below_the_scale)[0, 0] == 0.0
+    assert oriented_iou(below_the_scale, small)[0, 0] == 0.0
+    assert calls == []
+    # Both pairs in one call: each gets the result it gets alone.
+    matrix = oriented_iou(small, np.concatenate((at_the_scale, below_the_scale)))
+    assert matrix.tolist() == [[score, 0.0]]
+    assert [pairs for pairs, _ in calls] == [1, 1]
+
+    # The rule alone leaves the pair out: with a smaller scale it is measured.
+    calls.clear()
+    monkeypatch.setattr(oriented_geometry, "_SMALLEST_PAIR_SCALE", 2.0**-71)
+    assert oriented_iou(small, below_the_scale)[0, 0] == pytest.approx(
+        exact_iou(small[0], below_the_scale[0]), rel=1e-9
+    )
+    assert [pairs for pairs, _ in calls] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    "decades",
+    [(10, 21), (21, 23), (23, 40)],
+    ids=["measured", "around the scale", "not measured"],
+)
+def test_oriented_iou_on_both_sides_of_the_pair_scale_is_symmetric_in_every_listing(
+    decades: tuple,
+) -> None:
+    first, second = through_origin_pairs(60, seed=241, decades=decades)
+    measured = (
+        smaller_perimeter_over_largest_coordinate(first, second) >= SMALLEST_PAIR_SCALE
+    )
+    assert measured.all() == (decades == (10, 21))
+    assert measured.any() == (decades != (23, 40))
+
+    positive = 0
+    for a, b, is_measured in zip(first, second, measured):
+        forward = oriented_iou(all_listings(a), all_listings(b))
+        backward = oriented_iou(all_listings(b), all_listings(a))
+        assert np.unique(forward).tolist() == [oriented_iou(a[None], b[None])[0, 0]]
+        assert np.array_equal(backward, forward.T)
+        if not is_measured:
+            assert not forward.any()
+        positive += forward[0, 0] > 0
+    # In one call, every pair gets the result it gets alone.
+    matrix = oriented_iou(first, second)
+    assert np.array_equal(np.diag(matrix), pairwise_iou(first, second))
+    assert np.array_equal(oriented_iou(second, first), matrix.T)
+    # Measured pairs that overlap score above 0.0; no other pair does.
+    assert positive > {(10, 21): 20, (21, 23): 0, (23, 40): -1}[decades]
+    assert positive <= int(measured.sum())
+
+
+def test_oriented_iou_of_a_tiny_box_against_itself_is_one() -> None:
+    """The pair-scale rule never removes a box against itself."""
+    for tiny in (UNIT_SQUARE * 1e-20, np.array([box(0, 0, 3e-20, 1e-20, 30)])):
+        assert np.abs(tiny).max() < 2e-20
+        assert oriented_iou(tiny, tiny.copy())[0, 0] == 1.0
+        listings = all_listings(tiny[0])
+        assert oriented_iou(listings, listings.copy()).tolist() == [[1.0] * 8] * 8
+    # The smallest perimeter a box with a footprint can have is 2**-25 of its
+    # largest coordinate, far above the pair scale: a 1 px square at 2**27 px.
+    last = UNIT_SQUARE + (2.0**27 - 1)
+    assert smaller_perimeter_over_largest_coordinate(last, last)[0] == 2.0**-25
+    assert oriented_iou(last, last.copy())[0, 0] == 1.0
+
+
 # ---------------------------------------------------------------- masks
 
 
@@ -2569,38 +2833,124 @@ def test_masks_of_boxes_at_the_int32_limits_equal_polygon_to_mask(
     assert masks.area.tolist() == [12]
 
 
+# `corners_to_masks` does not rasterise a box whose top lies more than this
+# many rows above the image.
+MOST_ROWS_ABOVE_IMAGE = 2**20
+
+
 @pytest.mark.parametrize(
-    "corners,rows,columns",
+    "corners",
     [
-        ([[1, INT32_MIN], [3, INT32_MIN], [3, 3], [1, 3]], (0, 4), (1, 4)),
-        (
-            [
-                [INT32_MIN, INT32_MIN],
-                [INT32_MAX, INT32_MIN],
-                [INT32_MAX, INT32_MAX],
-                [INT32_MIN, INT32_MAX],
-            ],
-            (0, 5),
-            (0, 5),
-        ),
+        [[1, INT32_MIN], [3, INT32_MIN], [3, 3], [1, 3]],
+        [
+            [INT32_MIN, INT32_MIN],
+            [INT32_MAX, INT32_MIN],
+            [INT32_MAX, INT32_MAX],
+            [INT32_MIN, INT32_MAX],
+        ],
+        [[1, -1e8], [3, -1e8], [3, 3], [1, 3]],
     ],
-    ids=["min y", "both limits"],
+    ids=["min y", "both limits", "-1e8"],
 )
-def test_masks_of_boxes_that_start_at_the_smallest_int32_row(
-    corners, rows: tuple, columns: tuple
-) -> None:
-    """The expected mask is written out, not taken from ``sv.polygon_to_mask``.
+def test_masks_of_boxes_that_start_far_above_the_image_are_empty(corners) -> None:
+    """A box that starts more than 2**20 rows above the image is not filled.
 
-    Filling a polygon costs time in proportion to the rows between its top
-    and the image: 11.6 s for these boxes, in ``sv.polygon_to_mask`` and in
-    ``corners_to_masks`` alike (0.5 s for a top at -1e8, 5.4 s at -1e9; the
-    same for the smallest ``int32`` plus one, which was always rasterised).
-    ``sv.polygon_to_mask`` was run on both boxes once: it gives these masks.
+    Filling a polygon costs time for every row between its top and the top of
+    the image. Measured without the limit: 11.5 s for the first box and 0.5 s
+    for the third, for the 12 pixels each covers in a 5 x 5 image. No time is
+    asserted here.
     """
-    expected = np.zeros((5, 5), dtype=bool)
-    expected[rows[0] : rows[1], columns[0] : columns[1]] = True
+    corners = np.array([corners], dtype=np.float64)
+    assert corners[0, :, 1].min() < -MOST_ROWS_ABOVE_IMAGE
+    assert corners.min() >= INT32_MIN and corners.max() <= INT32_MAX
 
-    masks = corners_to_masks(np.array([corners], dtype=np.int32), (5, 5))
+    masks = corners_to_masks(corners, (5, 5))
+
+    assert masks.shape == (1, 5, 5)
+    assert masks.area.tolist() == [0]
+    # The whole-number input gives the same result.
+    as_int64 = corners_to_masks(corners.astype(np.int64), (5, 5))
+    assert as_int64.area.tolist() == [0]
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64, np.float64])
+def test_mask_of_a_box_whose_top_is_at_the_row_limit_equals_polygon_to_mask(
+    dtype,
+) -> None:
+    assert oriented_geometry._MOST_ROWS_ABOVE_IMAGE == MOST_ROWS_ABOVE_IMAGE
+    top = -MOST_ROWS_ABOVE_IMAGE
+    corners = [[1, top], [3, top], [3, 3], [1, 3]]
+    expected = sv.polygon_to_mask(
+        np.array(corners, dtype=np.int32), resolution_wh=(5, 5)
+    ).astype(bool)
+    assert expected.sum() == 12
+
+    masks = corners_to_masks(np.array([corners], dtype=dtype), (5, 5))
+
+    assert np.array_equal(masks[0], expected)
+    assert masks.area.tolist() == [12]
+
+
+@pytest.mark.parametrize(
+    "top,dtype",
+    [
+        (-MOST_ROWS_ABOVE_IMAGE - 1, np.int32),
+        (-MOST_ROWS_ABOVE_IMAGE - 1, np.int64),
+        (-MOST_ROWS_ABOVE_IMAGE - 1, np.float64),
+        # The limit is on the stored value, before it is truncated.
+        (-MOST_ROWS_ABOVE_IMAGE - 0.5, np.float64),
+    ],
+)
+def test_mask_of_a_box_whose_top_is_above_the_row_limit_is_empty(top, dtype) -> None:
+    corners = np.array([[[1, top], [3, top], [3, 3], [1, 3]]], dtype=dtype)
+
+    masks = corners_to_masks(corners, (5, 5))
+
+    assert masks.shape == (1, 5, 5)
+    assert masks.area.tolist() == [0]
+    # Beside a box that is rasterised, each box keeps its own result.
+    both = np.concatenate((corners, [[[1, 1], [3, 1], [3, 3], [1, 3]]]))
+    assert corners_to_masks(both, (5, 5)).area.tolist() == [0, 9]
+
+
+@pytest.mark.parametrize(
+    "corners",
+    [
+        # One corner above the limit is enough: the top is the smallest y.
+        [[1, 0], [3, -MOST_ROWS_ABOVE_IMAGE - 1], [4, 2], [2, 3]],
+    ],
+)
+def test_mask_of_a_slanted_box_with_one_corner_above_the_row_limit_is_empty(
+    corners,
+) -> None:
+    masks = corners_to_masks(np.array([corners], dtype=np.float64), (5, 5))
+
+    assert masks.area.tolist() == [0]
+
+
+@pytest.mark.parametrize(
+    "corners",
+    [
+        # Far to the left with slanted edges, far below, and both.
+        [[-1e9, 0], [3, 1], [3, 4], [-1e9, 3]],
+        [[1, 1], [3, 1], [3, 1e9], [1, 1e9]],
+        [[-1e9, 2], [2, 0], [4, 1e9], [-1e9, 1e9]],
+        # Above the image, within the limit, with slanted edges.
+        [[0, -1000], [4, -900], [3, 3], [1, 2]],
+        [[2, -MOST_ROWS_ABOVE_IMAGE], [4, -70_000], [3, 4], [0, 1]],
+    ],
+    ids=["left", "below", "left and below", "above", "top at the limit"],
+)
+def test_masks_of_boxes_that_reach_far_beside_or_below_the_image_are_rasterised(
+    corners,
+) -> None:
+    """Only the top is limited: these boxes cost no extra time."""
+    expected = sv.polygon_to_mask(
+        np.array(corners, dtype=np.int32), resolution_wh=(5, 5)
+    ).astype(bool)
+    assert expected.any()
+
+    masks = corners_to_masks(np.array([corners], dtype=np.float64), (5, 5))
 
     assert np.array_equal(masks[0], expected)
 
@@ -3380,13 +3730,23 @@ def test_translate_obb() -> None:
 # ---------------------------------------------------------------- min area
 
 
-def assert_corner_order(rectangle: np.ndarray) -> None:
+def assert_corner_order(
+    rectangle: np.ndarray, *, next_to_vertical: bool = False
+) -> None:
     width, height = obb_side_lengths(rectangle[None])[0]
     angle = obb_angle(rectangle[None])[0]
     assert width >= height - 1e-6
-    assert -math.pi / 2 < angle <= math.pi / 2 + 1e-12
-    # corner1 -> corner2 is the front direction turned clockwise on screen
     front, side = rectangle[1] - rectangle[0], rectangle[2] - rectangle[1]
+    # corner0 -> corner1 points right, or straight down when it is vertical:
+    # exactly, for the returned values.
+    assert front[0] > 0 or (front[0] == 0 and front[1] > 0)
+    if next_to_vertical:
+        # An edge that points up and right by less than the rounding of the
+        # angle has an angle of exactly -pi/2.
+        assert -math.pi / 2 <= angle <= math.pi / 2
+    else:
+        assert -math.pi / 2 < angle <= math.pi / 2
+    # corner1 -> corner2 is the front direction turned clockwise on screen
     assert front[0] * side[1] - front[1] * side[0] >= 0
     assert rectangle[0] + rectangle[2] == pytest.approx(rectangle[1] + rectangle[3])
     assert abs(front @ side) <= 1e-6 * max(width * height, 1.0)
@@ -3537,14 +3897,22 @@ def test_min_area_obb_keeps_the_area_of_a_thin_box() -> None:
 
 
 def assert_points_inside(rectangle: np.ndarray, points: np.ndarray) -> None:
-    """Every point lies inside the rectangle, to within 1e-8 px."""
-    width, height = obb_side_lengths(rectangle[None])[0]
-    front = (rectangle[1] - rectangle[0]) / width
-    side = (rectangle[3] - rectangle[0]) / height
-    offsets = points.reshape(-1, 2) - rectangle[0]
-    along_front, along_side = offsets @ front, offsets @ side
-    assert along_front.min() >= -1e-8 and along_front.max() <= width + 1e-8
-    assert along_side.min() >= -1e-8 and along_side.max() <= height + 1e-8
+    """Every point lies inside the rectangle, to within 1e-8 px.
+
+    The distance of every point from the line through each of the four edges
+    is measured, with "inside" on the right of an edge (the corners run
+    clockwise on screen). A direction taken from a 0.05 px short edge and
+    applied to a point 4,000 px away would turn a corner error of 1e-12 px
+    into 1e-8 px; a distance from the edge itself does not.
+    """
+    edges = np.roll(rectangle, -1, axis=0) - rectangle
+    lengths = np.hypot(edges[:, 0], edges[:, 1])
+    assert (lengths > 0).all()
+    offsets = points.reshape(-1, 1, 2) - rectangle[None]
+    inside_by = (
+        edges[None, :, 0] * offsets[..., 1] - edges[None, :, 1] * offsets[..., 0]
+    ) / lengths
+    assert inside_by.min() >= -1e-8
 
 
 @pytest.mark.parametrize("copies", [1, 2])
@@ -3665,3 +4033,322 @@ def test_min_area_obb_rejects_a_scalar_and_other_wrong_shapes(broken) -> None:
     # was checked.
     with pytest.raises(ValueError, match=r"shape \(M, 4, 2\) or \(K, 2\)"):
         min_area_obb(broken)
+
+
+# ------------------------------------------------- min area: corner values
+
+
+def is_relisting(rectangle: np.ndarray, corners: np.ndarray) -> bool:
+    """The rectangle is one of the 8 listings of the corners, bit for bit."""
+    corners = np.asarray(corners, dtype=np.float64)
+    return any(same_bits(rectangle, corners[order]) for order in LISTINGS)
+
+
+# Rectangles with whole-number corners. `min_area_obb` rebuilt a corner of
+# each from the centre: 4.0 came back as 3.9999999999999996, which truncates
+# to another pixel. The first mask lost 3 of its 8 pixels; the second lost 70
+# pixels and gained 4.
+REPORTED_RECTANGLES = {
+    "8 pixels": ([[2, 1], [4, 3], [3, 4], [1, 2]], (6, 6), 8),
+    "3,919 pixels": ([[25, 1], [67, 145], [43, 152], [1, 8]], (200, 200), 3_919),
+}
+
+
+@pytest.mark.parametrize("copies", [1, 2, 3])
+@pytest.mark.parametrize("name", list(REPORTED_RECTANGLES))
+def test_min_area_obb_of_the_reported_rectangles_keeps_their_corners_and_masks(
+    name: str, copies: int
+) -> None:
+    corners, image_hw, pixels = REPORTED_RECTANGLES[name]
+    corners = np.array(corners, dtype=np.float64)
+    front, side = corners[1] - corners[0], corners[2] - corners[1]
+    assert front @ side == 0, "an exact rectangle"
+    assert corners_to_masks(corners[None], image_hw).area.tolist() == [pixels]
+
+    results = []
+    for listed in all_listings(corners):
+        rectangle = min_area_obb(np.array([listed] * copies))
+
+        # Every corner of the result is an input corner, bit for bit.
+        assert is_relisting(rectangle, listed)
+        assert_corner_order(rectangle)
+        assert same_masks(rectangle[None], listed[None], image_hw)
+        results.append(rectangle)
+    # The 8 listings of the box give one result.
+    assert all(same_bits(result, results[0]) for result in results)
+
+
+def seeded_rectangles(kind: str, count: int, seed: int) -> list:
+    """Single rectangles in a random listing.
+
+    ``pythagorean``: tilted, with whole-number corners (the axes are multiples
+    of a Pythagorean triple). ``float64``: what ``box`` gives at any angle.
+    ``far``: the same, 1e5 to 1e7 px from the origin.
+    """
+    rng = np.random.default_rng(seed)
+    rectangles = []
+    for _ in range(count):
+        if kind == "pythagorean":
+            a, b, _ = PYTHAGOREAN_TRIPLES[rng.integers(len(PYTHAGOREAN_TRIPLES))]
+            if rng.integers(0, 2):
+                a, b = b, a
+            a, b = int(a * rng.choice([-1, 1])), int(b * rng.choice([-1, 1]))
+            along, across = (int(value) for value in rng.integers(1, 6, 2))
+            origin = rng.integers(-60, 120, 2)
+            front, side = along * np.array([a, b]), across * np.array([-b, a])
+            corners = np.array(
+                [origin, origin + front, origin + front + side, origin + side],
+                dtype=np.float64,
+            )
+        else:
+            if kind == "far":
+                distance = 10 ** rng.uniform(5, 7)
+                cx = distance * rng.choice([-1.0, 1.0])
+                cy = distance * rng.uniform(-1, 1)
+            else:
+                cx, cy = rng.uniform(-50, 600, 2)
+            corners = np.array(
+                box(
+                    cx,
+                    cy,
+                    rng.uniform(1, 300),
+                    rng.uniform(1, 300),
+                    rng.uniform(-180, 180),
+                )
+            )
+        rectangles.append(corners[LISTINGS[rng.integers(0, 8)]])
+    return rectangles
+
+
+@pytest.mark.parametrize("copies", [1, 3])
+@pytest.mark.parametrize("kind", ["pythagorean", "float64", "far"])
+def test_min_area_obb_of_one_seeded_rectangle_returns_its_own_corners(
+    monkeypatch: pytest.MonkeyPatch, kind: str, copies: int
+) -> None:
+    """One rectangle, alone or repeated, comes back as a relisting of itself.
+
+    Measured on 4,000 rectangles per kind without the step that restores the
+    input values: 920 of the tilted whole-number rectangles, 3,475 of the
+    ``float64`` ones and 2,374 of the far ones did not come back as their own
+    corners. A rebuilt corner was off by up to 2.7 ``float64`` epsilons times
+    the largest coordinate (200,000 rectangles).
+    """
+    rectangles = seeded_rectangles(kind, 1_000, seed=251)
+
+    for index, corners in enumerate(rectangles):
+        rectangle = min_area_obb(np.array([corners] * copies))
+
+        assert is_relisting(rectangle, corners), corners.tolist()
+        assert_corner_order(rectangle)
+        if index < 60 and kind != "far":
+            assert same_masks(rectangle[None], corners[None], (700, 700))
+
+    # The test would not pass without that step.
+    monkeypatch.setattr(oriented_geometry, "_FITTED_CORNER_EPSILONS", -1.0)
+    rebuilt = [min_area_obb(np.array([corners] * copies)) for corners in rectangles]
+    not_restored = sum(
+        not is_relisting(rectangle, corners)
+        for rectangle, corners in zip(rebuilt, rectangles)
+    )
+    assert not_restored > 100
+
+
+def test_min_area_obb_moves_a_coordinate_of_a_group_only_onto_a_close_input_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sub-pixel geometry of a group is not rounded.
+
+    Measured on 20,000 groups of two random boxes: 3,150 results changed, by
+    8.0e-13 px at most.
+    """
+    assert oriented_geometry._FITTED_CORNER_EPSILONS == 8.0
+    changed = 0
+    for seed in range(400):
+        members = random_boxes(2, seed=700 + seed, span=600)
+        if seed % 2:
+            # Whole-number corners: the members are not exact rectangles.
+            members = np.round(members)
+
+        rectangle = min_area_obb(members)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(oriented_geometry, "_FITTED_CORNER_EPSILONS", -1.0)
+            rebuilt = min_area_obb(members)
+        moved = np.abs(rectangle - rebuilt)
+        assert moved.max() <= 8 * FLOAT64_EPSILON * np.abs(members).max()
+        for axis in (0, 1):
+            # A coordinate that moved is a coordinate of an input point.
+            landed = rectangle[moved[:, axis] > 0, axis]
+            assert np.isin(landed, members[..., axis]).all()
+        assert_corner_order(rectangle)
+        assert_points_inside(rectangle, members)
+        changed += bool(moved.any())
+    assert 20 < changed < 200
+
+
+def test_min_area_obb_of_upright_whole_number_boxes_has_whole_number_corners() -> None:
+    rng = np.random.default_rng(257)
+    upright_results = 0
+    for _ in range(800):
+        members = []
+        for _ in range(rng.integers(2, 4)):
+            x1, y1 = rng.integers(-500, 500, 2)
+            width, height = rng.integers(1, 300, 2)
+            members.append(upright(x1, y1, x1 + width, y1 + height))
+        members = np.array(members)
+
+        rectangle = min_area_obb(members)
+
+        angle = obb_angle(rectangle[None])[0]
+        if angle not in (0.0, math.pi / 2):
+            # The smallest rectangle around these members is a tilted one.
+            assert 1e-3 < abs(angle) < math.pi / 2 - 1e-3
+            continue
+        upright_results += 1
+        (x1, y1), (x2, y2) = members.min(axis=(0, 1)), members.max(axis=(0, 1))
+        assert {tuple(corner) for corner in rectangle.tolist()} == {
+            (x1, y1),
+            (x2, y1),
+            (x2, y2),
+            (x1, y2),
+        }
+        assert_corner_order(rectangle)
+    assert upright_results > 150
+
+
+def test_min_area_obb_of_a_float32_rectangle_is_the_rectangle_around_it() -> None:
+    """A rectangle with ``float32`` corners is not an exact rectangle any more.
+
+    The result is the slightly larger rectangle around its four corners.
+    Measured on 8,000 such rectangles: none came back as itself, and the
+    corners moved by up to 1.2e-7 of the largest coordinate.
+    """
+    rng = np.random.default_rng(269)
+    for _ in range(300):
+        exact = np.array(
+            box(
+                rng.uniform(-50, 600),
+                rng.uniform(-50, 600),
+                rng.uniform(1, 300),
+                rng.uniform(1, 300),
+                rng.uniform(-180, 180),
+            )
+        )
+        corners = exact.astype(np.float32).astype(np.float64)
+
+        rectangle = min_area_obb(corners[None])
+
+        assert_corner_order(rectangle)
+        assert_points_inside(rectangle, corners)
+        nearest = np.abs(rectangle[:, None, :] - corners[None, :, :]).max(axis=2)
+        assert nearest.min(axis=1).max() <= 2e-7 * np.abs(corners).max()
+        assert quad_area(rectangle[None])[0] == pytest.approx(
+            quad_area(corners[None])[0], rel=1e-5
+        )
+
+
+# -------------------------------------------- min area: next to an axis
+
+
+def turned_box(cx: float, cy: float, width: float, height: float, front) -> np.ndarray:
+    """Corners of a box whose front axis is the given unit vector.
+
+    ``box`` takes degrees; a turn of 1e-15 rad does not survive the conversion.
+    """
+    front = np.array(front, dtype=np.float64)
+    side = np.array([-front[1], front[0]])
+    centre = np.array([cx, cy])
+    return np.array(
+        [
+            centre - front * width / 2 - side * height / 2,
+            centre + front * width / 2 - side * height / 2,
+            centre + front * width / 2 + side * height / 2,
+            centre - front * width / 2 + side * height / 2,
+        ]
+    )
+
+
+def next_to_an_axis(axis: str, turn: float) -> tuple:
+    """A unit vector turned by ``turn`` radians from the x or the y axis."""
+    if axis == "horizontal":
+        return math.cos(turn), math.sin(turn)
+    return -math.sin(turn), math.cos(turn)
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+@pytest.mark.parametrize("axis", ["horizontal", "vertical"])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("turn", [9e-13, 1e-13, 1e-14, 2e-15, 9e-16, 1e-16])
+def test_min_area_obb_keeps_the_area_of_a_thin_rectangle_next_to_an_axis(
+    turn: float, sign: float, axis: str, copies: int
+) -> None:
+    """A 5,000 x 0.5 px rectangle turned by 9e-13 rad got 9e-9 more area.
+
+    Every direction within 1e-12 of an axis was taken as that axis. The
+    tolerance is 1e-15 now: the turns of 2e-15 and more keep their direction,
+    and the two smaller ones change the area by 1e-11 relative at most.
+    """
+    assert oriented_geometry._AXIS_SNAP_TOLERANCE == 1e-15
+    front = next_to_an_axis(axis, sign * turn)
+    members = np.array([turned_box(0.0, 0.0, 5000.0, 0.5, front)] * copies)
+    assert quad_area(members)[0] == pytest.approx(2500.0, rel=1e-12)
+
+    rectangle = min_area_obb(members)
+
+    assert quad_area(rectangle[None])[0] == pytest.approx(2500.0, rel=1e-9)
+    assert sorted(obb_side_lengths(rectangle[None])[0]) == pytest.approx(
+        [0.5, 5000.0], rel=1e-9
+    )
+    assert_corner_order(rectangle, next_to_vertical=True)
+    assert_points_inside(rectangle, members)
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+@pytest.mark.parametrize("width, height", [(4000.0, 0.4), (500.0, 0.05)])
+def test_min_area_obb_keeps_the_area_at_the_thinnest_documented_ratio_next_to_an_axis(
+    copies: int, width: float, height: float
+) -> None:
+    """The 1e-9 bound at a ratio of 1e-4, for turns of 1e-16 to 1e-11 rad."""
+    rng = np.random.default_rng(263)
+    for cx, cy in ((2100.0, 500.0), (-3000.0, 7000.0), (0.0, 0.0)):
+        for _ in range(150):
+            turn = 10 ** rng.uniform(-16, -11) * rng.choice([-1.0, 1.0])
+            for axis in ("horizontal", "vertical"):
+                corners = turned_box(cx, cy, width, height, next_to_an_axis(axis, turn))
+                members = np.array([corners[LISTINGS[rng.integers(0, 8)]]] * copies)
+
+                rectangle = min_area_obb(members)
+
+                assert quad_area(rectangle[None])[0] == pytest.approx(
+                    width * height, rel=1e-9
+                )
+                assert_corner_order(rectangle, next_to_vertical=True)
+                assert_points_inside(rectangle, members)
+
+
+@pytest.mark.parametrize(
+    "corners,expected,angle",
+    [
+        (
+            [[10, 20], [50, 20], [50, 30], [10, 30]],
+            [[10, 20], [50, 20], [50, 30], [10, 30]],
+            0.0,
+        ),
+        # A vertical box points straight down.
+        (
+            [[10, 20], [20, 20], [20, 60], [10, 60]],
+            [[20, 20], [20, 60], [10, 60], [10, 20]],
+            math.pi / 2,
+        ),
+    ],
+    ids=["wide", "tall"],
+)
+def test_min_area_obb_of_an_upright_whole_number_rectangle_is_exact(
+    corners, expected, angle: float
+) -> None:
+    for copies in (1, 2):
+        for listed in all_listings(corners):
+            rectangle = min_area_obb(np.array([listed] * copies))
+
+            assert rectangle.tolist() == expected
+            assert obb_angle(rectangle[None])[0] == angle

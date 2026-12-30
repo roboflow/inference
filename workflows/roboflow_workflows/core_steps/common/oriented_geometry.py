@@ -45,11 +45,16 @@ function               result          degenerate boxes and non-finite values
                                        non-finite, self-crossing, out-of-range
                                        or thin box (thinner than 7.5e-9 of its
                                        largest absolute coordinate), including
-                                       such a box against itself
+                                       such a box against itself; 0.0 for a pair
+                                       whose smaller perimeter is below 8.5e-22
+                                       (``2**-70``) of its largest absolute
+                                       coordinate
 ``corners_to_masks``   N masks         the pixels the outline touches (a line or
-                                       one pixel); a non-finite box, or one with
-                                       a coordinate outside the ``int32`` range,
-                                       gives an all-False mask
+                                       one pixel); a non-finite box, one with a
+                                       coordinate outside the ``int32`` range,
+                                       or one whose top lies more than ``2**20``
+                                       rows above the image gives an all-False
+                                       mask
 ``grow_obb``           ``(N, 4, 2)``   a box with a zero-length edge (any of the
                                        four), parallel axes or non-finite corners
                                        is returned unchanged
@@ -81,6 +86,16 @@ _ANCHOR_SIGNS = {
 # `corners_to_masks` rasterises a box only when every coordinate fits in int32.
 _SMALLEST_INT32 = float(-(2**31))
 _LARGEST_INT32 = float(2**31 - 1)
+# `corners_to_masks` rasterises a box only when its top is at most this many
+# rows above the image (1,048,576). Filling a polygon costs time for every row
+# between its top and the top of the image, inside the OpenCV fill behind
+# `sv.polygon_to_mask`: 0.5 s for a top at -1e8 and 11.5 s at the smallest
+# int32, against 5.6 ms at this limit. Clipping the polygon first would change
+# pixels on slanted edges, so a box above the limit is not rasterised. The
+# limit is 16 times 65,535 px, the largest side a JPEG image can have. A box
+# that reaches far below or beside the image costs nothing extra, so only the
+# top is limited.
+_MOST_ROWS_ABOVE_IMAGE = float(2**20)
 # `oriented_iou` handles the rows of its first argument in blocks of
 # `max(1, _OVERLAP_PAIRS_PER_CHUNK // Nb)` rows. Besides the `(Na, Nb)` result
 # and what it keeps per box (`Na + Nb` polygons and listings), its working
@@ -135,6 +150,15 @@ _RESOLVED_GRID_STEPS = 8.0
 # With 2**23 the plain scores of the same kind of pairs reached 3.7e-7 and the
 # grid scores 7.5e-6 (36,000 pairs).
 _THIN_BOX_EPSILONS = 2.0**25
+# `oriented_iou` does not measure a pair whose smaller perimeter is below this
+# part (8.5e-22) of the largest absolute coordinate of the pair: the pair
+# scores 0.0. With the thin-box rule above, the exact score of such a pair is
+# below 2**-45 (2.8e-14); see "Pairs that are not measured" in the docstring.
+# Reason, measured with shapely 2.0.7 (GEOS 3.11.4): the intersection is
+# wrong, without an error, for a pair that spans about 30 decades of scale
+# (first wrong results at a size ratio of 1e30; none in 64,000 pairs from 1e22
+# to 1e29). The rule starts at 1e22: about 7 decades of margin.
+_SMALLEST_PAIR_SCALE = 2.0**-70
 # Points are collinear when none lies farther from the line through the two
 # extreme points than this fraction of the distance between those two points.
 _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
@@ -143,6 +167,21 @@ _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
 # absolute coordinate of the box (the rounding error of the measured side).
 _COLLAPSED_SIDE_TOLERANCE = 1e-12
 _COLLAPSED_SIDE_COORDINATE_EPSILONS = 8.0
+# `min_area_obb`: a coordinate of the result takes the nearest coordinate of
+# the input points when the two differ by at most this many float64 epsilons
+# times the largest absolute input coordinate. The corners are rebuilt as
+# `origin + extent * direction`, which rounds. Measured on 200,000 rectangles
+# (alone or repeated up to 5 times, long side 1 to 5,000 px, short side 1e-4
+# to 1 of it, up to 1e7 px from the origin): a rebuilt corner was off by up to
+# 2.7 epsilons times the largest coordinate.
+_FITTED_CORNER_EPSILONS = 8.0
+# `min_area_obb`: a direction with a component below this is taken as the
+# exact axis. The first candidate direction comes from the cosine and the sine
+# of the `cv2.minAreaRect` angle, and the cosine of 90 degrees is 6.1e-17, not
+# 0. Turning a direction by less than 1e-15 rad changes the area of the fitted
+# rectangle by at most 1e-15 * (1 / ratio + ratio) relative, with `ratio` the
+# short side divided by the long side: 1e-11 at a ratio of 1e-4.
+_AXIS_SNAP_TOLERANCE = 1e-15
 
 
 def _host_float64(value: Any) -> np.ndarray:
@@ -473,23 +512,63 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
       thinner box is not measured, because the error of a grid score grows as
       a box gets thinner: just above this limit it was 6.7e-6 at most
       (200,000 pairs, whichever score was returned);
-    * a box outside the range in which the intersection is reliable: a
-      coordinate above 1e75 in absolute value, or an area below 1e-150 square
-      pixels. Reason, measured with shapely 2.0.7 (GEOS 3.11.4) without a
-      precision grid, on up to 7,500 nearly identical or edge-sharing pairs
-      per box size: the intersection raised ``GEOSException`` for 3 to 29
-      pairs at every tested size from 1e104 to 1e152 px, and from 1e-160 to
-      1e-104 px for boxes at the origin. It raised for no pair at any tested
-      size from 1e-100 to 1e100 px. The two limits keep 25 orders of magnitude
-      of margin at each end. The two intersections of this function, plain
-      and on the grid, raised for none of 4,000 such pairs at each of 11 sizes
-      from 1e-74 to 5e74 px.
+    * a box outside the range in which the intersection of boxes of one
+      size is reliable: a coordinate above 1e75 in absolute value, or an area
+      below 1e-150 square pixels. These two limits are per box; a pair has
+      one more limit, see "Pairs that are not measured" below. Reason,
+      measured with shapely 2.0.7 (GEOS 3.11.4) without a precision grid, on
+      up to 7,500 nearly identical or edge-sharing pairs per box size: the
+      intersection raised ``GEOSException`` for 3 to 29 pairs at every tested
+      size from 1e104 to 1e152 px, and from 1e-160 to 1e-104 px for boxes at
+      the origin. It raised for no pair at any tested size from 1e-100 to
+      1e100 px. The two limits keep 25 orders of magnitude of margin at each
+      end. The two intersections of this function, plain and on the grid,
+      raised for none of 4,000 such pairs at each of 11 sizes from 1e-74 to
+      5e74 px.
+
+    Pairs that are not measured. Two boxes that each have a footprint score
+    0.0, without being intersected, when they are too far apart in scale: the
+    smaller of their two perimeters is below ``2**-70`` (8.5e-22) of the
+    largest absolute coordinate of the pair. The exact score of such a pair
+    is below ``2**-45`` (2.8e-14). Proof, with ``S`` the box with the smaller
+    perimeter ``P``, ``B`` the other box and ``m`` that largest coordinate:
+
+    * ``area(S) <= (P / 4)**2``: no quadrilateral has more area per perimeter
+      than a square;
+    * the thin-box rule gives each box an area of at least ``2**-27`` times
+      its own largest coordinate times its own longest edge, and a longest
+      edge is at least a quarter of a perimeter. If ``m`` belonged to ``S``,
+      ``area(S)`` would be at least ``2**-27 * m * P / 4``, more than
+      ``(P / 4)**2``. So ``m`` belongs to ``B``, and
+      ``area(B) >= 2**-27 * m * P / 4``;
+    * the score is at most ``area(S) / area(B) <= 2**25 * P / m < 2**-45``.
+
+    A box against itself is never such a pair: a box with a footprint has a
+    perimeter of at least ``2**-25`` of its largest coordinate.
+
+    Reason: measured with shapely 2.0.7 (GEOS 3.11.4), the intersection is
+    wrong, without an error, for a pair that spans about 30 decades of scale.
+    The grid cannot check it there, and the ``relate`` predicate of GEOS is
+    wrong for such a pair too. Measured against exact rational arithmetic on
+    8,000 pairs per decade of ``k``: a box 1 to 10 px long at the origin and
+    a box ``10**k`` times longer whose long edge passes through it. With
+    this rule switched off, no returned shared area was off by more than
+    1e-4 of the smaller box for ``k`` from 22 to 29 (64,000 pairs; worst
+    1.1e-9, at 29). 6 were off at ``k = 30``, 90 at 31, 740 at 32 and 2,887
+    at 33. At 33, 285 pairs that share nothing scored above 0.0: a box with
+    corners at 1e33 px and a 2 px box beside it scored 5e-67. With the rule
+    (``k`` from 18 to 40, 184,000 pairs): no pair is removed up to
+    ``k = 21``, 7,746 of 8,000 at 22 and every pair from 23 on. The 32,254
+    pairs that were measured were all within 4.7e-14 of the smaller box, no
+    pair that shares nothing scored above 0.0, and the largest exact score
+    of a removed pair was 8.4e-42. So the rule leaves about 7 decades
+    between the first removed pairs (1e22) and the first wrong ones (1e30).
 
     Cost: pairs whose upright bounds do not overlap are never intersected, so
-    they cost only the comparison of the bounds. Every other pair is
-    intersected twice. Boxes that touch only along an edge or at a corner
-    share no area and score 0.0. Working memory besides the result: see
-    ``_OVERLAP_PAIRS_PER_CHUNK``.
+    they cost only the comparison of the bounds. Neither are the pairs that
+    are not measured. Every other pair is intersected twice. Boxes that touch
+    only along an edge or at a corner share no area and score 0.0. Working
+    memory besides the result: see ``_OVERLAP_PAIRS_PER_CHUNK``.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
@@ -537,6 +616,16 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
         if not len(rows):
             continue
         rows += start
+        # A pair that is out of scale is not measured and keeps its 0.0; see
+        # "Pairs that are not measured" in the docstring. Both terms are the
+        # same for (A, B) and (B, A) and for every listing of a box.
+        in_scale = ~(
+            np.minimum(perimeters_a[rows], perimeters_b[columns])
+            < _SMALLEST_PAIR_SCALE * np.maximum(largest_a[rows], largest_b[columns])
+        )
+        rows, columns = rows[in_scale], columns[in_scale]
+        if not len(rows):
+            continue
         first, second = listed_a[rows], listed_b[columns]
         # One fixed order per pair of boxes: the box with the smaller value at
         # the first coordinate where the two canonical listings differ goes
@@ -726,16 +815,24 @@ def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
     ``masks[i]`` or iterating builds one full ``(height, width)`` array at a
     time. ``masks.to_dense()`` and ``np.asarray(masks)`` build all N frames.
 
-    Time: filling a polygon takes time in proportion to the rows between its
-    top and the top of the image, here as in ``sv.polygon_to_mask``. Measured
-    for a box whose top lies above the image: 0.005 s at -1e6 px, 0.5 s at
-    -1e8 px, 5.4 s at -1e9 px and 11.6 s at the smallest ``int32``. A box
-    that reaches far below or beside the image costs nothing extra.
+    Boxes far above the image: a box whose smallest y is below ``-2**20``
+    (1,048,576 rows above the image) is not rasterised and gets an all-False
+    mask, the result a box outside the ``int32`` range gets. The reason is
+    time. Filling a polygon costs time for every row between its top and the
+    top of the image, in ``sv.polygon_to_mask`` (the fill runs inside OpenCV):
+    measured for one box, less than 0.001 s for a top at -100 px, 0.5 s at
+    -1e8 px and 11.5 s at the smallest ``int32``. With the limit one box costs
+    5.6 ms at most (measured at a top of exactly ``-2**20``). Clipping the
+    polygon before the fill is not an option: it changes pixels on slanted
+    edges. The limit is 16 times 65,535 px, the largest side a JPEG image can
+    have. Only the top is limited: a box that reaches far below or beside the
+    image costs nothing extra and is rasterised.
 
     Args:
         corners: Boxes of shape ``(N, 4, 2)``. A box is rasterised when every
             coordinate lies within ``[-2**31, 2**31 - 1]`` (the ``int32``
-            range, both ends included); any other box gets an all-False mask.
+            range, both ends included) and its smallest y is at least
+            ``-2**20``; any other box gets an all-False mask.
         image_hw: ``(height, width)`` of the image, both positive.
 
     Returns:
@@ -777,6 +874,7 @@ def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
             np.isfinite(polygon).all()
             and polygon.min() >= _SMALLEST_INT32
             and polygon.max() <= _LARGEST_INT32
+            and polygon[:, 1].min() >= -_MOST_ROWS_ABOVE_IMAGE
         ):
             # Truncating here keeps the result identical to a full-frame
             # sv.polygon_to_mask call: a whole-pixel shift of integers is exact.
@@ -1011,7 +1109,57 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     in ``float64``; the candidate with the smallest area wins, and a later
     candidate replaces an earlier one only when its area is strictly smaller.
     Because the extents are measured on all points, every input point lies
-    inside the result.
+    inside the result, up to the rounding of the corner values.
+
+    A winning direction whose x or y component is below 1e-15 in absolute
+    value is taken as the exact axis: the first candidate comes from the
+    cosine and the sine of the ``cv2.minAreaRect`` angle, and the cosine of 90
+    degrees is 6.1e-17, not 0. This turns the direction by less than 1e-15 rad
+    and changes the area of the result by at most
+    ``1e-15 * (1 / ratio + ratio)`` relative, with ``ratio`` the short side
+    divided by the long side: 1e-11 at a ratio of 1e-4. Any other direction
+    is kept as it is, however close to an axis.
+
+    Corner values. A corner is rebuilt as ``origin + extent * direction``,
+    which rounds: a corner at 4.0 came back as 3.9999999999999996, and
+    ``corners_to_masks`` truncates that to another pixel. So a coordinate of
+    the result takes an input value that it equals up to rounding: an input
+    value at most ``8 * eps * m`` away, with ``eps`` the ``float64`` epsilon
+    (2.2e-16) and ``m`` the largest absolute input coordinate (1.4e-11 px at
+    8,000 px). A corner that is that close to an input point in x and in y
+    takes both coordinates of that point. Otherwise x and y are handled on
+    their own: each takes the nearest x or y of the input points when it is
+    that close. Any other coordinate is kept, so sub-pixel geometry is never
+    rounded. What this gives:
+
+    * one rectangle, alone or repeated, comes back with its own corner
+      values, bit for bit, relisted by the corner-order rule below. Measured:
+      all of 200,000 rectangles did (alone or repeated up to 5 times, long
+      side 1 to 5,000 px, short side 1e-4 to 1 of it, centred up to 1e7 px
+      from the origin); their rebuilt corners were off by up to
+      ``2.7 * eps * m`` before this step;
+    * boxes with whole-number corners whose smallest rectangle is upright
+      give whole-number corners. Measured on 10,290 such groups of two or
+      three upright boxes: all did; 1,327 did not before this step;
+    * for a group of different boxes a coordinate moves only when it is that
+      close to an input value. Measured on 20,000 groups of two random
+      boxes: 3,150 results changed, by 8.0e-13 px at most.
+
+    Two limits of the first point:
+
+    * a rectangle within 1e-15 rad of an axis is fitted as the upright
+      rectangle around it (the axis rule above), whose corners differ from
+      its own by up to 1e-15 times its length. Measured on 48,000 thin and
+      ordinary rectangles turned by 1e-16 to 1e-11 rad from an axis: 172 did
+      not come back as their own corners. All 172 were centred on the origin
+      and turned by 8.9e-16 to 1.1e-15 rad, and their corners moved by
+      5.0e-12 px at most;
+    * a rectangle whose corners were rounded to ``float32`` is not an exact
+      rectangle any more. The result is the slightly larger rectangle around
+      it: none of 8,000 such rectangles (1 to 300 px, up to 600 px from the
+      origin) came back as itself, and their corners moved by up to 1.2e-7 of
+      the largest coordinate. A caller with a single member should keep that
+      member instead of fitting it.
 
     Accuracy for one rectangle, alone or repeated: the area of the result is
     within 1e-9 relative of ``width * height`` when the short side is at least
@@ -1044,8 +1192,13 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     keep one across OpenCV versions:
 
     * the longer side is the width, so ``corner0 -> corner1`` runs along it;
-    * that edge points right (``dx > 0``), or straight down when it is vertical,
-      so ``obb_angle`` of the result lies in ``(-pi/2, pi/2]``;
+    * that edge points right (``dx > 0``), or straight down when it is vertical
+      (``dx == 0`` and ``dy > 0``). This holds exactly for the returned
+      values. ``obb_angle`` of the result lies in ``(-pi/2, pi/2]``, with one
+      exception: for an edge that points up and right by less than the
+      rounding of the angle (``dx`` below about 1.7e-16 of its length) the
+      angle rounds to exactly ``-pi/2``. Measured: 182 of the 48,000
+      rectangles next to an axis named above;
     * when both sides are equal within 1e-9 relative, the direction closer to the
       x axis is the width;
     * corners continue clockwise on screen: ``corner1 -> corner2`` is the front
@@ -1103,7 +1256,7 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     along_front, along_side = local @ front, local @ side
     low_front, high_front = along_front.min(), along_front.max()
     low_side, high_side = along_side.min(), along_side.max()
-    return origin + np.array(
+    fitted = origin + np.array(
         [
             low_front * front + low_side * side,
             high_front * front + low_side * side,
@@ -1111,6 +1264,69 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
             low_front * front + high_side * side,
         ]
     )
+    fitted = _with_input_coordinates(fitted, points)
+    # The corner-order rule is applied to the returned values: an input corner
+    # can lie a rounding error to the other side of a vertical front edge.
+    # Starting at the opposite corner turns the front edge around and keeps
+    # the direction of the listing.
+    front_x, front_y = fitted[1] - fitted[0]
+    if front_x < 0 or (front_x == 0 and front_y < 0):
+        fitted = fitted[[2, 3, 0, 1]]
+    return fitted
+
+
+def _with_input_coordinates(fitted: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """Give a fitted corner the input values it equals up to rounding.
+
+    For ``min_area_obb``. A corner is rebuilt as ``origin + extent *
+    direction``, which rounds: a corner at 4.0 can come back as
+    3.9999999999999996. "Equal up to rounding" means: not farther apart than
+    ``_FITTED_CORNER_EPSILONS`` ``float64`` epsilons times the largest
+    absolute input coordinate. Two steps:
+
+    1. for x and for y on their own, a coordinate of the result takes the
+       nearest coordinate of the input points when the two are that close;
+    2. a corner that is that close to an input point in x and in y takes both
+       coordinates of the nearest such point. This overrules step 1, which
+       can pick the coordinate of another point: the corners of a rectangle
+       turned by 1e-12 rad differ by less than the rounding in one coordinate.
+
+    Any other coordinate is kept.
+
+    Args:
+        fitted: The four corners, shape ``(4, 2)``.
+        points: The input points, shape ``(K, 2)``.
+
+    Returns:
+        A new array ``(4, 2)``.
+    """
+    result = fitted.copy()
+    tolerance = (
+        _FITTED_CORNER_EPSILONS * np.finfo(np.float64).eps * np.abs(points).max()
+    )
+    # Coordinates too large to multiply give corners of inf or NaN: those fail
+    # every comparison and are kept.
+    with np.errstate(invalid="ignore", over="ignore"):
+        for axis in (0, 1):
+            known = np.unique(points[:, axis])
+            # The two input values around each fitted coordinate.
+            position = np.searchsorted(known, fitted[:, axis])
+            below = known[np.clip(position - 1, 0, len(known) - 1)]
+            above = known[np.clip(position, 0, len(known) - 1)]
+            nearest = np.where(
+                np.abs(fitted[:, axis] - below) <= np.abs(above - fitted[:, axis]),
+                below,
+                above,
+            )
+            close = np.abs(nearest - fitted[:, axis]) <= tolerance
+            result[:, axis] = np.where(close, nearest, fitted[:, axis])
+        # Distance of every fitted corner to every input point: the larger of
+        # the two coordinate differences, shape (4, K).
+        distance = np.abs(points[None, :, :] - fitted[:, None, :]).max(axis=2)
+        nearest_point = distance.argmin(axis=1)
+        is_input_point = distance[np.arange(len(fitted)), nearest_point] <= tolerance
+        result[is_input_point] = points[nearest_point[is_input_point]]
+    return result
 
 
 def _smallest_area_direction(local: np.ndarray) -> np.ndarray:
@@ -1170,8 +1386,8 @@ def _collapsed_rectangle(points: np.ndarray) -> Optional[np.ndarray]:
 def _rightward_axis(axis: np.ndarray) -> np.ndarray:
     """Flip a unit vector so it points right, or straight down when vertical."""
     x, y = float(axis[0]), float(axis[1])
-    if abs(x) < 1e-12:
+    if abs(x) < _AXIS_SNAP_TOLERANCE:
         return np.array([0.0, 1.0])
-    if abs(y) < 1e-12:
+    if abs(y) < _AXIS_SNAP_TOLERANCE:
         return np.array([1.0, 0.0])
     return np.array([x, y]) if x > 0 else np.array([-x, -y])
