@@ -152,13 +152,15 @@ locked class is written into an oriented detection, the detection keeps its box 
 its own front: a box that has a front keeps it, a box without a front stays without
 one. The class table of the prediction, which says for every class whether it has a
 front, is rebuilt from the detections. A class either has a front for all of its
-detections or for none. When the class table says that the locked class has a front
-and the detection has none, or the reverse, the locked class is not written into
-that detection on that frame: the detection is returned as it came in, with
-`class_locked` set to False. Votes and the lock are not affected, and the other
-detections of the frame get their locked class as usual. A locked class that the
-class table of the frame does not list takes the value of the first detection of
-the frame that is given that class. Re-attachment (reattach_iou) compares the
+detections or for none. A track remembers whether its locked class had a front on
+the frame that locked it. When the locked class had a front then and the detection
+has none, or the reverse, the locked class is not written into that detection on
+that frame: the detection is returned as it came in, with `class_locked` set to
+False. The same holds when the class table of the frame says that the locked class
+has a front and the detection has none, or the reverse. Votes and the lock are not
+affected, and the other detections of the frame get their locked class as usual. A
+track that takes over a lock by re-attachment takes over the remembered value.
+Re-attachment (reattach_iou) compares the
 upright bounds of oriented boxes.
 
 ## Requirements
@@ -354,12 +356,21 @@ def _vote_and_lock(
     state_ttl: int,
     reattach_window: int,
     reattach_iou: float,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    row_headings: Optional[List[bool]] = None,
+    class_heading: Optional[dict] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Optional[bool]]]:
     """Run the majority-vote / lock state machine over a boundary
     ``sv.Detections``. Mutates ``dets.class_id``/``dets.confidence`` and the
     ``class_name`` column in place and returns
-    ``(class_names, class_id, locked_flags)`` for repacking into the native
-    output."""
+    ``(class_names, class_id, locked_flags, lock_headings)`` for repacking into
+    the native output.
+
+    An oriented prediction states whether a class has a front
+    (``row_headings`` per row, ``class_heading`` per class; both ``None`` for
+    other predictions). The value of a class is stored with the lock on the
+    frame that establishes the lock (``locked_heading``), and
+    ``lock_headings`` holds, per row, the value stored with the lock of its
+    track."""
     video_id = image.video_metadata.video_identifier
     video_state = self._per_video_state.setdefault(video_id, {"tracks": {}, "frame": 0})
     self._per_video_state.move_to_end(video_id)
@@ -371,6 +382,7 @@ def _vote_and_lock(
 
     n = len(dets)
     locked_flags = np.zeros(n, dtype=bool)
+    lock_headings: List[Optional[bool]] = [None] * n
 
     if dets.confidence is None and n > 0:
         dets.confidence = np.ones(n, dtype=np.float32)
@@ -411,6 +423,7 @@ def _vote_and_lock(
                 "conf_sum": defaultdict(float),
                 "class_ids": {},
                 "locked": None,
+                "locked_heading": None,
                 "last_seen": frame,
                 "challenger": None,
                 "streak": 0,
@@ -429,6 +442,7 @@ def _vote_and_lock(
             continue
         conf = float(dets.confidence[i]) if dets.confidence is not None else 1.0
         qualifying = conf >= vote_confidence
+        row_heading = None if row_headings is None else row_headings[i]
 
         if st["locked"] is None:
             if qualifying and _class_admissible(st, cname):
@@ -442,6 +456,9 @@ def _vote_and_lock(
                 runner_v = ranked[1][1] if len(ranked) > 1 else 0
                 if top_v >= min_votes and top_v - runner_v >= lead_margin:
                     st["locked"] = top_c
+                    st["locked_heading"] = _heading_of_class(
+                        top_c, class_heading, cname, row_heading
+                    )
         else:
             if qualifying and cname != st["locked"]:
                 if cname == st["challenger"]:
@@ -456,6 +473,9 @@ def _vote_and_lock(
                 if st["streak"] >= switch_after:
                     new = st["challenger"]
                     st["locked"] = new
+                    st["locked_heading"] = _heading_of_class(
+                        new, class_heading, cname, row_heading
+                    )
                     st["votes"] = defaultdict(int, {new: st["streak"]})
                     st["conf_sum"] = defaultdict(float, {new: st["streak_conf"]})
                     st["challenger"], st["streak"], st["streak_conf"] = None, 0, 0.0
@@ -471,6 +491,7 @@ def _vote_and_lock(
             denom = max(st["votes"][lc], 1)
             dets.confidence[i] = min(1.0, st["conf_sum"][lc] / denom)
             locked_flags[i] = True
+            lock_headings[i] = st["locked_heading"]
 
     stale = [t for t, st in tracks.items() if frame - st["last_seen"] > state_ttl]
     for t in stale:
@@ -486,7 +507,7 @@ def _vote_and_lock(
     out_class_id = (
         dets.class_id.copy() if dets.class_id is not None else np.empty((n,), dtype=int)
     )
-    return out_class_names, out_class_id, locked_flags
+    return out_class_names, out_class_id, locked_flags, lock_headings
 
 
 def _repack_native(
@@ -556,18 +577,74 @@ def _oriented_class_names(detections: Detections) -> np.ndarray:
     return np.array(names, dtype=object)
 
 
+def _heading_of_class(
+    name: str,
+    class_heading: Optional[dict],
+    row_name: str,
+    row_heading: Optional[bool],
+) -> Optional[bool]:
+    """Whether class ``name`` has a front on the frame that locks a track on it.
+
+    The value is stored with the lock. Later frames compare their rows with it
+    (see ``_rows_keeping_detected_class``), because the class table of a later
+    frame may not list the locked class: a rename in an earlier step removes
+    the entry of a class that no row of the frame holds.
+
+    Args:
+        name: The class that the track is locked on.
+        class_heading: The class table of the frame; ``None`` when the frame is
+            not an oriented prediction.
+        row_name: Detected class of the row that establishes the lock.
+        row_heading: ``heading`` of that row; ``None`` when the frame is not an
+            oriented prediction.
+
+    Returns:
+        The entry of the class table; for a class that the table does not
+        list, ``heading`` of the row when the row is of that class; ``None``
+        when the frame does not say it.
+    """
+    if isinstance(class_heading, dict) and name in class_heading:
+        return bool(class_heading[name])
+    if row_heading is not None and row_name == name:
+        return bool(row_heading)
+    return None
+
+
+def _oriented_headings(
+    detections: Detections,
+) -> Tuple[Optional[List[bool]], Optional[dict]]:
+    """``heading`` of every row and the class table of an oriented prediction.
+
+    Returns:
+        ``(row_headings, class_heading)``. ``row_headings`` is ``None`` when a
+        row does not state ``heading``.
+    """
+    entries = detections.bboxes_metadata or []
+    class_heading = (detections.image_metadata or {}).get("class_heading")
+    if not all("heading" in (entry or {}) for entry in entries):
+        return None, class_heading
+    return [entry["heading"] for entry in entries], class_heading
+
+
 def _rows_keeping_detected_class(
     detected_names: List[str],
     locked_names: List[str],
     headings: List[bool],
     class_heading: dict,
+    lock_headings: List[Optional[bool]],
 ) -> List[int]:
     """Rows of an oriented frame that must not get their locked class.
 
     A class has a front for all of its rows or for none, and a row keeps its
-    own ``heading`` when it is renamed. A row is listed here when its locked
-    class differs from its detected class and ``heading`` of the row differs
-    from the value of the locked class. That value is, in this order:
+    own ``heading`` when it is renamed. Two rules list a row here.
+
+    The lock: ``heading`` of the row differs from the value that the locked
+    class had on the frame that established the lock. The class table of the
+    current frame is not asked: it may not list the locked class any more.
+
+    The frame: the locked class differs from the detected class and ``heading``
+    of the row differs from the value of the locked class on this frame. That
+    value is, in this order:
 
     1. the entry of the class in ``class_heading``, the class table of the
        frame;
@@ -582,6 +659,9 @@ def _rows_keeping_detected_class(
         locked_names: Class name of every row after the lock was applied.
         headings: ``heading`` of every row.
         class_heading: The class table of the frame.
+        lock_headings: Per row, the value stored with the lock of its track;
+            ``None`` for a row without a lock and for a lock that was not
+            established on an oriented frame.
 
     Returns:
         Row indices, in row order.
@@ -591,11 +671,14 @@ def _rows_keeping_detected_class(
         has_front.setdefault(name, bool(heading))
     return [
         index
-        for index, (detected, locked, heading) in enumerate(
-            zip(detected_names, locked_names, headings)
+        for index, (detected, locked, heading, lock_heading) in enumerate(
+            zip(detected_names, locked_names, headings, lock_headings)
         )
-        if locked != detected
-        and has_front.setdefault(locked, bool(heading)) != bool(heading)
+        if (lock_heading is not None and lock_heading != bool(heading))
+        or (
+            locked != detected
+            and has_front.setdefault(locked, bool(heading)) != bool(heading)
+        )
     ]
 
 
@@ -605,6 +688,7 @@ def _repack_oriented(
     class_id: np.ndarray,
     confidence: np.ndarray,
     locked_flags: np.ndarray,
+    lock_headings: List[Optional[bool]],
 ) -> Detections:
     """Write the locked class, confidence and ``class_locked`` flag into a COPY
     of an oriented prediction.
@@ -629,6 +713,7 @@ def _repack_oriented(
             locked_names=[str(name) for name in class_names],
             headings=[entry["heading"] for entry in entries],
             class_heading=class_heading,
+            lock_headings=lock_headings,
         )
         if kept_rows:
             detected_class_id = detections.class_id.detach().to("cpu").numpy()
@@ -711,6 +796,7 @@ class TrackClassLockBlockV2(WorkflowBlock):
         # Detected on the raw native prediction; a keypoint tuple is never
         # oriented.
         oriented = is_native_obb(bbox_detections)
+        row_headings = class_heading = None
         sv_dets = _to_supervision_boundary(bbox_detections)
         if oriented:
             # `.numpy()` shares memory with a host tensor and the state machine
@@ -719,7 +805,8 @@ class TrackClassLockBlockV2(WorkflowBlock):
             sv_dets.class_id = sv_dets.class_id.copy()
             sv_dets.confidence = sv_dets.confidence.copy()
             sv_dets.data[_CLASS_NAME_DATA_KEY] = _oriented_class_names(bbox_detections)
-        class_names, class_id, locked_flags = _vote_and_lock(
+            row_headings, class_heading = _oriented_headings(bbox_detections)
+        class_names, class_id, locked_flags, lock_headings = _vote_and_lock(
             self,
             image=image,
             dets=sv_dets,
@@ -730,6 +817,8 @@ class TrackClassLockBlockV2(WorkflowBlock):
             state_ttl=state_ttl,
             reattach_window=reattach_window,
             reattach_iou=reattach_iou,
+            row_headings=row_headings,
+            class_heading=class_heading,
         )
         confidence = (
             sv_dets.confidence
@@ -744,6 +833,7 @@ class TrackClassLockBlockV2(WorkflowBlock):
                     class_id=class_id,
                     confidence=confidence,
                     locked_flags=locked_flags,
+                    lock_headings=lock_headings,
                 )
             }
         native_output = _repack_native(

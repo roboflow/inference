@@ -111,13 +111,15 @@ locked class is written into an oriented detection, the detection keeps its box 
 its own front: a box that has a front keeps it, a box without a front stays without
 one. The class table of the prediction, which says for every class whether it has a
 front, is rebuilt from the detections. A class either has a front for all of its
-detections or for none. When the class table says that the locked class has a front
-and the detection has none, or the reverse, the locked class is not written into
-that detection on that frame: the detection is returned as it came in, with
-`class_locked` set to False. Votes and the lock are not affected, and the other
-detections of the frame get their locked class as usual. A locked class that the
-class table of the frame does not list takes the value of the first detection of
-the frame that is given that class. Re-attachment (reattach_iou) compares the
+detections or for none. A track remembers whether its locked class had a front on
+the frame that locked it. When the locked class had a front then and the detection
+has none, or the reverse, the locked class is not written into that detection on
+that frame: the detection is returned as it came in, with `class_locked` set to
+False. The same holds when the class table of the frame says that the locked class
+has a front and the detection has none, or the reverse. Votes and the lock are not
+affected, and the other detections of the frame get their locked class as usual. A
+track that takes over a lock by re-attachment takes over the remembered value.
+Re-attachment (reattach_iou) compares the
 upright bounds of oriented boxes.
 
 ## Requirements
@@ -313,6 +315,15 @@ class TrackClassLockBlockV2(WorkflowBlock):
             # on assignment - switch to object dtype before relabelling
             class_names = np.asarray(class_names).astype(object)
             dets.data["class_name"] = class_names
+        # An oriented prediction states whether a class has a front. The value
+        # of a class is stored with the lock on the frame that establishes the
+        # lock (`locked_heading`), and `lock_headings` holds, per row, the
+        # value stored with the lock of its track.
+        row_headings = class_heading = None
+        if is_native_obb(detections):
+            row_headings = detections.data.get("heading")
+            class_heading = detections.metadata.get("class_heading")
+        lock_headings: List[Optional[bool]] = [None] * n
         active_tids: Set[int] = set()
         if dets.tracker_id is not None:
             active_tids = {
@@ -354,6 +365,7 @@ class TrackClassLockBlockV2(WorkflowBlock):
                     "conf_sum": defaultdict(float),
                     "class_ids": {},
                     "locked": None,
+                    "locked_heading": None,
                     "last_seen": frame,
                     "challenger": None,
                     "streak": 0,
@@ -373,6 +385,7 @@ class TrackClassLockBlockV2(WorkflowBlock):
                 continue
             conf = float(dets.confidence[i]) if dets.confidence is not None else 1.0
             qualifying = conf >= vote_confidence
+            row_heading = None if row_headings is None else row_headings[i]
 
             if st["locked"] is None:
                 # pre-lock: cumulative voting (any order)
@@ -390,6 +403,9 @@ class TrackClassLockBlockV2(WorkflowBlock):
                     runner_v = ranked[1][1] if len(ranked) > 1 else 0
                     if top_v >= min_votes and top_v - runner_v >= lead_margin:
                         st["locked"] = top_c
+                        st["locked_heading"] = _heading_of_class(
+                            top_c, class_heading, cname, row_heading
+                        )
             else:
                 # post-lock: strict consecutive challenge; challenger evidence
                 # is streak-scoped only, so a switch can never produce
@@ -407,6 +423,9 @@ class TrackClassLockBlockV2(WorkflowBlock):
                     if st["streak"] >= switch_after:
                         new = st["challenger"]
                         st["locked"] = new
+                        st["locked_heading"] = _heading_of_class(
+                            new, class_heading, cname, row_heading
+                        )
                         st["votes"] = defaultdict(int, {new: st["streak"]})
                         st["conf_sum"] = defaultdict(float, {new: st["streak_conf"]})
                         st["challenger"], st["streak"], st["streak_conf"] = None, 0, 0.0
@@ -422,6 +441,7 @@ class TrackClassLockBlockV2(WorkflowBlock):
                 denom = max(st["votes"][lc], 1)
                 dets.confidence[i] = min(1.0, st["conf_sum"][lc] / denom)
                 locked_flags[i] = True
+                lock_headings[i] = st["locked_heading"]
 
         dets.data["class_locked"] = locked_flags
 
@@ -441,15 +461,14 @@ class TrackClassLockBlockV2(WorkflowBlock):
             # class disagrees with its `heading` is first set back to what came
             # in and leaves the block as the row of a track without a lock. The
             # voting state above is not touched: the lock stays in force.
-            headings = detections.data.get("heading")
-            class_heading = detections.metadata.get("class_heading")
-            if headings is not None and isinstance(class_heading, dict):
+            if row_headings is not None and isinstance(class_heading, dict):
                 detected_names = [str(name) for name in detections.data["class_name"]]
                 for i in _rows_keeping_detected_class(
                     detected_names=detected_names,
                     locked_names=[str(name) for name in class_names],
-                    headings=list(headings),
+                    headings=list(row_headings),
                     class_heading=class_heading,
+                    lock_headings=lock_headings,
                 ):
                     class_names[i] = detected_names[i]
                     if dets.class_id is not None:
@@ -471,18 +490,58 @@ class TrackClassLockBlockV2(WorkflowBlock):
         return {OUTPUT_KEY: dets}
 
 
+def _heading_of_class(
+    name: str,
+    class_heading: Optional[dict],
+    row_name: str,
+    row_heading: Optional[bool],
+) -> Optional[bool]:
+    """Whether class ``name`` has a front on the frame that locks a track on it.
+
+    The value is stored with the lock. Later frames compare their rows with it
+    (see ``_rows_keeping_detected_class``), because the class table of a later
+    frame may not list the locked class: a rename in an earlier step removes
+    the entry of a class that no row of the frame holds.
+
+    Args:
+        name: The class that the track is locked on.
+        class_heading: The class table of the frame; ``None`` when the frame is
+            not an oriented prediction.
+        row_name: Detected class of the row that establishes the lock.
+        row_heading: ``heading`` of that row; ``None`` when the frame is not an
+            oriented prediction.
+
+    Returns:
+        The entry of the class table; for a class that the table does not
+        list, ``heading`` of the row when the row is of that class; ``None``
+        when the frame does not say it.
+    """
+    if isinstance(class_heading, dict) and name in class_heading:
+        return bool(class_heading[name])
+    if row_heading is not None and row_name == name:
+        return bool(row_heading)
+    return None
+
+
 def _rows_keeping_detected_class(
     detected_names: List[str],
     locked_names: List[str],
     headings: List[bool],
     class_heading: dict,
+    lock_headings: List[Optional[bool]],
 ) -> List[int]:
     """Rows of an oriented frame that must not get their locked class.
 
     A class has a front for all of its rows or for none, and a row keeps its
-    own ``heading`` when it is renamed. A row is listed here when its locked
-    class differs from its detected class and ``heading`` of the row differs
-    from the value of the locked class. That value is, in this order:
+    own ``heading`` when it is renamed. Two rules list a row here.
+
+    The lock: ``heading`` of the row differs from the value that the locked
+    class had on the frame that established the lock. The class table of the
+    current frame is not asked: it may not list the locked class any more.
+
+    The frame: the locked class differs from the detected class and ``heading``
+    of the row differs from the value of the locked class on this frame. That
+    value is, in this order:
 
     1. the entry of the class in ``class_heading``, the class table of the
        frame;
@@ -497,6 +556,9 @@ def _rows_keeping_detected_class(
         locked_names: Class name of every row after the lock was applied.
         headings: ``heading`` of every row.
         class_heading: The class table of the frame.
+        lock_headings: Per row, the value stored with the lock of its track;
+            ``None`` for a row without a lock and for a lock that was not
+            established on an oriented frame.
 
     Returns:
         Row indices, in row order.
@@ -506,11 +568,14 @@ def _rows_keeping_detected_class(
         has_front.setdefault(name, bool(heading))
     return [
         index
-        for index, (detected, locked, heading) in enumerate(
-            zip(detected_names, locked_names, headings)
+        for index, (detected, locked, heading, lock_heading) in enumerate(
+            zip(detected_names, locked_names, headings, lock_headings)
         )
-        if locked != detected
-        and has_front.setdefault(locked, bool(heading)) != bool(heading)
+        if (lock_heading is not None and lock_heading != bool(heading))
+        or (
+            locked != detected
+            and has_front.setdefault(locked, bool(heading)) != bool(heading)
+        )
     ]
 
 
