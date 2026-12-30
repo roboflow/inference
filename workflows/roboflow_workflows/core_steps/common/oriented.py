@@ -5,6 +5,7 @@ axis. Perspective/anisotropic warps retain that order as quadrilaterals; they
 are never silently refitted into native rectangle annotations.
 """
 
+import json
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -345,14 +346,14 @@ def serialise_native_obb(detections):
 def deserialize_native_obb(parameter, detections):
     """Deserialize a native Workflow input.
 
-    ``prediction_type`` in the result: a NumPy carrier states the type in its
-    data column, one value per row, and its header has no such key. Only tensor
-    carriers hold a header copy of the oriented value. That copy is dropped when
-    a tensor carrier becomes a NumPy carrier here, so two such inputs have equal
-    header keys and ``sv.Detections.merge`` accepts them whether or not each
-    tensor header had the key. A header that states another value (a tensor
-    carrier from before this key existed can say ``object-detection``) keeps
-    it.
+    ``prediction_type`` in the result: a NumPy oriented carrier that leaves this
+    function never holds a header ``prediction_type``; its data column states
+    the type, one value per row. Only tensor carriers state the type in the
+    header. When a tensor carrier becomes a NumPy carrier here, the header key
+    is dropped whatever it says (the oriented value, or ``object-detection`` on
+    a tensor carrier from before this key existed). So any two such inputs have
+    equal header keys and ``sv.Detections.merge`` accepts them. No NumPy block
+    reads the header key. The tensor exit keeps the header value as it is.
 
     Args:
         parameter: Workflow parameter name.
@@ -393,9 +394,10 @@ def deserialize_native_obb(parameter, detections):
     serialise_native_obb(result)
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         result = native_obb_to_tensor(result)
-    elif result.metadata.get(PREDICTION_TYPE_KEY) == NATIVE_OBB_PREDICTION_TYPE:
-        # The header copy of a tensor carrier; the data column states the type.
-        del result.metadata[PREDICTION_TYPE_KEY]
+    else:
+        # A header key comes from a tensor carrier; the data column states the
+        # type. Headers with and without the key would not merge.
+        result.metadata.pop(PREDICTION_TYPE_KEY, None)
     return result
 
 
@@ -436,12 +438,15 @@ def native_obb_to_tensor(detections):
         can state ``object-detection``); the native OBB value is only filled in
         where the header has no such key.
 
-        The rows do not repeat the native OBB value: a tensor carrier states
-        the type once, in the header, as ordinary tensor detections do. A
-        per-row ``prediction_type`` would outrank the header where a tensor
-        carrier is converted for a custom Python block, so a carrier whose
-        header says ``object-detection`` would show another type there. A row
-        value that differs from the native OBB value is copied as it is.
+        The rows state no type when every row of the input states the native
+        OBB value: a tensor carrier states the type once, in the header, as
+        ordinary tensor detections do. A per-row ``prediction_type`` would
+        outrank the header where a tensor carrier is converted for a custom
+        Python block, so a carrier whose header says ``object-detection`` would
+        show another type there. When at least one row states another value,
+        every row keeps its own value, the native OBB value included: a column
+        with a gap would read as ``None`` for the rows left out. A carrier with
+        zero rows has nothing to copy.
     """
     import torch
 
@@ -459,12 +464,18 @@ def native_obb_to_tensor(detections):
         if len(detections)
         else {}
     )
+    # The header stands for the rows only when all of them state the native
+    # value. Mixed rows keep the whole column, so no row reads as None.
+    left_out = (
+        {PREDICTION_TYPE_KEY}
+        if all(
+            value == NATIVE_OBB_PREDICTION_TYPE
+            for value in detections.data[PREDICTION_TYPE_KEY]
+        )
+        else set()
+    )
     entries = [
-        {
-            key: value[i]
-            for key, value in detections.data.items()
-            if key != PREDICTION_TYPE_KEY or value[i] != NATIVE_OBB_PREDICTION_TYPE
-        }
+        {key: value[i] for key, value in detections.data.items() if key not in left_out}
         for i in range(len(detections))
     ]
     result = Detections(
@@ -491,8 +502,10 @@ def _native_obb_to_sv(detections):
     value is only filled in where none is stated. A stated value is never
     overwritten, so a carrier from before this key existed keeps what it says.
     The rows of a tensor carrier normally state no type (``native_obb_to_tensor``
-    leaves the native OBB value out of them), so the column of the result holds
-    the native OBB value for them, whatever the tensor header says. The header
+    leaves the column out when every row states the native OBB value), so the
+    column of the result holds the native OBB value for them, whatever the
+    tensor header says. A tensor carrier whose rows state different types holds
+    a value in every row, and the column of the result repeats them. The header
     is copied as it is.
 
     Args:
@@ -1273,9 +1286,10 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
        and a tensor row that takes its class name from the header
        ``class_names`` map are reported, because ``serialise_native_obb``
        rejects both. In NumPy mode every data column has one value per row. In
-       tensor mode every per-row entry is a dict. Three more checks keep the
-       serialized output valid JSON that can be read back as a workflow input
-       (``native_obb_from_inference`` rejects what they report):
+       tensor mode every per-row entry is a dict. Three more checks name the
+       row that keeps the serialized output from being valid JSON or from
+       being read back (rule 7 reports the same carriers once more, through
+       the serialized payload):
 
        a. every row has a ``confidence`` that is finite and within ``[0, 1]``;
           a carrier that has rows and no confidences, or another number of
@@ -1287,18 +1301,33 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     5. every row's ``heading`` equals ``class_heading`` of its class;
     6. in tensor mode, a per-box host mirror of ``xyxy``, when present, equals
        ``xyxy`` within ``atol``;
-    7. the carrier serializes: ``serialise_native_obb`` accepts it. A block
-       output that cannot leave the workflow is broken even when rules 1 to 6
-       hold (a footprint collapsed to a line, a per-row key that only some
-       tensor rows have). This is the second half of plan test T4, so a block
-       test needs no separate serialization check.
+    7. the carrier can leave the workflow and come back.
+       ``serialise_native_obb`` accepts it, and the payload it returns passes
+       three more steps, each reported on its own:
+
+       a. ``json.dumps(payload, allow_nan=False)``: the payload is strict JSON
+          (no NaN or infinity anywhere, the header ``perspective_transform``
+          included);
+       b. ``OrientedWorkflowInferenceResponse.model_validate(payload)``: the
+          payload matches the response schema of the kind;
+       c. ``native_obb_from_inference(payload)``: the payload can be read back
+          as a workflow input (an empty header ``parent_id`` cannot).
+
+       A block output that cannot leave the workflow is broken even when rules
+       1 to 6 hold (a footprint collapsed to a line, a per-row key that only
+       some tensor rows have). This is the second half of plan test T4, so a
+       block test needs no separate serialization check.
 
     A carrier with zero rows needs no row columns; a column it has must be
     empty.
 
-    A malformed carrier is reported, not passed on as another exception: a check
-    that cannot run because an earlier one failed is skipped or listed as a
-    problem of its own.
+    A malformed carrier is reported, not passed on as another exception. Bounds
+    ``xyxy`` that are missing, or rows that cannot be counted, are reported as
+    such; rules 3 to 6 need the row count and are then skipped, rules 2 and 7
+    still run. A check that cannot run because an earlier one failed is skipped
+    or listed as a problem of its own. Any other exception raised while the
+    carrier is inspected is added to the problems found so far as "the carrier
+    cannot be inspected", so only ``AssertionError`` leaves this function.
 
     Args:
         detections: A block output in either representation.
@@ -1307,9 +1336,27 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     Raises:
         AssertionError: Listing every broken rule, also for a malformed
             carrier (a header value, a per-row entry or bounds of the wrong
-            type).
+            type, or bounds that are missing).
     """
     problems = []
+    try:
+        _collect_native_invariant_problems(detections, problems, atol)
+    except AssertionError:
+        raise
+    except Exception as error:
+        # Test-only code: whatever stops the inspection is a finding.
+        problems.append(
+            f"the carrier cannot be inspected: {type(error).__name__}: {error}"
+        )
+    if problems:
+        raise AssertionError(
+            "Native oriented detections break the carrier rules:\n- "
+            + "\n- ".join(problems)
+        )
+
+
+def _collect_native_invariant_problems(detections, problems: list, atol: float) -> None:
+    """Append every broken rule of ``assert_native_invariants`` to ``problems``."""
     try:
         native = is_native_obb(detections)
     except (AttributeError, TypeError):
@@ -1319,7 +1366,15 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
         raise AssertionError("not a native oriented detections carrier")
     is_sv = isinstance(detections, sv.Detections)
     header = detections.metadata if is_sv else (detections.image_metadata or {})
-    count = len(detections)
+    count = None
+    try:
+        count = len(detections)
+    except Exception as error:
+        # Both carriers count their rows on `xyxy`.
+        problems.append(
+            "bounds `xyxy` are missing or cannot be counted: "
+            f"{type(error).__name__}: {error}"
+        )
     if header.get(NATIVE_OBB) is not True:
         problems.append(f"header `{NATIVE_OBB}` is not True")
     class_heading = header.get("class_heading")
@@ -1343,6 +1398,51 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
                 f"{dimensions!r}"
             )
 
+    if count is not None:
+        _collect_native_row_problems(
+            detections, problems, count=count, class_heading=class_heading, atol=atol
+        )
+
+    # Rule 7. Whatever a step raises is the finding, so every exception type is
+    # caught here; this is test-only code.
+    try:
+        payload = serialise_native_obb(detections)
+    except Exception as error:
+        problems.append(
+            f"the carrier does not serialize: {type(error).__name__}: {error}"
+        )
+        return
+    # Imported here: only this test helper needs the response schema.
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedWorkflowInferenceResponse,
+    )
+
+    for failure, step in (
+        (
+            "the serialized carrier is not strict JSON",
+            lambda: json.dumps(payload, allow_nan=False),
+        ),
+        (
+            "the serialized carrier does not match "
+            "`OrientedWorkflowInferenceResponse`",
+            lambda: OrientedWorkflowInferenceResponse.model_validate(payload),
+        ),
+        (
+            "the serialized carrier cannot be read back as a workflow input",
+            lambda: native_obb_from_inference(payload),
+        ),
+    ):
+        try:
+            step()
+        except Exception as error:
+            problems.append(f"{failure}: {type(error).__name__}: {error}")
+
+
+def _collect_native_row_problems(
+    detections, problems: list, *, count: int, class_heading: dict, atol: float
+) -> None:
+    """Append the broken rules 3 to 6 of ``assert_native_invariants``."""
+    is_sv = isinstance(detections, sv.Detections)
     # Rule 3 on the stored values. The readers below reshape corners and fall
     # back to the header for a class name; the serializer does neither.
     rows_readable = True
@@ -1513,18 +1613,3 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
                 continue
             if not np.allclose(mirror, xyxy[index], rtol=0.0, atol=atol):
                 problems.append(f"row {index}: stale host mirror of `xyxy`")
-
-    # Rule 7. Whatever the serializer raises is the finding, so every exception
-    # type is caught here; this is test-only code.
-    try:
-        serialise_native_obb(detections)
-    except Exception as error:
-        problems.append(
-            f"the carrier does not serialize: {type(error).__name__}: {error}"
-        )
-
-    if problems:
-        raise AssertionError(
-            "Native oriented detections break the carrier rules:\n- "
-            + "\n- ".join(problems)
-        )

@@ -1475,7 +1475,17 @@ def test_assert_native_invariants_rejects_a_confidence_outside_zero_to_one(
     assert "row 1: `confidence` is " in message
     assert "expected a finite number in [0, 1]" in message
     assert "row 0" not in message
-    assert message.count("\n- ") == 1
+    # Rule 3 names the row; rule 7 reports the payload that cannot be used.
+    assert (
+        "the serialized carrier cannot be read back as a workflow input: "
+        "ValueError: Native OBB confidence must be finite and in [0,1]"
+    ) in message
+    assert (
+        "the serialized carrier does not match `OrientedWorkflowInferenceResponse`"
+    ) in message
+    strict_json = "the serialized carrier is not strict JSON: ValueError: "
+    assert (strict_json in message) is (not math.isfinite(value))
+    assert message.count("\n- ") == (3 if math.isfinite(value) else 4)
 
 
 @pytest.mark.parametrize("value", [0.0, 1.0])
@@ -1522,7 +1532,12 @@ def test_assert_native_invariants_rejects_an_empty_detection_id(kind: str) -> No
 
     message = str(error.value)
     assert "row 1: `detection_id` is empty" in message
-    assert message.count("\n- ") == 1
+    # Rule 3 names the row; rule 7 reports the payload that cannot be read back.
+    assert (
+        "the serialized carrier cannot be read back as a workflow input: "
+        "ValueError: Native OBB detection identity is required"
+    ) in message
+    assert message.count("\n- ") == 2
 
 
 def test_assert_native_invariants_reports_a_class_id_of_infinity(kind: str) -> None:
@@ -1539,6 +1554,145 @@ def test_assert_native_invariants_reports_a_class_id_of_infinity(kind: str) -> N
     message = str(error.value)
     assert ("rows cannot be read: cannot convert float infinity to integer") in message
     assert "the carrier does not serialize: OverflowError" in message
+
+
+@pytest.mark.parametrize(
+    "centre, width, degrees", [(8000.0, 0.5, 32.0), (4000.0, 0.1, 26.0)]
+)
+def test_assert_native_invariants_rejects_a_footprint_collapsed_far_from_the_origin(
+    kind: str, centre: float, width: float, degrees: float
+) -> None:
+    thin = (centre, centre, width, 40.0, degrees, 0, True, "forklift")
+    detections = build(kind, thin, PALLET)
+    collapsed = grow_obb(native_corners(detections), [-width, 0.0], 0.0)
+    # Exactly zero: this box used to keep a width of 9e-13 px and an area of
+    # 3e-11, pass every rule and serialize as a quadrilateral.
+    assert quad_area(collapsed).tolist() == [0.0, pytest.approx(1800.0)]
+    assert collapsed[0, 0].tolist() == collapsed[0, 1].tolist()
+
+    result = replace_native_corners(detections, collapsed)
+
+    with pytest.raises(ValueError, match="nondegenerate convex footprint"):
+        serialise_native_obb(result)
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(result)
+    message = str(error.value)
+    assert (
+        "the carrier does not serialize: ValueError: Native OBB corners must "
+        "form a nondegenerate convex footprint"
+    ) in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_rejects_a_transform_that_is_not_finite(
+    kind: str,
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    header(detections)["perspective_transform"] = [math.nan] * 9
+    # The serializer writes the nine values; the output is not valid JSON.
+    serialized = serialise_native_obb(detections)
+    assert len(serialized["perspective_transform"]) == 9
+    with pytest.raises(ValueError, match="Out of range float values"):
+        json.dumps(serialized, allow_nan=False)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert (
+        "the serialized carrier is not strict JSON: ValueError: Out of range "
+        "float values are not JSON compliant"
+    ) in message
+    assert (
+        "the serialized carrier does not match `OrientedWorkflowInferenceResponse`: "
+        "ValidationError: "
+    ) in message
+    assert "perspective_transform.0" in message
+    assert (
+        "the serialized carrier cannot be read back as a workflow input: "
+        "ValueError: perspective_transform must contain nine finite numbers."
+    ) in message
+    assert "the carrier does not serialize" not in message
+    assert message.count("\n- ") == 3
+
+
+def test_assert_native_invariants_rejects_an_empty_header_parent_id(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    assert header(detections)["parent_id"] == "image"
+    header(detections)["parent_id"] = ""
+    # The serializer writes the empty identity on every row; the input parser
+    # rejects it. The payload is valid JSON and matches the schema.
+    serialized = serialise_native_obb(detections)
+    assert [row["parent_id"] for row in serialized["predictions"]] == ["", ""]
+    with pytest.raises(ValueError, match="parent identity must be provided"):
+        native_obb_from_inference(serialized)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert (
+        "the serialized carrier cannot be read back as a workflow input: "
+        "ValueError: Native OBB parent identity must be provided for every row"
+    ) in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_accepts_what_can_be_read_back(kind: str) -> None:
+    # The three payload steps of rule 7 pass for the carriers blocks emit: with
+    # rows, without rows, moved, and with a transform whose source is unknown.
+    detections = build(kind, FORKLIFT, PALLET)
+    moved = replace_native_corners(
+        detections, translate_obb(native_corners(detections), 7.0, -3.0)
+    )
+    unprojectable = build(kind, FORKLIFT)
+    header(unprojectable)["perspective_transform"] = None
+
+    for carrier in (detections, build(kind), moved, unprojectable):
+        assert_native_invariants(carrier)
+
+
+def test_assert_native_invariants_reports_missing_bounds(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    detections.xyxy = None
+
+    # `len(detections)` used to leave the helper as TypeError (NumPy carrier)
+    # or AttributeError (tensor carrier).
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    expected = (
+        "TypeError: object of type 'NoneType' has no len()"
+        if kind == "numpy"
+        else "AttributeError: 'NoneType' object has no attribute 'shape'"
+    )
+    assert f"bounds `xyxy` are missing or cannot be counted: {expected}" in message
+    # The rules that need the row count are skipped; the serializer still runs.
+    assert "the carrier does not serialize: " in message
+    assert message.count("\n- ") == 2
+
+
+def test_assert_native_invariants_reports_what_stops_the_inspection(
+    kind: str, monkeypatch
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    header(detections)["image_dimensions"] = [300]
+
+    def broken(*args, **kwargs):
+        raise LookupError("no such row")
+
+    # An exception type that no specific guard of the helper expects.
+    monkeypatch.setattr(oriented, "native_corners", broken)
+
+    # Only AssertionError leaves the helper; what was found before stays listed.
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "header `image_dimensions` is not a sequence of two numbers" in message
+    assert "the carrier cannot be inspected: LookupError: no such row" in message
+    assert message.count("\n- ") == 2
 
 
 # ---------------------------------------------------------------- parity
