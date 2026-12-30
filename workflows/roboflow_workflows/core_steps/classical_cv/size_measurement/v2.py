@@ -280,9 +280,8 @@ def get_oriented_dimensions(
     len_edge1 = float(np.linalg.norm(edge1))
     len_edge2 = float(np.linalg.norm(edge2))
     if (
-        np.allclose(
-            corners[0] + corners[2], corners[1] + corners[3], rtol=1e-6, atol=1e-5
-        )
+        np.linalg.norm(corners[0] + corners[2] - corners[1] - corners[3])
+        <= 1e-6 * min(len_edge1, len_edge2)
         and abs(float(np.dot(edge1, edge2))) <= 1e-6 * len_edge1 * len_edge2
     ):
         h_score1 = horizontal_score(np.degrees(np.arctan2(edge1[1], edge1[0])))

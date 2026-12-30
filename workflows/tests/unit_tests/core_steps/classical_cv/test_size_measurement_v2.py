@@ -420,6 +420,36 @@ def test_long_thin_reference_calibrates_both_sides(tensor: bool) -> None:
     )
 
 
+# Thinner than a rectangle of the same long side by 0.006 px, near x = 4000.
+NEARLY_FLAT_QUADRILATERAL = [
+    [4000.0, 4000.0],
+    [4100.0, 4000.0],
+    [4100.0, 4000.002],
+    [4000.003, 4000.008],
+]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("shift", [0.0, -3900.0])
+def test_nearly_flat_quadrilateral_is_measured_the_same_at_any_position(
+    shift: float, tensor: bool
+) -> None:
+    # A reference of 50 x 20 px that stands for 50 x 20 units: 1 unit per pixel.
+    reference = oriented((125.0, 110.0, 50.0, 20.0, 0.0, 0.8, "pallet"), tensor=tensor)
+    corners = [[x + shift, y + shift] for x, y in NEARLY_FLAT_QUADRILATERAL]
+
+    result = _run_v2(
+        tensor,
+        reference,
+        oriented_quadrilateral(corners, tensor=tensor),
+        [50.0, 20.0],
+    )
+
+    # It is not a rectangle: its size is that of the smallest rectangle around it.
+    assert result[0]["width"] == pytest.approx(100.0, rel=1e-6)
+    assert result[0]["height"] == pytest.approx(0.008, rel=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # T4: inside a workflow, through the Execution Engine
 # ---------------------------------------------------------------------------
