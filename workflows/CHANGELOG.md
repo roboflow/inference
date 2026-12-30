@@ -41,8 +41,8 @@ for contributor and maintainer responsibilities.
     detection keeps its own `heading`. When the locked class and the detected
     class disagree on having a front, the step fails with an input error:
     a class has a front for all of its detections or for none.
-  The Workflow JSON of oriented detections has no `tracker_id` field. The
-  tracker id is available to the blocks inside the Workflow.
+  The Workflow JSON of tracked oriented detections states the tracker id in
+  `tracker_id`, as for other detections (see "Changed" below).
 
 ### Changed
 

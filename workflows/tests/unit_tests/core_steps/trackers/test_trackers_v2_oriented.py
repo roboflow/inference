@@ -34,7 +34,9 @@ from tests.unit_tests.core_steps._oriented_tracking_helpers import (
     rows_of,
     run,
     run_workflow,
+    serialized_tracker_ids,
     tracker_ids_of,
+    tracker_ids_step,
     upright,
     with_renumbered_tracker_ids,
     xyxy_of,
@@ -324,12 +326,24 @@ def test_tracker_v2_in_a_workflow_with_oriented_input(tracker: str) -> None:
                 "image": "$inputs.image",
                 "detections": "$inputs.predictions",
             }
+        ]
+        + [
+            tracker_ids_step(f"{name}_ids", f"$steps.tracker.{name}")
+            for name in OUTPUTS
         ],
         "outputs": [
             {
                 "type": "JsonField",
                 "name": name,
                 "selector": f"$steps.tracker.{name}",
+            }
+            for name in OUTPUTS
+        ]
+        + [
+            {
+                "type": "JsonField",
+                "name": f"{name}_ids",
+                "selector": f"$steps.{name}_ids.output",
             }
             for name in OUTPUTS
         ],
@@ -356,7 +370,22 @@ def test_tracker_v2_in_a_workflow_with_oriented_input(tracker: str) -> None:
     for frame in carriers:
         for name in OUTPUTS:
             assert_native_invariants(frame[name])
-    # The serialized output is the oriented prediction that went in.
+            # The id step reports the tracker ids the output holds.
+            assert frame[f"{name}_ids"] == tracker_ids_of(frame[name])
+    # The Workflow JSON states the tracker id of every row: the id that the
+    # blocks inside the same run see.
+    for frame in serialized:
+        for name in OUTPUTS:
+            assert serialized_tracker_ids(frame[name]) == frame[f"{name}_ids"]
+    first = next(frame for frame in serialized if frame["tracked_detections_ids"])
+    assert len(first["tracked_detections_ids"]) == 1
+    assert first["new_instances_ids"] == first["tracked_detections_ids"]
+    assert any(
+        frame["already_seen_instances_ids"] == first["new_instances_ids"]
+        for frame in serialized
+    )
+    # Apart from the tracker id, the serialized output is the oriented
+    # prediction that went in.
     result = serialized[CONFIRMATION_FRAMES - 1]["tracked_detections"]
     assert result["task_type"] == "oriented-object-detection"
     assert result["image"] == {"height": 300, "width": 400}
@@ -440,15 +469,27 @@ def test_oriented_tracking_chain_in_a_workflow(tracker: str) -> None:
                 "lead_margin": 1,
                 "vote_confidence": 0.5,
             },
+            tracker_ids_step("tracker_ids", "$steps.tracker.tracked_detections"),
+            tracker_ids_step("stabilizer_ids", "$steps.stabilizer.tracked_detections"),
+            tracker_ids_step("lock_ids", "$steps.lock.tracked_detections"),
         ],
         "outputs": [
-            {
-                "type": "JsonField",
-                "name": "result",
-                "selector": "$steps.lock.tracked_detections",
-            }
+            {"type": "JsonField", "name": name, "selector": selector}
+            for name, selector in [
+                ("tracked", "$steps.tracker.tracked_detections"),
+                ("stabilized", "$steps.stabilizer.tracked_detections"),
+                ("result", "$steps.lock.tracked_detections"),
+                ("tracker_ids", "$steps.tracker_ids.output"),
+                ("stabilizer_ids", "$steps.stabilizer_ids.output"),
+                ("lock_ids", "$steps.lock_ids.output"),
+            ]
         ],
     }
+    id_outputs = [
+        ("tracked", "tracker_ids"),
+        ("stabilized", "stabilizer_ids"),
+        ("result", "lock_ids"),
+    ]
     weak_pallet = oriented_row(
         cx=90.0,
         cy=60.0,
@@ -477,19 +518,31 @@ def test_oriented_tracking_chain_in_a_workflow(tracker: str) -> None:
         oriented_response(),
     ]
 
-    serialized, carriers = [], []
-    for serialize, results in ((True, serialized), (False, carriers)):
+    serialized_frames, carrier_frames = [], []
+    for serialize, results in ((True, serialized_frames), (False, carrier_frames)):
         engine = ExecutionEngine.init(workflow_definition=workflow)
         try:
             for payload in payloads:
-                results.append(
-                    run_workflow(engine, payload, serialize=serialize)["result"]
-                )
+                results.append(run_workflow(engine, payload, serialize=serialize))
         finally:
             engine.close()
+    serialized = [frame["result"] for frame in serialized_frames]
+    carriers = [frame["result"] for frame in carrier_frames]
 
-    for carrier in carriers:
-        assert_native_invariants(carrier)
+    for frame in carrier_frames:
+        for output, ids in id_outputs:
+            assert_native_invariants(frame[output])
+            # The id step reports the tracker ids the output holds.
+            assert frame[ids] == tracker_ids_of(frame[output])
+    # After the tracker, the stabilizer and the class lock, the Workflow JSON
+    # states the tracker id of every row: the id that the blocks inside the
+    # same run see.
+    for frame in serialized_frames:
+        for output, ids in id_outputs:
+            assert serialized_tracker_ids(frame[output]) == frame[ids]
+    for _, ids in id_outputs:
+        assert len(serialized_frames[4][ids]) == 1
+        assert serialized_frames[4][ids] == serialized_frames[3][ids]
     for result in serialized:
         assert result["task_type"] == "oriented-object-detection"
         assert result["image"] == {"height": 300, "width": 400}
@@ -506,5 +559,7 @@ def test_oriented_tracking_chain_in_a_workflow(tracker: str) -> None:
     assert (restored["class"], restored["heading"]) == ("forklift", True)
     assert len(tracker_ids_of(carriers[5])) == 1
     assert tracker_ids_of(carriers[5]) == tracker_ids_of(carriers[4])
-    # The Workflow JSON of oriented detections states no tracker id.
-    assert "tracker_id" not in row
+    # The restored box keeps the tracker id in the Workflow JSON; the tracker
+    # itself has no row on that frame.
+    assert serialized_frames[5]["tracker_ids"] == []
+    assert restored["tracker_id"] == row["tracker_id"]

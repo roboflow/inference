@@ -389,6 +389,28 @@ def run_workflow(engine, predictions: dict, *, serialize: bool) -> dict:
     )[0]
 
 
+def tracker_ids_step(name: str, selector: str) -> dict:
+    """A step that reads the tracker ids of detections inside the workflow."""
+    return {
+        "type": "roboflow_core/property_definition@v1",
+        "name": name,
+        "data": selector,
+        "operations": [
+            {"type": "DetectionsPropertyExtract", "property_name": "tracker_id"}
+        ],
+    }
+
+
+def serialized_tracker_ids(result: dict) -> List[int]:
+    """Read ``tracker_id`` of every row of a serialized oriented prediction.
+
+    Every row must state it, as a plain ``int``.
+    """
+    ids = [row["tracker_id"] for row in result["predictions"]]
+    assert all(type(value) is int for value in ids)
+    return ids
+
+
 ORIENTED_WORKFLOW_INPUTS = [
     {"type": "InferenceImage", "name": "image"},
     {

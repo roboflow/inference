@@ -38,7 +38,9 @@ from tests.unit_tests.core_steps._oriented_tracking_helpers import (
     rows_of,
     run,
     run_workflow,
+    serialized_tracker_ids,
     tracker_ids_of,
+    tracker_ids_step,
     upright,
     xyxy_of,
 )
@@ -372,13 +374,15 @@ def test_class_lock_v2_in_a_workflow_with_oriented_input() -> None:
                 "detections": "$steps.tracker.tracked_detections",
                 **QUICK_LOCK,
             },
+            tracker_ids_step("ids", "$steps.lock.tracked_detections"),
         ],
         "outputs": [
             {
                 "type": "JsonField",
                 "name": "result",
                 "selector": "$steps.lock.tracked_detections",
-            }
+            },
+            {"type": "JsonField", "name": "ids", "selector": "$steps.ids.output"},
         ],
     }
     # Three frames of "forklift" lock the class; then the detector says "truck"
@@ -388,19 +392,26 @@ def test_class_lock_v2_in_a_workflow_with_oriented_input() -> None:
         oriented_response(),
     ]
 
-    serialized, carriers = [], []
-    for serialize, results in ((True, serialized), (False, carriers)):
+    serialized_frames, carrier_frames = [], []
+    for serialize, results in ((True, serialized_frames), (False, carrier_frames)):
         engine = ExecutionEngine.init(workflow_definition=workflow)
         try:
             for payload in payloads:
-                results.append(
-                    run_workflow(engine, payload, serialize=serialize)["result"]
-                )
+                results.append(run_workflow(engine, payload, serialize=serialize))
         finally:
             engine.close()
+    serialized = [frame["result"] for frame in serialized_frames]
+    carriers = [frame["result"] for frame in carrier_frames]
 
-    for carrier in carriers:
-        assert_native_invariants(carrier)
+    for frame in carrier_frames:
+        assert_native_invariants(frame["result"])
+        # The id step reports the tracker ids the output holds.
+        assert frame["ids"] == tracker_ids_of(frame["result"])
+    # The Workflow JSON states the tracker id of every row: the id that the
+    # blocks inside the same run see.
+    for frame in serialized_frames:
+        assert serialized_tracker_ids(frame["result"]) == frame["ids"]
+    assert len(serialized_frames[3]["ids"]) == 1
     assert (_names(carriers[3]), _locked(carriers[3])) == (["forklift"], [True])
     assert len(tracker_ids_of(carriers[3])) == 1
     for result in serialized:
