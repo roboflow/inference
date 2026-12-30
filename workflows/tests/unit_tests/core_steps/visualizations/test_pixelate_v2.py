@@ -3,9 +3,15 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import supervision as sv
+from roboflow_workflows.core_steps.common.oriented import (
+    native_corners,
+    native_obb_to_sv,
+)
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -40,6 +46,9 @@ CURRENT = "visualizations.pixelate.v2"
 TYPE = "roboflow_core/pixelate_visualization@v2"
 # Upright bounds of the tilted box, computed by hand (see ``oriented_inputs``).
 TILTED_BOUNDS = np.array([[138.038, 102.679, 261.962, 197.321]])
+# A level 120 x 40 box that moved 25 px to the right: its corners span x 165-285.
+MOVED = (225.0, 150.0, 120.0, 40.0, 0.0) + TILTED[5:]
+MOVED_BOUNDS = np.array([[165.0, 130.0, 285.0, 170.0]])
 
 
 def _draw(predictions, pixels, **parameters):
@@ -106,6 +115,55 @@ def test_pixelate_v2_pixelates_the_tilted_box_and_not_its_bounds(
     # Every changed pixel carries the mosaic value.
     assert np.array_equal(output[difference], reference[difference])
     untouched.check()
+
+
+def _with_bounds_left_behind(predictions, pixels: float = 25.0):
+    """Move the upright bounds left and keep the corners.
+
+    Stabilize Detections v2 leaves oriented detections like this: it smooths
+    ``xyxy`` and does not move the corners.
+    """
+    if isinstance(predictions, sv.Detections):
+        predictions.xyxy = predictions.xyxy - np.array(
+            [pixels, 0, pixels, 0], dtype=predictions.xyxy.dtype
+        )
+        return predictions
+    import torch
+
+    shift = torch.tensor([pixels, 0, pixels, 0], dtype=predictions.xyxy.dtype)
+    return replace(predictions, xyxy=predictions.xyxy - shift)
+
+
+@pytest.mark.parametrize("row", [MOVED, TILTED])
+def test_pixelate_v2_covers_the_box_when_its_bounds_lag_behind_the_corners(
+    row: tuple,
+) -> None:
+    predictions = _with_bounds_left_behind(oriented(row))
+    bounds, corners = predictions.xyxy.tolist(), native_corners(predictions)
+
+    output = _draw(predictions, noise())
+
+    # The same picture as for the box with matching bounds.
+    assert np.array_equal(output, _draw(oriented(row), noise()))
+    # The input keeps its bounds and its corners.
+    assert predictions.xyxy.tolist() == bounds
+    assert np.array_equal(native_corners(predictions), corners)
+
+
+def test_pixelate_v2_covers_both_ends_of_a_box_whose_bounds_lag_behind() -> None:
+    reference = sv.PixelateAnnotator(pixel_size=20).annotate(
+        noise(), sv.Detections(xyxy=MOVED_BOUNDS)
+    )
+
+    output = _draw(_with_bounds_left_behind(oriented(MOVED)), noise())
+
+    difference = changed(output, noise())
+    # Well inside the right end and the left end of the box: all pixelated.
+    assert difference[132:168, 262:283].all()
+    assert difference[132:168, 167:190].all()
+    # Left of the box, inside the bounds that lag behind: the original pixels.
+    assert not difference[:, :164].any()
+    assert np.array_equal(output[difference], reference[difference])
 
 
 @pytest.mark.parametrize("copy_image", [True, False])
@@ -182,6 +240,31 @@ def test_pixelate_v2_runs_in_a_workflow_with_oriented_detections() -> None:
 
     assert at(output, INSIDE) == at(_pixelated_bounds(20), INSIDE)
     assert at(output, OUTSIDE_IN_BOUNDS) == at(noise(), OUTSIDE_IN_BOUNDS)
+
+
+def test_pixelate_v2_covers_the_box_in_a_workflow_when_its_bounds_lag_behind() -> None:
+    step = {
+        "type": TYPE,
+        "image": "$inputs.image",
+        "predictions": "$inputs.predictions",
+    }
+    # The detections enter the workflow as a carrier, with the bounds 25 px
+    # left of the corners.
+    lagging = native_obb_to_sv(_with_bounds_left_behind(oriented(MOVED)))
+
+    output = run_workflow(
+        step=step, predictions_inputs={"predictions": lagging}, pixels=noise()
+    )
+
+    expected = run_workflow(
+        step=step,
+        predictions_inputs={"predictions": oriented_payload(MOVED)},
+        pixels=noise(),
+    )
+    assert np.array_equal(output, expected)
+    difference = changed(output, noise())
+    assert difference[132:168, 262:283].all()
+    assert not difference[:, :164].any()
 
 
 def test_pixelate_v2_manifest() -> None:

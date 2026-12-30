@@ -4,7 +4,10 @@ import numpy as np
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import is_native_obb, native_corners
-from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_masks
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    corners_to_masks,
+    corners_to_xyxy,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     TensorNativeDetections,
     TensorNativePrediction,
@@ -213,10 +216,12 @@ class PixelateVisualizationBlockV2(PredictionsVisualizationBlock):
             image.declare_numpy_image_mutated()
         if oriented_corners is not None:
             # sv.PixelateAnnotator pixelates the upright bounds of every box, on
-            # a copy; only the pixels inside the boxes are taken from it.
+            # a copy; only the pixels inside the boxes are taken from it. The
+            # bounds come from the corners, as the footprint does: `xyxy` can
+            # lag behind the corners (Stabilize Detections v2 smooths it alone).
             pixelated = annotator.annotate(
                 scene=scene.copy(),
-                detections=predictions,
+                detections=sv.Detections(xyxy=corners_to_xyxy(oriented_corners)),
             )
             inside = _oriented_footprint(oriented_corners, scene.shape[:2])
             scene[inside] = pixelated[inside]
