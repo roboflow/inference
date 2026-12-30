@@ -125,14 +125,21 @@ def test_run_remotely_calls_sam3_3d_infer(
     mock_client.sam3_3d_infer.assert_called_once()
 
 
-@patch(
-    "roboflow_workflows.core_steps.models.foundation.segment_anything3_3d.v1.InferenceHTTPClient"
-)
-def test_run_remotely_converts_numpy_masks_to_lists(
-    mock_client_cls, mock_model_manager, mock_workflow_image_data
+@pytest.mark.parametrize("tensor_native", [False, True])
+def test_remote_masks_round_trip_as_coco_rle(
+    tensor_native, mock_model_manager, mock_workflow_image_data
 ):
-    """Test that numpy arrays in mask_input are converted to lists for JSON serialization."""
+    import json
+
     import supervision as sv
+    import torch
+    from pycocotools import mask as mask_utils
+    from roboflow_workflows.core_steps.models.foundation.segment_anything3_3d import (
+        v1,
+        v1_tensor,
+    )
+
+    from inference_models.models.base.instance_segmentation import InstanceDetections
 
     mock_client = MagicMock()
     mock_client.sam3_3d_infer.return_value = {
@@ -141,33 +148,37 @@ def test_run_remotely_converts_numpy_masks_to_lists(
         "objects": [],
         "time": 1.0,
     }
-    mock_client_cls.return_value = mock_client
 
-    # Create mock detections with numpy masks
-    detections = sv.Detections(
-        xyxy=np.array([[10, 10, 50, 50]]),
-        confidence=np.array([0.9]),
-        class_id=np.array([0]),
-        mask=np.array([np.ones((480, 640), dtype=bool)]),
-    )
+    masks = np.zeros((2, 480, 640), dtype=bool)
+    masks[0, 10:50, 20:60] = True
+    masks[0, 15:25, 30:40] = False
+    masks[1, 25:40, 70:80] = True
+    xyxy = np.array([[20, 10, 60, 50], [70, 25, 80, 40]], dtype=np.float32)
+    if tensor_native:
+        module = v1_tensor
+        detections = InstanceDetections(
+            xyxy=torch.from_numpy(xyxy),
+            class_id=torch.zeros(2, dtype=torch.int64),
+            confidence=torch.ones(2),
+            mask=torch.from_numpy(masks),
+        )
+    else:
+        module = v1
+        detections = sv.Detections(xyxy=xyxy, mask=masks)
 
-    block = SegmentAnything3_3D_ObjectsBlockV1(
+    block = module.SegmentAnything3_3D_ObjectsBlockV1(
         model_manager=mock_model_manager,
         api_key="test_api_key",
         step_execution_mode=StepExecutionMode.REMOTE,
     )
-
-    result = block.run(
-        images=[mock_workflow_image_data],
-        mask_input=[detections],
-    )
+    with patch.object(module, "InferenceHTTPClient", return_value=mock_client):
+        result = block.run(images=[mock_workflow_image_data], mask_input=[detections])
 
     assert len(result) == 1
     mock_client.sam3_3d_infer.assert_called_once()
-    # Verify mask_input was converted
-    call_args = mock_client.sam3_3d_infer.call_args
-    mask_input = call_args.kwargs.get("mask_input")
-    assert isinstance(mask_input, list)
+    sent = mock_client.sam3_3d_infer.call_args.kwargs["mask_input"]
+    decoded = mask_utils.decode(json.loads(json.dumps(sent)))
+    np.testing.assert_array_equal(decoded.transpose(2, 0, 1), masks)
 
 
 def test_sam3_3d_registers_the_model_once_before_inferring(

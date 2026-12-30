@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Segment Anything 3 3D now sends binary instance masks as COCO RLE in remote
+  mode so the server no longer interprets mask rows as polygon coordinates.
+
 ## `0.10.0`
 
 Bundled execution engine: `1.22.0`.
