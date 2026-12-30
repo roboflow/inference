@@ -12,12 +12,10 @@ import supervision as sv
 import torch
 from pydantic import ValidationError
 from roboflow_workflows.core_steps import loader
-from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
-    serialise_native_obb,
-)
+from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     TILTED,
     TRAPEZOID,
