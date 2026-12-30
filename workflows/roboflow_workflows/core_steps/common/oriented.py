@@ -435,21 +435,6 @@ def native_obb_to_tensor(detections):
 
 
 def _native_obb_to_sv(detections):
-    """Convert either carrier into a normalised ``sv.Detections`` in its own frame.
-
-    What the result shares with the input: nothing for ``sv.Detections`` (a deep
-    copy). For a tensor carrier the data columns and the header are new objects,
-    but ``xyxy``, ``confidence`` and ``class_id`` share memory with the source
-    tensors when those live on the host. Do not write into these three arrays;
-    ``native_obb_to_sv`` returns independent ones.
-
-    Args:
-        detections: Native oriented detections, as ``sv.Detections`` or as
-            ``inference_models`` ``Detections``.
-
-    Returns:
-        An ``sv.Detections`` whose frame columns follow the header.
-    """
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
     else:
@@ -763,13 +748,27 @@ def native_obb_to_sv(detections):
     shares no memory with the input in either representation, so every array
     and the header can be edited in place.
 
+    The private ``_native_obb_to_sv`` shares more. For ``sv.Detections`` it
+    shares nothing (a deep copy). For a tensor carrier its data columns and its
+    header are new objects, but ``xyxy``, ``confidence`` and ``class_id`` share
+    memory with the source tensors when those live on the host, so these three
+    arrays must not be written into. This function copies them.
+
+    Frame columns: the header owns the image frame. Its frame keys are
+    ``parent_id``, ``parent_coordinates``, ``parent_dimensions``,
+    ``root_parent_id``, ``root_parent_coordinates``, ``root_parent_dimensions``,
+    ``image_dimensions``, ``scaling_relative_to_parent`` and
+    ``scaling_relative_to_root_parent``. A key the header lacks is first filled
+    from row 0. Every frame key the header then holds is written to all rows as
+    one data column, and the other frame columns are removed (``parent_id`` is
+    kept when the header has none).
+
     Args:
         detections: Native oriented detections, as ``sv.Detections`` or as
             ``inference_models`` ``Detections``.
 
     Returns:
-        A new ``sv.Detections``. See ``_native_obb_to_sv`` for the frame
-        columns.
+        A new ``sv.Detections`` whose frame columns follow the header.
     """
     result = _native_obb_to_sv(detections)
     if not isinstance(detections, sv.Detections):
@@ -793,18 +792,25 @@ combined_native_header = _combined_native_header
 def _copy_row_entry(entry: dict, *, dropped=()) -> dict:
     """Copy one tensor-mode row so that an in-place edit cannot reach the source.
 
-    NumPy arrays, lists and dicts are copied. Other values (strings, numbers,
+    NumPy arrays, lists and dicts are copied. An array that holds Python
+    objects (dtype ``object``, or a structured dtype with an object field) is
+    deep-copied, as lists and dicts are: ``ndarray.copy()`` would copy only the
+    references and leave the objects shared. Other values (strings, numbers,
     tensors) are immutable or are never written in place, so they are shared.
     """
     return {
-        key: (
-            value.copy()
-            if isinstance(value, np.ndarray)
-            else deepcopy(value) if isinstance(value, (list, dict)) else value
-        )
+        key: _copy_row_value(value)
         for key, value in (entry or {}).items()
         if key not in dropped
     }
+
+
+def _copy_row_value(value):
+    if isinstance(value, np.ndarray):
+        return deepcopy(value) if value.dtype.hasobject else value.copy()
+    if isinstance(value, (list, dict)):
+        return deepcopy(value)
+    return value
 
 
 def native_corners(detections) -> np.ndarray:
@@ -851,7 +857,8 @@ def replace_native_corners(detections, corners):
 
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
     tensor mode the header and every per-row NumPy array, list and dict are
-    copied, so the per-row values can be edited in place; the ``confidence`` and
+    copied (deep-copied when they hold Python objects), so the per-row values
+    can be edited in place; the ``confidence`` and
     ``class_id`` tensors are shared, as everywhere in the tensor blocks, which
     replace tensors and never write into them.
 
@@ -1047,14 +1054,15 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     The ``class_id`` tensor: when at least one class id changes, a new tensor
     is built on the device of the old one. It keeps the dtype of the old one
     when that dtype stores every new id exactly; otherwise it is ``int64`` (an
-    id of -1 on a ``uint8`` carrier, an id of 300 on an ``int8`` carrier), so a
-    stored id always equals the id that was passed and the key of the header
-    map. The NumPy carrier gets an ``int64`` array. In both modes the per-box
+    id of -1 on a ``uint8`` or ``uint64`` carrier, an id of 300 on an ``int8``
+    carrier, an id of 2**63 - 1 on a floating-point carrier), so a stored id
+    always equals the id that was passed and the key of the header map. The NumPy carrier gets an ``int64`` array. In both modes the per-box
     host mirror is dropped when a class id changes. The input is not modified.
 
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
     tensor mode the header and every per-row NumPy array, list and dict are
-    copied, so the per-row values can be edited in place; the ``xyxy`` and
+    copied (deep-copied when they hold Python objects), so the per-row values
+    can be edited in place; the ``xyxy`` and
     ``confidence`` tensors, and ``class_id`` when it is kept, are shared, as
     everywhere in the tensor blocks, which replace tensors and never write into
     them.
@@ -1169,8 +1177,13 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     if new_class_ids is not None:
         exact = torch.tensor(class_ids, dtype=torch.int64)
         dtype = tensor_class_id.dtype
-        # A dtype that cannot hold an id would store another id (-1 as 255).
-        if not bool((exact.to(dtype).to(torch.int64) == exact).all()):
+        # A dtype that cannot hold an id would store another id (-1 as 255, or
+        # as 2**64 - 1 in uint64; 2**63 - 1 as infinity in float16). Compare
+        # the stored values with the ids as Python numbers: Python compares an
+        # integer with a float exactly. Converting the stored values back to
+        # int64 would not tell: an unsigned dtype wraps both ways, and an
+        # out-of-range float converts differently on each CPU architecture.
+        if exact.to(dtype).tolist() != class_ids:
             dtype = torch.int64
         tensor_class_id = exact.to(dtype=dtype, device=tensor_class_id.device)
     return replace(
@@ -1313,8 +1326,11 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
        the tensors when every row has all three values): ``_host_xyxy`` equals
        ``xyxy`` within ``atol``, ``_host_class_id`` equals the class id
        exactly, and ``_host_confidence`` equals the confidence within 1e-6 (the
-       mirror is a ``float32`` value). A mirror value that cannot be read is
-       reported;
+       mirror is a ``float32`` value). The class id is compared as an exact
+       Python number, not through ``float64``, so two ids above 2**53 that
+       differ by one are told apart; a mirror of ``1.0`` equals a class id of
+       1. A mirror value that cannot be read is reported (for the class id:
+       anything that is not one number);
     7. the carrier can leave the workflow and come back.
        ``serialise_native_obb`` accepts it, and the payload it returns passes
        three more steps, each reported on its own:
@@ -1652,16 +1668,38 @@ def _collect_native_row_problems(
             HOST_XYXY_KEY,
         )
 
+        # Class ids are compared as exact Python numbers: float64 merges
+        # neighbouring integers above 2**53. Ids that could not be read were
+        # reported above and are skipped.
+        exact_class_ids = None
+        if class_id is not None and len(class_id) == count:
+            try:
+                exact_class_ids = _exact_class_ids(detections.class_id)
+            except (TypeError, ValueError, RuntimeError, AttributeError):
+                exact_class_ids = None
+            if exact_class_ids is not None and len(exact_class_ids) != count:
+                exact_class_ids = None
         # (mirror key, name, mirrored values, shape of one value, tolerance).
         # Values that could not be read were reported above and are skipped.
         mirrored = (
             (HOST_XYXY_KEY, "xyxy", xyxy, (4,), atol),
-            (HOST_CLASS_ID_KEY, "class_id", class_id, (), 0.0),
             (HOST_CONFIDENCE_KEY, "confidence", confidence, (), 1e-6),
         )
         for index, entry in enumerate(entries[:count]):
             if not isinstance(entry, dict):
                 continue
+            if HOST_CLASS_ID_KEY in entry and exact_class_ids is not None:
+                try:
+                    mirror = _exact_number(entry[HOST_CLASS_ID_KEY])
+                except (TypeError, ValueError, RuntimeError):
+                    problems.append(
+                        f"row {index}: host mirror of `class_id` cannot be read"
+                    )
+                else:
+                    if mirror != exact_class_ids[index]:
+                        problems.append(
+                            f"row {index}: stale host mirror of `class_id`"
+                        )
             for key, name, values, shape, tolerance in mirrored:
                 if key not in entry or values is None or len(values) != count:
                     continue
@@ -1674,6 +1712,27 @@ def _collect_native_row_problems(
                     continue
                 if not np.allclose(mirror, values[index], rtol=0.0, atol=tolerance):
                     problems.append(f"row {index}: stale host mirror of `{name}`")
+
+
+def _exact_class_ids(class_id) -> list:
+    """Read stored class ids as Python numbers, without a float conversion."""
+    if hasattr(class_id, "detach"):
+        class_id = class_id.detach().cpu()
+    return [_exact_number(value) for value in class_id.reshape(-1).tolist()]
+
+
+def _exact_number(value):
+    """Read one stored number as a Python ``int`` or ``float``, unconverted.
+
+    A Python number is returned as it is. A NumPy scalar, a 0-d array or a
+    tensor with one element is read through ``.item()``. Anything else raises:
+    it is not one number.
+    """
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
+        value = value.item()
+    if not isinstance(value, (int, float)):
+        raise TypeError(f"{type(value).__name__} is not a number")
+    return value
 
 
 def _collect_detection_id_problems(identity, index: int, problems: list) -> None:

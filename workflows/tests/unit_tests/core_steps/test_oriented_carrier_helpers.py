@@ -408,6 +408,83 @@ def test_sync_xyxy_from_corners_result_can_be_edited_in_place(kind: str) -> None
     assert_in_place_edits_do_not_reach(detections, sync_xyxy_from_corners(detections))
 
 
+def with_object_rows(detections, structured: bool):
+    """Add a per-row NumPy array that holds a mutable Python object."""
+
+    def value(index: int) -> np.ndarray:
+        nested = {"labels": [f"original-{index}"]}
+        if structured:
+            array = np.zeros(1, dtype=[("rank", "i4"), ("notes", "O")])
+            array[0] = (index, nested)
+            return array
+        array = np.empty(1, dtype=object)
+        array[0] = nested
+        return array
+
+    if isinstance(detections, sv.Detections):
+        detections.data["notes"] = np.stack(
+            [value(index) for index in range(len(detections))]
+        )
+    else:
+        for index, entry in enumerate(detections.bboxes_metadata):
+            entry["notes"] = value(index)
+    return detections
+
+
+def nested_labels(detections, structured: bool) -> list:
+    """Read the list nested in the per-row object array of every row."""
+    if isinstance(detections, sv.Detections):
+        stored = [row[0] for row in detections.data["notes"]]
+    else:
+        stored = [entry["notes"][0] for entry in detections.bboxes_metadata]
+    return [(item["notes"] if structured else item)["labels"] for item in stored]
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["object", "structured"])
+@pytest.mark.parametrize(
+    "helper",
+    [
+        lambda d: relabel_native(d, ["truck", "pallet"]),
+        lambda d: relabel_native(d, ["truck", "box"], new_class_ids=[5, 9]),
+        lambda d: replace_native_corners(
+            d, translate_obb(native_corners(d), 10.0, 0.0)
+        ),
+        sync_xyxy_from_corners,
+    ],
+    ids=["relabel", "relabel_with_ids", "replace_corners", "sync_xyxy"],
+)
+def test_an_edit_of_an_object_nested_in_a_per_row_array_does_not_reach_the_source(
+    kind: str, helper, structured: bool
+) -> None:
+    detections = with_object_rows(build(kind, FORKLIFT, PALLET), structured)
+    if kind == "tensor":
+        assert detections.bboxes_metadata[0]["notes"].dtype.hasobject
+
+    result = helper(detections)
+
+    # The values are equal and the objects that hold them are not shared.
+    assert nested_labels(result, structured) == [["original-0"], ["original-1"]]
+    for labels in nested_labels(result, structured):
+        labels.append("edited")
+    assert nested_labels(result, structured) == [
+        ["original-0", "edited"],
+        ["original-1", "edited"],
+    ]
+    assert nested_labels(detections, structured) == [["original-0"], ["original-1"]]
+
+
+def test_a_numeric_per_row_array_is_copied_and_keeps_its_dtype() -> None:
+    detections = build("tensor", FORKLIFT)
+    detections.bboxes_metadata[0]["embedding"] = np.arange(3, dtype=np.float32)
+
+    result = relabel_native(detections, ["truck"])
+
+    copied = result.bboxes_metadata[0]["embedding"]
+    assert copied.dtype == np.float32
+    assert copied.tolist() == [0.0, 1.0, 2.0]
+    assert not np.shares_memory(copied, detections.bboxes_metadata[0]["embedding"])
+
+
 def test_replace_native_corners_shares_only_tensors_in_tensor_mode() -> None:
     detections = with_host_mirror(build("tensor", FORKLIFT))
 
@@ -1254,6 +1331,59 @@ def test_relabel_native_stores_a_class_id_beyond_the_range_of_the_carrier(
         assert names_through_the_header(result) == ["stone", "pallet"]
 
 
+@pytest.mark.parametrize(
+    "dtype,new_id",
+    [
+        # uint64 wraps -1 to 2**64 - 1, and wraps it back to -1 in int64.
+        ("uint64", -1),
+        # float16 stores -2**63 as -inf; that converts back to -2**63 on arm64.
+        ("float16", -(2**63)),
+        # 2**63 - 1 is no float: float16 gives inf, the others give 2**63.
+        ("float16", 2**63 - 1),
+        ("float32", 2**63 - 1),
+        ("float64", 2**63 - 1),
+    ],
+)
+def test_relabel_native_stores_an_id_the_carrier_dtype_would_corrupt_as_int64(
+    kind: str, dtype: str, new_id: int
+) -> None:
+    detections = with_class_id_dtype(build(kind, FORKLIFT, PALLET), dtype)
+
+    result = relabel_native(detections, ["stone", "pallet"], new_class_ids=[new_id, 1])
+
+    assert class_id_dtype(result) == "int64"
+    stored = result.class_id.tolist()
+    assert stored == [new_id, 1]
+    assert all(type(value) is int for value in stored)
+    assert [row[1] for row in rows(result)] == [new_id, 1]
+    assert_native_invariants(result)
+    if kind == "tensor":
+        # The keys of the header map are the stored ids (in map order).
+        assert sorted(result.image_metadata["class_names"]) == sorted(stored)
+        assert result.image_metadata["class_names"] == {new_id: "stone", 1: "pallet"}
+        assert names_through_the_header(result) == ["stone", "pallet"]
+        assert result.class_id.device == detections.class_id.device
+    # The input is not modified.
+    assert class_id_dtype(detections) == dtype
+    assert detections.class_id.tolist() == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "dtype,new_id",
+    [("uint64", 2**62), ("float16", 2048), ("float32", 2**24), ("float64", 2**53)],
+)
+def test_relabel_native_keeps_a_wide_or_float_dtype_that_holds_the_new_ids(
+    dtype: str, new_id: int
+) -> None:
+    detections = with_class_id_dtype(build("tensor", FORKLIFT, PALLET), dtype)
+
+    result = relabel_native(detections, ["stone", "pallet"], new_class_ids=[new_id, 1])
+
+    assert class_id_dtype(result) == dtype
+    assert result.class_id.tolist() == [new_id, 1]
+    assert result.image_metadata["class_names"] == {new_id: "stone", 1: "pallet"}
+
+
 @pytest.mark.parametrize("new_class_ids", [[-1, 1], [300, 1], [2**40, -(2**40)]])
 def test_relabel_native_stores_the_same_class_ids_on_both_carriers(
     new_class_ids,
@@ -1699,6 +1829,71 @@ def test_assert_native_invariants_reports_a_host_mirror_value_it_cannot_read(
     message = str(error.value)
     assert f"row 0: host mirror of `{name}` cannot be read" in message
     assert message.count("\n- ") == 1
+
+
+def with_class_id(detections, class_id: int):
+    """Give the one row of a tensor carrier another class id and a full mirror."""
+    detections.class_id = torch.tensor([class_id], dtype=torch.int64)
+    detections.image_metadata["class_names"] = {class_id: "forklift"}
+    return with_host_mirror(detections)
+
+
+def test_assert_native_invariants_tells_class_id_mirrors_above_2_to_53_apart() -> None:
+    class_id = 2**53 + 1
+    detections = with_class_id(build("tensor", FORKLIFT), class_id)
+    assert detections.bboxes_metadata[0][HOST_CLASS_ID_KEY] == class_id
+    # Equal ids above 2**53 pass.
+    assert_native_invariants(detections)
+
+    # float64 cannot tell these two ids apart; the blocks that read them can.
+    detections.bboxes_metadata[0][HOST_CLASS_ID_KEY] = class_id - 1
+    assert float(class_id) == float(class_id - 1)
+    assert read_host_mirror(detections.bboxes_metadata, 1)[1].tolist() == [2**53]
+    assert serialise_native_obb(detections)["predictions"][0]["class_id"] == class_id
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "row 0: stale host mirror of `class_id`" in message
+    assert message.count("\n- ") == 1
+
+
+@pytest.mark.parametrize(
+    "mirror",
+    [
+        1,
+        1.0,
+        np.int64(1),
+        np.float32(1.0),
+        np.array(1),
+        np.array([1]),
+        torch.tensor(1),
+        torch.tensor([1.0]),
+    ],
+    ids=lambda value: f"{type(value).__name__}-{getattr(value, 'shape', '')}",
+)
+def test_assert_native_invariants_accepts_a_class_id_mirror_of_any_number_type(
+    mirror,
+) -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    # Row 1 has class id 1.
+    detections.bboxes_metadata[1][HOST_CLASS_ID_KEY] = mirror
+
+    assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_compares_a_float_class_id_with_its_mirror() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    detections.class_id = detections.class_id.to(torch.float32)
+    detections = with_host_mirror(detections)
+    assert detections.bboxes_metadata[1][HOST_CLASS_ID_KEY] == 1
+    assert_native_invariants(detections)
+
+    detections.bboxes_metadata[1][HOST_CLASS_ID_KEY] = 0
+
+    with pytest.raises(AssertionError, match="row 1: stale host mirror of `class_id`"):
+        assert_native_invariants(detections)
 
 
 def test_assert_native_invariants_accepts_a_float32_mirror_of_a_float64_score() -> None:
