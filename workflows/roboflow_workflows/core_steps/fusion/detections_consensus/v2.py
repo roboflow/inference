@@ -908,9 +908,16 @@ def verify_image_frame_of_ordinary_sources(
     detections_from_sources: List[sv.Detections], header: dict
 ) -> None:
     # An ordinary detection states less about its image frame than an oriented
-    # one: offsets and sizes per row, never a transform. The fields it states
-    # are compared with the header of the oriented sources. A field that one
-    # of the two lacks is not compared: missing information is no mismatch.
+    # one: offsets and sizes per row, never a transform. These fields are
+    # compared with the header of the oriented sources.
+    # A source without a parent or root offset is a top-level image: the offset
+    # reads as (0, 0), for the oriented header and for an ordinary source. An
+    # ordinary source without a parent or root size reads as its image size.
+    # The tensor carrier of an ordinary prediction holds exactly these values
+    # (`deserializers_tensor._origin_coordinates_from_serialized`), so both
+    # blocks compare the same numbers. A size the oriented header lacks is not
+    # compared, and neither is a size of an ordinary source without an image
+    # size.
     # A block that moves pixels (Perspective Correction, Image Preprocessing)
     # writes a transform to the oriented header, and the image size and the
     # root fields of that header then describe the new canvas. Ordinary
@@ -927,12 +934,19 @@ def verify_image_frame_of_ordinary_sources(
         if is_native_obb(detections) or len(detections) == 0:
             continue
         for key in keys:
-            if header.get(key) is None or key not in detections.data:
+            is_offset = key in (PARENT_COORDINATES_KEY, ROOT_PARENT_COORDINATES_KEY)
+            expected = header.get(key)
+            if expected is None and is_offset:
+                expected = [0, 0]
+            stated = detections.data.get(key)
+            if stated is None and is_offset:
+                stated = np.zeros((len(detections), 2))
+            elif stated is None and key != IMAGE_DIMENSIONS_KEY:
+                stated = detections.data.get(IMAGE_DIMENSIONS_KEY)
+            if expected is None or stated is None:
                 continue
-            stated = np.asarray(detections.data[key], dtype=np.float64).reshape(
-                len(detections), -1
-            )
-            expected = np.asarray(header[key], dtype=np.float64).reshape(1, -1)
+            stated = np.asarray(stated, dtype=np.float64).reshape(len(detections), -1)
+            expected = np.asarray(expected, dtype=np.float64).reshape(1, -1)
             if stated.shape[1] != expected.shape[1] or np.any(stated != expected):
                 raise RuntimeInputError(
                     public_message="Cannot agree on consensus: ordinary detections "

@@ -1447,9 +1447,14 @@ def verify_image_frame_of_ordinary_sources(
     detections_from_sources: List[TensorNativeDetections], header: dict
 ) -> None:
     # An ordinary detection states less about its image frame than an oriented
-    # one: offsets and sizes per image, never a transform. The fields it states
-    # are compared with the header of the oriented sources. A field that one
-    # of the two lacks is not compared: missing information is no mismatch.
+    # one: offsets and sizes per image, never a transform. These fields are
+    # compared with the header of the oriented sources.
+    # An oriented header without a parent or root offset is a top-level image:
+    # the offset reads as (0, 0). The carrier of an ordinary prediction holds
+    # (0, 0) and its image size for an origin that was not stated
+    # (`deserializers_tensor._origin_coordinates_from_serialized`); the NumPy
+    # block reads a missing field the same way. A size the oriented header
+    # lacks is not compared, and neither is a field the ordinary carrier lacks.
     # A source without rows is not compared either: the NumPy block reads these
     # fields from the rows.
     # A block that moves pixels (Perspective Correction, Image Preprocessing)
@@ -1469,10 +1474,14 @@ def verify_image_frame_of_ordinary_sources(
             continue
         image_metadata = detections.image_metadata or {}
         for key in keys:
-            if header.get(key) is None or image_metadata.get(key) is None:
+            is_offset = key in (PARENT_COORDINATES_KEY, ROOT_PARENT_COORDINATES_KEY)
+            expected = header.get(key)
+            if expected is None and is_offset:
+                expected = [0, 0]
+            if expected is None or image_metadata.get(key) is None:
                 continue
             stated = np.asarray(image_metadata[key], dtype=np.float64).reshape(-1)
-            expected = np.asarray(header[key], dtype=np.float64).reshape(-1)
+            expected = np.asarray(expected, dtype=np.float64).reshape(-1)
             if stated.shape != expected.shape or np.any(stated != expected):
                 raise RuntimeInputError(
                     public_message="Cannot agree on consensus: ordinary detections "

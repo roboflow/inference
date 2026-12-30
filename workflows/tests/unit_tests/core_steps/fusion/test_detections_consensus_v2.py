@@ -1612,7 +1612,8 @@ def test_mixed_sources_in_different_image_frames_raise_input_error(
 
 
 def test_mixed_sources_with_an_ordinary_source_that_states_no_frame() -> None:
-    # Missing information is not a mismatch: nothing is compared.
+    # A source without frame fields reads as a top-level image, which is the
+    # frame of the oriented source here.
     stateless = _with_frame(
         _upright(BOUNDS_ROW), **{key: None for key in _ORDINARY_FRAME_KEYS}
     )
@@ -2117,6 +2118,81 @@ def test_workflow_with_oriented_and_ordinary_inputs_in_different_image_frames(
     inputs = {
         "oriented": [_oriented_payload_at(offset_x, TILTED)],
         "ordinary": [_upright_payload(BOUNDS_ROW)],
+    }
+    kinds = {
+        "oriented": "oriented_object_detection_prediction",
+        "ordinary": "object_detection_prediction",
+    }
+    if not oriented_first:
+        kinds = dict(reversed(list(kinds.items())))
+    workflow = _consensus_on_inputs("v2", kinds)
+
+    if expected_present is None:
+        with pytest.raises(RuntimeInputError, match="same image coordinate system"):
+            _run_workflow(workflow, inputs)
+        return
+    result = _run_workflow(workflow, inputs)
+
+    assert result["object_present"] is expected_present
+    [prediction] = result["predictions"]["predictions"]
+    assert prediction["detection_id"] == "forklift-a"
+
+
+def _payload_with_origin(payload: dict, origin: Optional[Tuple[int, int]]) -> dict:
+    """State an origin (offset x, parent width) in every row, or no origin."""
+    for prediction in payload["predictions"]:
+        for key in ("parent_origin", "root_parent_origin"):
+            prediction.pop(key, None)
+            if origin is not None:
+                prediction[key] = {
+                    "offset_x": origin[0],
+                    "offset_y": 0,
+                    "width": origin[1],
+                    "height": HEIGHT,
+                }
+        if origin is not None:
+            prediction["root_parent_id"] = "image"
+    return payload
+
+
+# An input without an origin is a top-level image: an offset of 0 px, and for
+# an ordinary input a parent of the size of the image. The tensor carrier of an
+# ordinary input holds these values, the NumPy carrier holds no value.
+# (origin of the oriented input, origin of the ordinary input, object present;
+#  None for an input error)
+_INPUT_ORIGIN_CASES = [
+    (None, None, True),
+    ((0, WIDTH), None, True),
+    (None, (0, WIDTH), True),
+    ((40, WIDTH), (40, WIDTH), True),
+    # The oriented input states an offset of 40 px or a parent that is 140 px
+    # wider than the image; the ordinary input states nothing.
+    ((40, WIDTH), None, None),
+    ((0, WIDTH + 140), None, None),
+    # The ordinary input states an offset of 40 px; the oriented one nothing.
+    (None, (40, WIDTH), None),
+    # Equal offsets: the boxes coincide in the parent image. The parent size of
+    # an oriented input without an origin is not known and is not compared.
+    (None, (0, WIDTH + 140), True),
+]
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize(
+    "oriented_origin, ordinary_origin, expected_present", _INPUT_ORIGIN_CASES
+)
+def test_workflow_with_inputs_that_state_no_origin(
+    oriented_origin: Optional[Tuple[int, int]],
+    ordinary_origin: Optional[Tuple[int, int]],
+    expected_present: Optional[bool],
+    oriented_first: bool,
+) -> None:
+    # Both inputs hold the same local box and the same parent id.
+    inputs = {
+        "oriented": [_payload_with_origin(_oriented_payload(TILTED), oriented_origin)],
+        "ordinary": [
+            _payload_with_origin(_upright_payload(BOUNDS_ROW), ordinary_origin)
+        ],
     }
     kinds = {
         "oriented": "oriented_object_detection_prediction",
