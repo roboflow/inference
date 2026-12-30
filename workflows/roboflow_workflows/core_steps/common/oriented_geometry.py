@@ -13,8 +13,8 @@ Conventions
   are NumPy ``float64`` arrays or masks. Inputs are never modified.
 * ``N == 0`` (any array with zero elements) is accepted everywhere and gives an
   empty result of the documented shape. Any other shape raises ``ValueError``.
-* Only names exported from ``supervision/__init__.py`` are used. ``shapely`` (a
-  declared dependency) is imported by the two functions that need it.
+* Only public ``supervision`` names are used. ``shapely`` (a declared
+  dependency) is imported by the two functions that need it.
 
 Supported input domain
 ----------------------
@@ -28,8 +28,8 @@ zero-area boxes and non-finite values; nothing handles precision beyond it.
   positive width and height: test for an empty footprint with ``quad_area``.
 * ``obb_angle``: 0.0 when the front edge has zero length; NaN propagates.
 * ``quad_area``: 0.0 for a point or a line; NaN or inf for a non-finite box.
-* ``oriented_iou``: 0.0 for every pair with a zero-area, non-finite or
-  self-crossing box, such a box against itself included.
+* ``oriented_iou``: 0.0 for a zero-area, non-finite or self-crossing box, also
+  against itself.
 * ``corners_to_masks``: a line or a point gives the pixels its outline touches;
   a non-finite box gives an all-False mask.
 * ``grow_obb``: a box with a zero side, parallel axes or non-finite corners is
@@ -136,9 +136,11 @@ def obb_angle(corners: Any) -> np.ndarray:
         quadrilateral it is the direction of that one edge.
     """
     corners = _as_corners(corners)
-    # Adding 0.0 turns -0.0 into +0.0: arctan2(-0.0, -1.0) is -pi, not pi.
+    # Adding 0.0 turns -0.0 into +0.0: arctan2(-0.0, -0.0) is -pi, not 0.0.
     front = corners[:, 1] - corners[:, 0] + 0.0
-    return np.arctan2(front[:, 1], front[:, 0])
+    angle = np.arctan2(front[:, 1], front[:, 0])
+    # A y of -1e-14 next to a negative x (a native box at -pi) rounds to -pi.
+    return np.where(angle == -np.pi, np.pi, angle)
 
 
 def quad_area(corners: Any) -> np.ndarray:
@@ -449,11 +451,9 @@ def translate_obb(corners: Any, dx: Any, dy: Any) -> np.ndarray:
         New corners of shape ``(N, 4, 2)``, in the same order.
     """
     corners = _as_corners(corners)
-    count = len(corners)
-    shift = np.stack(
-        (_per_box(dx, count, name="dx"), _per_box(dy, count, name="dy")), axis=1
-    )
-    return corners + shift[:, None, :]
+    dx = _per_box(dx, len(corners), name="dx")
+    dy = _per_box(dy, len(corners), name="dy")
+    return corners + np.stack((dx, dy), axis=1)[:, None, :]
 
 
 def min_area_obb(corners_stack: Any) -> np.ndarray:

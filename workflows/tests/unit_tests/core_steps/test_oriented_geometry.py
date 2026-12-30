@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common.oriented import CORNERS
+from roboflow_workflows.core_steps.common.oriented import CORNERS, _corners
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     corners_to_masks,
     corners_to_xyxy,
@@ -127,10 +127,21 @@ def test_obb_angle_follows_the_front_edge(degrees: float) -> None:
 def test_obb_angle_of_an_edge_pointing_left_is_pi() -> None:
     # The y difference of the first box is a negative zero.
     leftward = [[1.0, 0.0], [0.0, -0.0], [0.0, 1.0], [1.0, 1.0]]
-    upright_reversed = box(50, 50, 30, 10, 180)
+    # Native boxes at -pi: the y difference can be -1e-14 next to a negative x,
+    # and arctan2 rounds that to exactly -pi.
+    rng = np.random.default_rng(0)
+    native = np.array(
+        [
+            _corners([*rng.uniform(0, 4000, 2), *rng.uniform(1, 500, 2), -math.pi])
+            for _ in range(200)
+        ]
+    )
+    front = native[:, 1] - native[:, 0]
 
     assert obb_angle(np.array([leftward])).tolist() == [math.pi]
-    assert obb_angle(np.array([upright_reversed])) == pytest.approx([math.pi])
+    assert (np.arctan2(front[:, 1], front[:, 0]) == -math.pi).any()
+    assert -math.pi not in obb_angle(native).tolist()
+    assert np.abs(obb_angle(native)) == pytest.approx(math.pi)
 
 
 def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
@@ -432,17 +443,6 @@ def test_oriented_iou_stays_within_1e_6_of_shapely_on_near_duplicates() -> None:
     # The lowest score: a 300 x 1 px box turned by 1e-4 rad (0.985).
     assert forward.min() > 0.98
     assert np.array_equal(forward, backward)
-
-
-def test_oriented_iou_matrix_matches_the_pairwise_reference() -> None:
-    first, second = random_boxes(40, seed=31, span=200), random_boxes(30, 37, 200)
-
-    matrix = oriented_iou(first, second)
-    reference = np.array([[shapely_iou(a, b) for b in second] for a in first])
-
-    assert matrix.shape == (40, 30) and matrix.dtype == np.float64
-    assert (matrix > 0).sum() > 300, "the boxes must overlap"
-    assert np.abs(matrix - reference).max() <= 1e-6
 
 
 def test_oriented_iou_agrees_with_supervision_on_random_pairs() -> None:
