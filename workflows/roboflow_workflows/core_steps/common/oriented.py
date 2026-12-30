@@ -787,10 +787,18 @@ def merge_native_semantics(first, second):
 def native_obb_to_sv(detections):
     """Copy either carrier into a normalised ``sv.Detections`` in its own frame.
 
-    The public form of ``_native_obb_to_sv``, with the same values. The result
-    shares no array with the input, so it can be edited in place. The private
-    function returns ``xyxy``, ``confidence`` and ``class_id`` as views of the
-    source tensors when those live on the host; this function copies them.
+    The public form of ``_native_obb_to_sv``. The values equal those of the
+    private function, with one exception: the header never holds
+    ``prediction_type`` or ``inference_id``. The rows hold them, in the data
+    columns of the same names. A NumPy carrier never states the two values in
+    its header: ``sv.Detections.merge`` needs equal headers, and two
+    predictions have two inference ids. ``native_obb_to_tensor`` writes the
+    header values again from the rows.
+
+    The result shares no array with the input, so it can be edited in place.
+    The private function returns ``xyxy``, ``confidence`` and ``class_id`` as
+    views of the source tensors when those live on the host; this function
+    copies them.
 
     The header owns the image frame (``image_dimensions``, the parent and root
     parent ids, coordinates and dimensions, the two scalings). A frame key the
@@ -802,9 +810,12 @@ def native_obb_to_sv(detections):
             ``inference_models`` ``Detections``.
 
     Returns:
-        A new ``sv.Detections`` whose frame columns follow the header.
+        A new ``sv.Detections`` whose frame columns follow the header. Its
+        header holds neither ``prediction_type`` nor ``inference_id``.
     """
     result = _native_obb_to_sv(detections)
+    for key in (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY):
+        result.metadata.pop(key, None)
     if not isinstance(detections, sv.Detections):
         result.xyxy = result.xyxy.copy()
         result.confidence = result.confidence.copy()

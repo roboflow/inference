@@ -46,7 +46,11 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
 from roboflow_workflows.errors import RuntimeInputError
-from roboflow_workflows.execution_engine.constants import CLASS_NAME_KEY
+from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAME_KEY,
+    INFERENCE_ID_KEY,
+    PREDICTION_TYPE_KEY,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
@@ -64,9 +68,14 @@ def kind(request) -> str:
     return request.param
 
 
-def build(kind: str, *rows, class_heading: dict = None):
-    """Build the carrier a model block emits for the given rows."""
+def build(kind: str, *rows, class_heading: dict = None, inference_id: str = None):
+    """Build the carrier a model block emits for the given rows.
+
+    ``inference_id`` is the id the model response states; ``None`` is a
+    response without one.
+    """
     response = {
+        **({} if inference_id is None else {INFERENCE_ID_KEY: inference_id}),
         "task_type": "oriented-object-detection",
         "image": {"width": WIDTH, "height": HEIGHT},
         "class_heading": class_heading or {"forklift": True, "pallet": False},
@@ -202,14 +211,65 @@ def test_public_names_are_the_existing_private_functions() -> None:
     assert combined_native_header is oriented._combined_native_header
 
 
+STATED_IN_ROWS = (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY)
+
+
 def test_native_obb_to_sv_gives_the_values_of_the_private_function(kind: str) -> None:
     for detections in (build(kind, FORKLIFT, PALLET), build(kind)):
         public = native_obb_to_sv(detections)
         private = oriented._native_obb_to_sv(detections)
+        # The one difference: the public result never states the prediction
+        # type or the inference id in its header. Its rows state them.
+        if kind == "tensor":
+            assert PREDICTION_TYPE_KEY in private.metadata
+        for key in STATED_IN_ROWS:
+            private.metadata.pop(key, None)
+            assert key not in public.metadata
+            assert key in public.data
 
         assert type(public) is sv.Detections
         assert_same_carrier(public, private)
         assert serialise_native_obb(public) == serialise_native_obb(detections)
+
+
+def test_native_obb_to_sv_drops_header_copies_of_a_numpy_carrier() -> None:
+    detections = build("numpy", FORKLIFT, inference_id="A")
+    detections.metadata[PREDICTION_TYPE_KEY] = "oriented-object-detection"
+    detections.metadata[INFERENCE_ID_KEY] = "A"
+    before = deepcopy(detections)
+
+    result = native_obb_to_sv(detections)
+
+    assert not set(STATED_IN_ROWS) & set(result.metadata)
+    assert row_values(result, INFERENCE_ID_KEY) == ["A"]
+    assert_same_carrier(detections, before)
+
+
+def test_two_converted_tensor_carriers_merge_and_keep_their_inference_ids() -> None:
+    # Two predictions have two inference ids. A tensor carrier states its id in
+    # the header as well; `sv.Detections.merge` needs equal headers.
+    # Both predictions hold the same class, so the two headers differ only in
+    # the inference id.
+    first = native_obb_to_tensor(build("numpy", FORKLIFT, inference_id="A"))
+    second = native_obb_to_tensor(build("numpy", FORKLIFT, inference_id="B"))
+    assert header(first)[INFERENCE_ID_KEY] == "A"
+    assert header(second)[INFERENCE_ID_KEY] == "B"
+    with pytest.raises(ValueError, match="Conflicting metadata.*'inference_id'"):
+        sv.Detections.merge(
+            [oriented._native_obb_to_sv(first), oriented._native_obb_to_sv(second)]
+        )
+
+    merged = sv.Detections.merge([native_obb_to_sv(first), native_obb_to_sv(second)])
+
+    assert row_values(merged, INFERENCE_ID_KEY) == ["A", "B"]
+    assert row_values(merged, PREDICTION_TYPE_KEY) == ["oriented-object-detection"] * 2
+    assert not set(STATED_IN_ROWS) & set(merged.metadata)
+    assert [row[0] for row in rows(merged)] == ["forklift", "forklift"]
+    # The way back states the id in the header again, from the rows.
+    again = native_obb_to_tensor(native_obb_to_sv(first))
+    assert header(again)[INFERENCE_ID_KEY] == "A"
+    assert header(again)[PREDICTION_TYPE_KEY] == "oriented-object-detection"
+    assert row_values(again, INFERENCE_ID_KEY) == ["A"]
 
 
 def test_native_obb_to_sv_result_can_be_edited_in_place(kind: str) -> None:
