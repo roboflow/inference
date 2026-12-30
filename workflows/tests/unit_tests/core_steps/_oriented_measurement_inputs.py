@@ -186,8 +186,8 @@ def kind_names(schema: dict, field: str) -> List[str]:
     return names
 
 
-def filter_step(name: str, predictions: str) -> dict:
-    """Define a Detections Filter step that keeps the classes in ``$inputs.classes``."""
+def filter_step(name: str, predictions: str, classes: str = "$inputs.classes") -> dict:
+    """Define a Detections Filter step that keeps the classes ``classes`` selects."""
     return {
         "type": "roboflow_core/detections_filter@v1",
         "name": name,
@@ -219,7 +219,7 @@ def filter_step(name: str, predictions: str) -> dict:
                 },
             }
         ],
-        "operations_parameters": {"classes": "$inputs.classes"},
+        "operations_parameters": {"classes": classes},
     }
 
 
