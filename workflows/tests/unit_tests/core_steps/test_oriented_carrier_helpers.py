@@ -185,10 +185,16 @@ def assert_same_carrier(first, second) -> None:
 
 
 def with_class_id_dtype(detections, dtype: str):
-    """Store the class ids of a carrier in another dtype, as a model could."""
+    """Store the class ids of a carrier in another dtype, as a model could.
+
+    A tensor case is skipped when the installed torch has no such dtype
+    (``torch.uint64`` is missing from older releases that the package allows).
+    """
     if isinstance(detections, sv.Detections):
         detections.class_id = detections.class_id.astype(getattr(np, dtype))
     else:
+        if not hasattr(torch, dtype):
+            pytest.skip(f"torch {torch.__version__} has no `{dtype}` dtype")
         detections.class_id = detections.class_id.to(getattr(torch, dtype))
     return detections
 
@@ -1643,6 +1649,169 @@ def test_relabel_native_has_no_class_override_on_the_numpy_carrier() -> None:
     assert result.data["class_name"].tolist() == ["truck", "crate"]
 
 
+@pytest.mark.parametrize("new_class_ids", [None, [0, 1], [5, 9]])
+@pytest.mark.parametrize("names", [["forklift", "pallet"], ["truck", "crate"]])
+def test_relabel_native_adds_no_column_and_no_header_key_to_a_numpy_carrier(
+    names: list, new_class_ids
+) -> None:
+    """An ordinary NumPy carrier: no ``class`` column, no ``class_names`` map."""
+    for detections in (build("numpy", FORKLIFT, PALLET), build("numpy")):
+        assert CLASS_NAME_KEY not in detections.data
+        assert "class_names" not in detections.metadata
+        rows_given = len(detections)
+        data_keys, header_keys = list(detections.data), list(detections.metadata)
+
+        result = relabel_native(
+            detections,
+            names[:rows_given],
+            new_class_ids=None if new_class_ids is None else new_class_ids[:rows_given],
+        )
+
+        assert list(result.data) == data_keys
+        assert list(result.metadata) == header_keys
+        assert list(detections.data) == data_keys
+        assert list(detections.metadata) == header_keys
+        assert_native_invariants(result)
+
+
+def every_stored_name(detections) -> dict:
+    """Read every place a carrier states the class of its rows."""
+    if isinstance(detections, sv.Detections):
+        return {
+            "class_name": [str(name) for name in detections.data["class_name"]],
+            "override": [str(name) for name in detections.data[CLASS_NAME_KEY]],
+            "class_names": dict(detections.metadata["class_names"]),
+            "class_heading": dict(detections.metadata["class_heading"]),
+        }
+    return {
+        "class_name": [str(e["class_name"]) for e in detections.bboxes_metadata],
+        "override": [str(e[CLASS_NAME_KEY]) for e in detections.bboxes_metadata],
+        "class_names": dict(detections.image_metadata["class_names"]),
+        "class_heading": dict(detections.image_metadata["class_heading"]),
+    }
+
+
+@pytest.mark.parametrize("new_class_ids", [None, [4]], ids=["ids kept", "new ids"])
+def test_relabel_native_rewrites_the_override_of_a_numpy_carrier_from_a_tensor_one(
+    new_class_ids,
+) -> None:
+    """Tensor carrier -> NumPy carrier -> relabel -> tensor carrier.
+
+    The NumPy carrier keeps the per-row override of Track Class Lock as a
+    ``class`` column and the header ``class_names`` map. Both kept the old
+    name: Track Class Lock then read "forklift" where the serializer wrote
+    "truck".
+    """
+    source = native_obb_to_sv(class_locked(FORKLIFT))
+    before = deepcopy(source)
+    class_id = 0 if new_class_ids is None else 4
+    assert every_stored_name(source) == {
+        "class_name": ["forklift"],
+        "override": ["forklift"],
+        "class_names": {0: "forklift"},
+        "class_heading": {"forklift": True, "pallet": False},
+    }
+    assert_native_invariants(source)
+
+    renamed = relabel_native(source, ["truck"], new_class_ids=new_class_ids)
+
+    expected = {
+        "class_name": ["truck"],
+        "override": ["truck"],
+        "class_names": {class_id: "truck"},
+        "class_heading": {"pallet": False, "truck": True},
+    }
+    assert every_stored_name(renamed) == expected
+    assert class_ids(renamed) == [class_id]
+    assert list(renamed.data) == list(source.data)
+    assert list(renamed.metadata) == list(source.metadata)
+    assert_native_invariants(renamed)
+    assert [row["class"] for row in serialise_native_obb(renamed)["predictions"]] == [
+        "truck"
+    ]
+    # The source is not modified.
+    assert_same_carrier(source, before)
+
+    restored = native_obb_to_tensor(renamed)
+
+    assert every_stored_name(restored) == expected
+    assert class_ids(restored) == [class_id]
+    assert_native_invariants(restored)
+    assert track_class_lock_tensor._resolve_class_names(restored) == ["truck"]
+    assert names_through_the_header(restored) == ["truck"]
+    assert [row["class"] for row in serialise_native_obb(restored)["predictions"]] == [
+        "truck"
+    ]
+    # The same relabel on the tensor carrier itself gives the same names.
+    direct = relabel_native(
+        class_locked(FORKLIFT), ["truck"], new_class_ids=new_class_ids
+    )
+    assert every_stored_name(direct) == expected
+
+
+def test_relabel_native_keeps_the_kind_of_the_numpy_override_column() -> None:
+    source = native_obb_to_sv(class_locked(FORKLIFT, PALLET))
+    names = ["a-much-longer-class-name", "crate"]
+    # A string array is too narrow for the longer name: it is rebuilt.
+    assert source.data[CLASS_NAME_KEY].dtype.kind == "U"
+    assert source.data[CLASS_NAME_KEY].dtype.itemsize < np.dtype("U24").itemsize
+
+    as_strings = relabel_native(source, names)
+
+    assert as_strings.data[CLASS_NAME_KEY].dtype.kind == "U"
+    assert as_strings.data[CLASS_NAME_KEY].tolist() == names
+    assert source.data[CLASS_NAME_KEY].tolist() == ["forklift", "pallet"]
+
+    as_objects = deepcopy(source)
+    as_objects.data[CLASS_NAME_KEY] = np.array(["forklift", "pallet"], dtype=object)
+    renamed = relabel_native(as_objects, names)
+    assert renamed.data[CLASS_NAME_KEY].dtype == object
+    assert renamed.data[CLASS_NAME_KEY].tolist() == names
+    assert as_objects.data[CLASS_NAME_KEY].tolist() == ["forklift", "pallet"]
+
+    as_list = deepcopy(source)
+    as_list.data[CLASS_NAME_KEY] = ["forklift", "pallet"]
+    renamed = relabel_native(as_list, names)
+    assert renamed.data[CLASS_NAME_KEY] == names
+    assert as_list.data[CLASS_NAME_KEY] == ["forklift", "pallet"]
+    for result in (as_strings, renamed):
+        assert result.metadata["class_names"] == {0: names[0], 1: "crate"}
+        assert_native_invariants(result)
+
+
+def test_relabel_native_updates_a_numpy_class_names_map_like_the_tensor_one() -> None:
+    """The header map follows the same rules on both carriers."""
+    for names, new_class_ids in (
+        (["forklift", "pallet"], None),
+        (["truck", "pallet"], None),
+        (["truck", "crate"], [5, 9]),
+        (["truck", "crate"], [1, 0]),
+    ):
+        locked = class_locked(FORKLIFT, PALLET)
+        # An entry of a class id that no row holds must survive.
+        locked.image_metadata["class_names"][7] = "stone"
+        on_tensor = relabel_native(locked, names, new_class_ids=new_class_ids)
+        on_numpy = relabel_native(
+            native_obb_to_sv(locked), names, new_class_ids=new_class_ids
+        )
+
+        assert (
+            on_numpy.metadata["class_names"] == on_tensor.image_metadata["class_names"]
+        )
+        assert on_numpy.metadata["class_names"][7] == "stone"
+        assert every_stored_name(on_numpy)["override"] == names
+
+
+def test_relabel_native_leaves_a_numpy_class_names_value_that_is_no_dict() -> None:
+    detections = build("numpy", FORKLIFT)
+    detections.metadata["class_names"] = ["forklift"]
+
+    result = relabel_native(detections, ["truck"])
+
+    assert result.metadata["class_names"] == ["forklift"]
+    assert result.data["class_name"].tolist() == ["truck"]
+
+
 # ---------------------------------------------------------------- invariants
 
 
@@ -2556,3 +2725,37 @@ def test_helpers_give_the_same_serialized_result_on_both_carriers() -> None:
         ]
 
     assert pipeline("tensor") == pipeline("numpy")
+
+
+def test_assert_native_invariants_reports_a_stale_class_override_on_numpy() -> None:
+    """The rule the tensor carrier has: an override equals ``class_name``."""
+    detections = native_obb_to_sv(class_locked(FORKLIFT, PALLET))
+    assert detections.data[CLASS_NAME_KEY].tolist() == ["forklift", "pallet"]
+    assert_native_invariants(detections)
+
+    detections.data["class_name"] = np.array(["forklift", "crate"])
+    detections.metadata["class_heading"] = {"forklift": True, "crate": False}
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+    assert "row 1: `class` is 'pallet' but `class_name` is 'crate'" in str(error.value)
+    assert "row 0: `class`" not in str(error.value)
+    # The same finding on the tensor carrier this converts to.
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(native_obb_to_tensor(detections))
+    assert "row 1: `class` is 'pallet' but `class_name` is 'crate'" in str(error.value)
+
+
+def test_assert_native_invariants_reads_a_numpy_override_of_any_kind() -> None:
+    detections = native_obb_to_sv(class_locked(FORKLIFT, PALLET))
+    for column in (
+        ["forklift", "pallet"],
+        np.array(["forklift", "pallet"], dtype=object),
+        np.array([np.str_("forklift"), np.str_("pallet")]),
+    ):
+        detections.data[CLASS_NAME_KEY] = column
+        assert_native_invariants(detections)
+    # A column that is no sequence of rows is reported once, as such.
+    detections.data[CLASS_NAME_KEY] = 5
+    with pytest.raises(AssertionError, match="column `class` is not a sequence"):
+        assert_native_invariants(detections)

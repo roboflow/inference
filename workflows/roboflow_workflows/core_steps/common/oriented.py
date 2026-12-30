@@ -1037,10 +1037,25 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
       carrier with the override on some rows only (``serialise_native_obb``
       rejects it with ``KeyError``) comes back in a layout that serialises.
 
-    The input keeps its own layout. The header ``class_names`` map holds one
-    name per class id, and blocks that resolve a class name through it (Vision
-    Events, Model Monitoring) must keep reading the same class. The map is
-    therefore updated, not rebuilt:
+    The input keeps its own layout.
+
+    A NumPy carrier normally has neither a ``class`` column nor a header
+    ``class_names`` map, and the result then has neither: its data columns and
+    header keys are exactly those of the input. A NumPy carrier that was
+    converted from a tensor carrier (``native_obb_to_sv``) can hold both, and
+    converting it back keeps the column as the per-row override. So both are
+    rewritten when they exist, and only then:
+
+    * a ``class`` data column gets the new name of every row. It stays the
+      kind of value it was: a list stays a list, an array of Python objects
+      stays one, and any other array becomes a NumPy string array wide enough
+      for every new name;
+    * a header ``class_names`` map that is a dict is updated by the rules
+      below, exactly as in tensor mode.
+
+    The header ``class_names`` map holds one name per class id, and blocks that
+    resolve a class name through it (Vision Events, Model Monitoring) must keep
+    reading the same class. The map is therefore updated, not rebuilt:
 
     1. start from a copy of the existing map;
     2. remove the ids that rows held before the call and no row holds after it;
@@ -1154,9 +1169,26 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         result = deepcopy(detections)
         if count or "class_name" in result.data:
             result.data["class_name"] = np.asarray(new_names, dtype=str)
+        if CLASS_NAME_KEY in result.data:
+            # A carrier that came from a tensor carrier holds the per-row
+            # override as a column. A stale one would outrank the new name in
+            # Track Class Lock once the carrier is a tensor carrier again.
+            result.data[CLASS_NAME_KEY] = _renamed_column(
+                result.data[CLASS_NAME_KEY], new_names
+            )
         if new_class_ids is not None:
             result.class_id = np.asarray(class_ids, dtype=int)
         result.metadata["class_heading"] = class_heading
+        if isinstance(result.metadata.get("class_names"), dict):
+            # The header map of a carrier that came from a tensor carrier.
+            result.metadata["class_names"] = _relabelled_class_names(
+                result.metadata["class_names"],
+                old_class_ids=old_class_ids,
+                old_names=old_names,
+                class_ids=class_ids,
+                new_names=new_names,
+                kept_ids=kept_ids,
+            )
         return result
 
     import torch
@@ -1204,6 +1236,18 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         image_metadata=image_metadata,
         bboxes_metadata=entries,
     )
+
+
+def _renamed_column(column, new_names: list):
+    """Build a class name column of the kind ``column`` is; see ``relabel_native``."""
+    if isinstance(column, list):
+        return list(new_names)
+    if isinstance(column, np.ndarray) and column.dtype == object:
+        renamed = np.empty(len(new_names), dtype=object)
+        renamed[:] = new_names
+        return renamed
+    # A string array is rebuilt: its item size may be too short for a new name.
+    return np.asarray(new_names, dtype=str)
 
 
 _INT64_LIMITS = (-(2**63), 2**63 - 1)
@@ -1272,7 +1316,7 @@ def _relabelled_class_names(
     new_names: list,
     kept_ids: set,
 ) -> dict:
-    """Update a tensor header ``class_names`` map; see ``relabel_native``."""
+    """Update a header ``class_names`` map; see ``relabel_native``."""
     result = dict(class_names)
     for class_id in set(old_class_ids).difference(class_ids):
         result.pop(class_id, None)
@@ -1325,8 +1369,10 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
           confidences than rows, is reported;
        b. every row's ``detection_id`` is a ``str`` (``np.str_`` counts) and is
           not empty;
-       c. in tensor mode, a per-row ``class`` entry (the class name override of
-          Track Class Lock), when present, equals the row's ``class_name``;
+       c. a per-row ``class`` value (the class name override of Track Class
+          Lock), when present, equals the row's ``class_name``. In tensor mode
+          it is a per-row entry. In NumPy mode it is a ``class`` data column,
+          which a carrier converted from a tensor carrier holds;
        d. every row's class id is finite and has no fractional part. Any
           number type is accepted (``1.0`` passes, ``0.5`` does not). A
           carrier that has rows and no class ids, or another number of class
@@ -1529,6 +1575,17 @@ def _collect_native_row_problems(
             identities = []  # reported above: not a sequence of rows
         for index, identity in enumerate(identities[:count]):
             _collect_detection_id_problems(identity, index, problems)
+        try:
+            overrides = list(detections.data.get(CLASS_NAME_KEY, []))[:count]
+            stated = list(detections.data.get("class_name", []))[:count]
+        except TypeError:
+            overrides, stated = [], []  # reported above: not a sequence of rows
+        for index, (override, name) in enumerate(zip(overrides, stated)):
+            if str(override) != str(name):
+                problems.append(
+                    f"row {index}: `{CLASS_NAME_KEY}` is '{override}' but "
+                    f"`class_name` is '{name}'"
+                )
         entries = []
     else:
         entries = detections.bboxes_metadata or []
