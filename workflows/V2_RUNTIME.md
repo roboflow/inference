@@ -231,6 +231,28 @@ Missing required timestamps and incompatible clocks fail before consuming
 a pass. A backward timestamp stays blocked until the last pass plus the
 cooldown. A live frame counter restarting does not affect observation time.
 
+## Control S3 upload frequency and latency
+
+In `roboflow_core/s3_sink@v1`, `append_log` uploads the entire current
+object on every call. With 1,024 equal-sized entries, that transfers about
+512 times the final object's size before retries. The calling step waits
+for the upload and any retries.
+
+- **For periodic samples**, use the [rate limiter](#limit-how-often-downstream-steps-run)
+  above. Set `next_steps` to `["$steps.upload"]` for a sink named `upload`.
+  Choose `clock: "observation"` to sample by elapsed observation time even
+  during fast replay. Skipped entries never reach S3.
+- **For event-driven uploads**, put the sink inside an
+  [async handler](#send-events-to-handlers) subscribed to the producing
+  step's event. Bind the report text and pass it to the sink's `content`
+  input. Check `error_status` inside the handler. Enqueuing the event
+  does not confirm delivery. With `synchronous` overflow a full queue can
+  block the publisher. Use `leaky` only if dropping older events is acceptable.
+
+Async execution still transfers the same bytes. To keep every entry while
+reducing repeated transfers, lower `max_entries_per_file` or choose
+`separate_files` for one object per call. Both produce more objects.
+
 ## Choose failure handling
 
 By default a block exception ends execution. To keep independent work running
