@@ -296,6 +296,21 @@ def _upright_corner(obb: List[float], inset: bool) -> Tuple[float, float, int]:
     return x, y, radius
 
 
+# A forklift point on its long axis, near the front: inside the rotated box but
+# outside an upright w x h box at the same centre (a block that drops theta).
+# Box-local u = 210 < w/2 = 245.4; image point (989.7, 296.7), above the
+# upright box's top y = cy - h/2 = 331.9. Both margins are checked below.
+FORKLIFT_INTERIOR = (210.0, 0.0)
+
+
+def _check_forklift_interior() -> None:
+    u, v = FORKLIFT_INTERIOR
+    clearance = _tolerance(u, v) + _radius(u, v) + HALF_THICKEST_LINE
+    assert -_outside_by(FORKLIFT, *_to_image(FORKLIFT, u, v)) > clearance
+    upright_same_size = [*FORKLIFT[:4], 0.0]
+    assert _outside_by(upright_same_size, *_to_image(FORKLIFT, u, v)) > clearance
+
+
 def _window(image: np.ndarray, x: float, y: float, radius: int) -> np.ndarray:
     x, y = int(round(x)), int(round(y))
     return image[y - radius : y + radius + 1, x - radius : x + radius + 1]
@@ -319,12 +334,13 @@ def _image(outputs: dict, name: str) -> np.ndarray:
 def test_the_model_and_the_filter_give_the_boxes_the_pixel_checks_expect(
     outputs: dict,
 ) -> None:
-    def rows(name: str) -> dict:
+    def rows(name: str, expected_count: int) -> dict:
         native = serialise_native_obb(outputs[name])
         assert native["image"] == {"width": 1920, "height": 1200}
+        assert len(native["predictions"]) == expected_count, name
         return {row["class"]: row for row in native["predictions"]}
 
-    predictions = rows("predictions")
+    predictions = rows("predictions", expected_count=len(EXPECTED))
     assert sorted(predictions) == sorted(name for name, *_ in EXPECTED)
     for class_name, heading, confidence, obb in EXPECTED:
         row = predictions[class_name]
@@ -333,7 +349,7 @@ def test_the_model_and_the_filter_give_the_boxes_the_pixel_checks_expect(
         assert row["obb"][:4] == pytest.approx(obb[:4], abs=BOX_TOLERANCE), class_name
         wrapped = (row["obb"][4] - obb[4] + math.pi) % (2 * math.pi) - math.pi
         assert abs(wrapped) < ANGLE_TOLERANCE, class_name
-    forklifts = rows("forklifts")
+    forklifts = rows("forklifts", expected_count=1)
     assert list(forklifts) == ["forklift"], "the filter keeps the forklift only"
     assert forklifts["forklift"]["obb"] == predictions["forklift"]["obb"]
 
@@ -375,16 +391,24 @@ def test_corners_are_drawn_at_the_rotated_corners(
             assert _changed_near(
                 output, source, obb, u, v
             ), f"nothing drawn near the corner {(u, v)} of {obb}"
+        # Corner markers are 15 px long (Corner v2 default); half sides are >= 96 px.
+        for u, v in _edge_midpoints(obb):
+            assert not _changed_near(
+                output, source, obb, u, v
+            ), f"drew at the edge midpoint {(u, v)} of {obb}: full outline, not corners"
     x, y, radius = _upright_corner(FORKLIFT, inset=False)
     assert np.array_equal(
         _window(output, x, y, radius), _window(source, x, y, radius)
     ), "drew at the corner of the upright bounds of the forklift"
 
 
-def test_the_front_edge_marks_the_forklift_front_only(outputs: dict) -> None:
+def test_the_front_edge_marks_the_forklift_front_only(
+    outputs: dict, forklift_and_scissor_lift_image: np.ndarray
+) -> None:
     with_front = _image(outputs, "boxes")
     without_front = _image(outputs, "boxes_without_front")
-    w = FORKLIFT[2]
+    source = forklift_and_scissor_lift_image
+    w, h = FORKLIFT[2], FORKLIFT[3]
 
     assert _changed_near(
         with_front, without_front, FORKLIFT, w / 2, 0.0
@@ -392,6 +416,21 @@ def test_the_front_edge_marks_the_forklift_front_only(outputs: dict) -> None:
     assert not _changed_near(
         with_front, without_front, FORKLIFT, -w / 2, 0.0
     ), "the forklift's back edge was marked as its front"
+    # The front line (3 x 2 px) changes more pixels near the front than the 2 px line.
+    x, y = _to_image(FORKLIFT, w / 2, 0.0)
+    radius = _radius(w / 2, 0.0)
+
+    def changed_pixels(image: np.ndarray) -> int:
+        difference = _window(image, x, y, radius) != _window(source, x, y, radius)
+        return int(difference.any(axis=-1).sum())
+
+    assert changed_pixels(with_front) > changed_pixels(
+        without_front
+    ), "the front edge is not thicker in `boxes` than in `boxes_without_front`"
+    for v in (h / 2, -h / 2):
+        assert not _changed_near(
+            with_front, without_front, FORKLIFT, 0.0, v
+        ), f"a side edge (0, {v}) of the forklift differs between the two variants"
     # The scissor lift has no front: the two images agree over its whole box.
     corners = [_to_image(SCISSOR_LIFT, u, v) for u, v in _corners(SCISSOR_LIFT)]
     radius = _radius(SCISSOR_LIFT[2] / 2, SCISSOR_LIFT[3] / 2)
@@ -405,7 +444,9 @@ def test_the_front_edge_marks_the_forklift_front_only(outputs: dict) -> None:
     ), "a front edge was drawn on the scissor lift, whose class has no front"
 
 
-@pytest.mark.parametrize("name", ["fill", "blur", "pixelate", "labels"])
+# Label v3 is not here: its CENTER anchor is the same for a rotated box and its
+# upright bounds, so it cannot tell them apart.
+@pytest.mark.parametrize("name", ["fill", "blur", "pixelate"])
 def test_region_blocks_work_inside_the_rotated_box_only(
     outputs: dict, forklift_and_scissor_lift_image: np.ndarray, name: str
 ) -> None:
@@ -415,6 +456,10 @@ def test_region_blocks_work_inside_the_rotated_box_only(
         assert _changed_near(
             output, source, obb, 0.0, 0.0
         ), f"{name}: nothing changed at the centre of {obb}"
+    _check_forklift_interior()
+    assert _changed_near(
+        output, source, FORKLIFT, *FORKLIFT_INTERIOR
+    ), f"{name}: nothing changed inside the forklift's rotated box near its front"
     x, y, radius = _upright_corner(FORKLIFT, inset=True)
     assert np.array_equal(
         _window(output, x, y, radius), _window(source, x, y, radius)
@@ -434,6 +479,10 @@ def test_background_color_keeps_the_rotated_boxes_only(
         assert np.array_equal(
             _window(output, x, y, radius), _window(source, x, y, radius)
         ), f"the box {obb} was painted"
+    _check_forklift_interior()
+    assert not _changed_near(
+        output, source, FORKLIFT, *FORKLIFT_INTERIOR
+    ), "the forklift's rotated box was painted near its front"
     x, y, radius = _upright_corner(FORKLIFT, inset=True)
     assert (
         _window(output, x, y, radius) == BLACK_BGR
@@ -456,6 +505,10 @@ def test_model_comparison_colors_what_only_model_a_found(
     assert np.array_equal(
         _window(output, x, y, radius), _window(source, x, y, radius)
     ), "the forklift, found by both models, was painted"
+    _check_forklift_interior()
+    assert not _changed_near(
+        output, source, FORKLIFT, *FORKLIFT_INTERIOR
+    ), "the forklift, found by both models, was painted near its front"
     # Upright bounds of the forklift outside its rotated box: neither model -> background.
     x, y, radius = _upright_corner(FORKLIFT, inset=True)
     assert (
