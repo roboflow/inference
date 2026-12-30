@@ -52,7 +52,8 @@ REFERENCE = reference_image()
 LEFT = crop_of(REFERENCE, 100, 50, 200, 200)
 RIGHT = crop_of(REFERENCE, 150, 50, 200, 200)
 # The detections the crops were made from. The first box has fractional
-# coordinates: the block truncates them to the crop origin (100, 50).
+# coordinates: for upright children the block truncates them to the crop
+# origin (100, 50); for oriented children it reads the origin from the crop.
 PARENT_BOXES = [[100.4, 50.7, 300.0, 250.0], [150.0, 50.0, 350.0, 250.0]]
 
 # The box of the plan, as the model sees it in the left crop: (200, 150) of the
@@ -284,6 +285,50 @@ def test_oriented_parent_gives_the_crop_origin_of_its_upright_bounds() -> None:
         result["crop_zones"],
         [[(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)]],
         atol=1e-9,
+    )
+
+
+# The crop origin is the one the crop records, also when Dynamic Crop clipped it.
+
+
+def test_box_in_two_crops_clipped_at_the_image_edge_is_rolled_up_once() -> None:
+    # given: two parent boxes that start left of the image, at x = -50 and
+    # x = -10, as Detection Offset v2 leaves oriented boxes. Dynamic Crop cuts
+    # both crops at x = 0, and the model finds one box at (70, 100) of each.
+    parent = _parent([[-50.0, 0.0, 150.0, 200.0], [-10.0, 0.0, 190.0, 200.0]])
+    found = box(70.0, 100.0, 20.0, 10.0, 30.0)
+    children = [
+        oriented(found, image=crop_of(REFERENCE, 0, 0, 150, 200)),
+        oriented(found, image=crop_of(REFERENCE, 0, 0, 190, 200)),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children, parent=parent)
+
+    # then: one box where the model found it, not one at x = 20 and one at x = 60
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[70.0, 100.0, 20.0, 10.0, 30.0]], atol=1e-6
+    )
+
+
+def test_child_without_a_recorded_crop_origin_is_moved_as_dynamic_crop_cuts() -> None:
+    # given: a child that states no parent coordinates, as a carrier built
+    # outside the model blocks can. Its parent box starts at (-50.4, 50.7):
+    # Dynamic Crop rounds to (-50, 51) and clips to (0, 51).
+    child = oriented(box(70.0, 100.0, 20.0, 10.0, 30.0), image=LEFT)
+    header_of(child).pop("parent_coordinates")
+    if isinstance(child, sv.Detections):
+        child.data.pop("parent_coordinates")
+    else:
+        for entry in child.bboxes_metadata:
+            entry.pop("parent_coordinates")
+
+    # when
+    rolled_up = _rolled_up([child], parent=_parent([[-50.4, 50.7, 150.0, 250.0]]))
+
+    # then
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[70.0, 151.0, 20.0, 10.0, 30.0]], atol=1e-6
     )
 
 
@@ -763,6 +808,87 @@ def test_block_runs_in_a_workflow_behind_an_oriented_model_on_crops() -> None:
         [[100.0, 50.0], [300.0, 50.0], [300.0, 250.0], [100.0, 250.0]],
         [[150.0, 50.0], [350.0, 50.0], [350.0, 250.0], [150.0, 250.0]],
     ]
+
+
+CLIPPED_CROPS_WORKFLOW = {
+    "version": "1.0",
+    "inputs": [{"type": "WorkflowImage", "name": "image"}],
+    "steps": [
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "zones",
+            "images": "$inputs.image",
+            "model_id": "zones/1",
+        },
+        {
+            "type": "roboflow_core/detection_offset@v2",
+            "name": "grow",
+            "predictions": "$steps.zones.predictions",
+            "offset_width": 100,
+            "offset_height": 100,
+        },
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "crop",
+            "images": "$inputs.image",
+            "predictions": "$steps.grow.predictions",
+        },
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "model",
+            "images": "$steps.crop.crops",
+            "model_id": "forklifts/1",
+        },
+        {
+            "type": "roboflow_core/dimension_collapse@v1",
+            "name": "collapse",
+            "data": "$steps.model.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_list_rollup@v2",
+            "name": "rollup",
+            "parent_detection": "$steps.grow.predictions",
+            "child_detections": "$steps.collapse.output",
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "result",
+            "selector": "$steps.rollup.rolled_up_detections",
+        },
+    ],
+}
+
+
+def test_object_in_crops_clipped_at_the_image_edge_is_rolled_up_once() -> None:
+    # given: the first model finds two 100 x 100 px boxes around (50, 100) and
+    # (90, 100). Detection Offset v2 grows them to 200 x 200 px and does not
+    # clip them: they start at x = -50 and x = -10. Dynamic Crop cuts both
+    # crops at x = 0. The second model finds one 20 x 10 px box at (70, 100)
+    # of each crop, which is (70, 100) of the image.
+    zones = [
+        box(50.0, 100.0, 100.0, 100.0, 0.0, detection_id="zone-0"),
+        box(90.0, 100.0, 100.0, 100.0, 0.0, detection_id="zone-1"),
+    ]
+    found = box(70.0, 100.0, 20.0, 10.0, 30.0, detection_id="found")
+    model_manager = FixtureModelManager(
+        lambda width, height, index: (
+            zones if (width, height) == (WIDTH, HEIGHT) else [found]
+        )
+    )
+
+    # when
+    (result,) = run_workflow(
+        CLIPPED_CROPS_WORKFLOW,
+        {"image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)]},
+        model_manager,
+    )
+
+    # then: one object where it is in the image
+    (row,) = result["result"]["predictions"]
+    assert row["obb"] == pytest.approx([70.0, 100.0, 20.0, 10.0, np.radians(30)])
+    assert (row["class"], row["heading"], row["confidence"]) == ("forklift", True, 0.9)
 
 
 # T5: manifest.

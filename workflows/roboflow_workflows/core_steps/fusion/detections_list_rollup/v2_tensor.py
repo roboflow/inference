@@ -1375,8 +1375,8 @@ def roll_up_oriented_predictions(
 ) -> Tuple:
     """Roll oriented detections of crops up to the parent image.
 
-    Every child box is moved by the origin of its crop, the truncated top-left
-    corner of the matching parent box, as for upright boxes. Boxes of one class
+    Every child box is moved by the origin of its crop, read from its header
+    (``_crop_origin``); upright boxes keep the rule of v1. Boxes of one class
     whose rotated footprints overlap (``oriented_iou`` above zero, or at least
     ``overlap_threshold`` when that is positive) form a group, also through a
     chain of boxes. A group of one box keeps its corners, also when a
@@ -1468,9 +1468,7 @@ def roll_up_oriented_predictions(
                 )
         if len(child) == 0:
             continue
-        corners = translate_obb(
-            native_corners(child), int(crop_bbox[0]), int(crop_bbox[1])
-        )
+        corners = translate_obb(native_corners(child), *_crop_origin(child, crop_bbox))
         for row in range(len(child)):
             class_id = int(child.class_id[row])
             class_name = str(child.data["class_name"][row])
@@ -1548,6 +1546,32 @@ def roll_up_oriented_predictions(
     # The header owns the image frame: its values become the frame columns.
     result = native_obb_in_frame(result, header)
     return native_obb_to_tensor(result), crop_zones
+
+
+def _crop_origin(child: sv.Detections, crop_bbox: np.ndarray) -> Tuple[float, float]:
+    """Give the position of a crop in the image it was cut from.
+
+    The header of the child records it under ``parent_coordinates``: the block
+    that ran on the crop wrote it from the crop image. Detections Stitch reads
+    the same value. It is the position of the pixels the crop holds, so it
+    stays right when Dynamic Crop clipped a parent box that reaches outside
+    the image.
+
+    A child that records no position gets the one Dynamic Crop cuts for its
+    parent box: the top-left corner rounded to whole pixels, and not left of
+    or above the image.
+
+    Args:
+        child: Oriented detections of one crop, normalised by ``native_obb_to_sv``.
+        crop_bbox: ``xyxy`` of the parent box the crop was made from.
+
+    Returns:
+        ``(x, y)`` to add to the coordinates of the child.
+    """
+    recorded = child.metadata.get(PARENT_COORDINATES_KEY)
+    if recorded is None:
+        recorded = np.clip(np.round(crop_bbox[:2]), 0, None)
+    return float(recorded[0]), float(recorded[1])
 
 
 def _group_overlapping_oriented_boxes(
