@@ -41,11 +41,17 @@ HEIGHT_GROWTH = 2 * (OFFSET_HEIGHT // 2)
 # midpoints of the upright bounding rectangle's edges lie at least 16 px off the rotated outline of both boxes.
 EDGE_WINDOW_RADIUS = 3  # px: the window is 7 x 7 pixels
 DRAWN_EDGE_MIN_DIFFERENCE = 20.0  # mean of the largest channel difference over the window, in levels
-UNDRAWN_MAX_DIFFERENCE = 8.0
-# The label is drawn next to its box: look at the box's upright bounds grown by LABEL_MARGIN on every side.
-LABEL_MARGIN = 80  # px
+# An undrawn upright edge midpoint must stay below half of the weakest drawn rotated edge midpoint of the same box:
+# a relative check, because the output JPEG quality of the platform is configurable.
+# Label Visualization v3 (default TOP_LEFT) puts the label background above and right of the TOP_LEFT anchor of the
+# rotated box. Look at a small region there, and at the same region at the upright TOP_LEFT anchor
+# (cx - half_width, cy - half_height). The anchors are about 50 px (scissor-lift) and 121 px (forklift) apart on the
+# same row, with the upright one to the left, so the two regions do not overlap.
+LABEL_REGION_INSET = 4  # px from the anchor, right and up
+LABEL_REGION_WIDTH, LABEL_REGION_HEIGHT = 20, 12  # px; the label background is at least 2 x 10 px padding high
 LABEL_PIXEL_DIFFERENCE = 40  # levels, largest channel difference
-LABEL_MIN_PIXELS = 400
+LABEL_MIN_FRACTION = 0.5  # of the region's pixels changed at the rotated anchor
+UNDRAWN_LABEL_MAX_FRACTION = 0.05  # of the region's pixels changed at the upright anchor
 
 MODEL_INPUTS = [
     {"type": "WorkflowImage", "name": "image"},
@@ -313,6 +319,36 @@ def _upright_half_sizes(obb: List[float]) -> Tuple[float, float]:
     return (width * cos + height * sin) / 2, (width * sin + height * cos) / 2
 
 
+def _rotated_top_left_anchor(obb: List[float]) -> Tuple[float, float]:
+    """Supervision's TOP_LEFT anchor of a rotated box: the corner that is up and left on screen.
+
+    Of the two half-side vectors, the one more aligned with the x axis plays the width (pointed to +x), the other
+    the height (pointed to +y); the anchor is center - width - height.
+    """
+    cx, cy, width, height, theta = obb
+    cos, sin = math.cos(theta), math.sin(theta)
+    side_a = (width / 2 * cos, width / 2 * sin)
+    side_b = (-height / 2 * sin, height / 2 * cos)
+    along_x, along_y = (side_a, side_b) if abs(side_a[0]) >= abs(side_b[0]) else (side_b, side_a)
+    if along_x[0] < 0:
+        along_x = (-along_x[0], -along_x[1])
+    if along_y[1] < 0:
+        along_y = (-along_y[0], -along_y[1])
+    return cx - along_x[0] - along_y[0], cy - along_x[1] - along_y[1]
+
+
+def _label_fraction(difference: np.ndarray, anchor: Tuple[float, float]) -> float:
+    """Fraction of changed pixels in the region above and right of a TOP_LEFT anchor."""
+    x, y = int(round(anchor[0])), int(round(anchor[1]))
+    left = x + LABEL_REGION_INSET
+    bottom = y - LABEL_REGION_INSET
+    region = difference[
+        max(bottom - LABEL_REGION_HEIGHT, 0) : bottom,
+        max(left, 0) : left + LABEL_REGION_WIDTH,
+    ]
+    return float((region > LABEL_PIXEL_DIFFERENCE).mean())
+
+
 def _upright_edge_midpoints(obb: List[float]) -> List[Tuple[float, float]]:
     """Midpoints of the 4 edges of the upright bounding rectangle of the rotated box."""
     cx, cy = obb[:2]
@@ -354,26 +390,26 @@ def test_oriented_box_and_label_visualizations(
     for class_name, row in model_rows.items():
         obb = row["obb"]
         # Bounding Box Visualization v2 draws the rotated outline ...
-        for point in _rotated_edge_midpoints(obb):
-            assert (
-                _window_difference(boxes_drawn, point) > DRAWN_EDGE_MIN_DIFFERENCE
-            ), f"no outline of {class_name} at {point}"
+        drawn = [_window_difference(boxes_drawn, p) for p in _rotated_edge_midpoints(obb)]
+        for point, value in zip(_rotated_edge_midpoints(obb), drawn):
+            assert value > DRAWN_EDGE_MIN_DIFFERENCE, f"no outline of {class_name} at {point}"
         # ... not the upright bounding rectangle
         for point in _upright_edge_midpoints(obb):
             assert (
-                _window_difference(boxes_drawn, point) < UNDRAWN_MAX_DIFFERENCE
+                _window_difference(boxes_drawn, point) < min(drawn) / 2
             ), f"upright outline of {class_name} at {point}"
-        # Label Visualization v3 draws a label next to the box
+        # Label Visualization v3 anchors the label on the rotated box ...
+        rotated_anchor = _rotated_top_left_anchor(obb)
+        assert (
+            _label_fraction(labels_drawn, rotated_anchor) >= LABEL_MIN_FRACTION
+        ), f"no label of {class_name} at the rotated anchor {rotated_anchor}"
+        # ... not on the upright bounding rectangle
         cx, cy = obb[:2]
         half_width, half_height = _upright_half_sizes(obb)
-        top = max(int(cy - half_height) - LABEL_MARGIN, 0)
-        left = max(int(cx - half_width) - LABEL_MARGIN, 0)
-        bottom = int(cy + half_height) + LABEL_MARGIN
-        right = int(cx + half_width) + LABEL_MARGIN
-        label_pixels = int(
-            (labels_drawn[top:bottom, left:right] > LABEL_PIXEL_DIFFERENCE).sum()
-        )
-        assert label_pixels >= LABEL_MIN_PIXELS, f"no label of {class_name}"
+        upright_anchor = (cx - half_width, cy - half_height)
+        assert (
+            _label_fraction(labels_drawn, upright_anchor) <= UNDRAWN_LABEL_MAX_FRACTION
+        ), f"label of {class_name} at the upright anchor {upright_anchor}"
 
 
 @pytest.mark.flaky(retries=4, delay=1)
