@@ -71,8 +71,11 @@ _INT32_LIMIT = float(2**31 - 1)
 # Points are collinear when none lies farther from the line through the two
 # extreme points than this fraction of the distance between those two points.
 _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
-# `grow_obb`: a side shrunk to this fraction of its length, or less, is at zero.
+# `grow_obb`: a side is at zero when what is left of it is not longer than
+# this fraction of its length plus this many float64 epsilons times the largest
+# absolute coordinate of the box (the rounding error of the measured side).
 _COLLAPSED_SIDE_TOLERANCE = 1e-12
+_COLLAPSED_SIDE_COORDINATE_EPSILONS = 8.0
 
 
 def _host_float64(value: Any) -> np.ndarray:
@@ -396,10 +399,17 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
     rule applies to a quadrilateral.
 
     A side is at zero when what is left of it, ``w + dw``, is not longer than
-    1e-12 times ``w``. The side is measured in ``float64``: the measured width
-    of a turned 120 px box can be 120.00000000000003, and ``dw=-120`` would
-    otherwise leave a box 3e-14 px wide with a positive area. A side left longer
-    than that is kept as it is, however short.
+    ``1e-12 * w + 8 * eps * m``. ``eps`` is the ``float64`` epsilon (2.2e-16)
+    and ``m`` is the largest absolute coordinate of that box. The same rule
+    applies to the height. The reason: the side is measured from the corners in
+    ``float64``, and the measured length is off by up to 1.2 ``eps`` times
+    ``m`` (measured on 60,000 random boxes). The measured width of a turned
+    120 px box can be 120.00000000000003, and a 0.5 px wide box at coordinate
+    8,000 measures 0.5 plus 9e-13. Without the allowance, shrinking by the
+    exact side would leave a sliver with a positive area. The allowance grows
+    with the coordinates: it is about 1.4e-11 px at coordinate 8,000. A side
+    left shorter than the allowance collapses too. A side left longer is kept
+    as it is, however short.
 
     A non-rectangular quadrilateral is scaled about its centroid (the mean of its
     corners) instead. Its front axis is the mean of the edges
@@ -455,18 +465,33 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
         width = np.where(valid, width, 1.0)
         height = np.where(valid, height, 1.0)
         cross = np.where(valid, cross, 1.0)
-        # What is left of a side counts as zero when it is rounding error.
+        offsets = np.where(valid[:, None, None], corners, 0.0) - center[:, None, :]
+        # What is left of a side counts as zero when it is rounding error. The
+        # error of a measured side grows with the coordinates it comes from.
+        largest_coordinate = np.where(valid, np.abs(corners).max(axis=(1, 2)), 0.0)
+        coordinate_error = (
+            _COLLAPSED_SIDE_COORDINATE_EPSILONS
+            * np.finfo(np.float64).eps
+            * largest_coordinate
+        )
         left_front = width + np.where(valid, dw, 0.0)
         left_side = height + np.where(valid, dh, 0.0)
         scale_front = (
-            np.where(left_front > _COLLAPSED_SIDE_TOLERANCE * width, left_front, 0.0)
+            np.where(
+                left_front > _COLLAPSED_SIDE_TOLERANCE * width + coordinate_error,
+                left_front,
+                0.0,
+            )
             / width
         )
         scale_side = (
-            np.where(left_side > _COLLAPSED_SIDE_TOLERANCE * height, left_side, 0.0)
+            np.where(
+                left_side > _COLLAPSED_SIDE_TOLERANCE * height + coordinate_error,
+                left_side,
+                0.0,
+            )
             / height
         )
-        offsets = np.where(valid[:, None, None], corners, 0.0) - center[:, None, :]
         # Coordinates of each corner in the (front, side) basis of its own box.
         along_front = (
             offsets[..., 0] * side[:, None, 1] - offsets[..., 1] * side[:, None, 0]
@@ -514,9 +539,19 @@ def translate_obb(corners: Any, dx: Any, dy: Any) -> np.ndarray:
 def min_area_obb(corners_stack: Any) -> np.ndarray:
     """Fit the smallest rotated rectangle around a group of boxes.
 
-    The orientation comes from ``cv2.minAreaRect``. The extents are then measured
-    in ``float64`` along that orientation, so every input point lies inside the
-    result.
+    The orientation is the best of a few candidate directions. The first
+    candidate is the angle ``cv2.minAreaRect`` returns. It is computed in
+    ``float32``, so for a thin, long box it is slightly off: a 4000 x 1 px
+    rectangle got a result 1.0005 px wide. The smallest rectangle around a set
+    of points always has a side along an edge of their convex hull, so every
+    hull edge is one more candidate: ``cv2.convexHull`` (public) picks the hull
+    points, and each edge direction is computed from the ``float64`` points.
+    For every candidate the extents along it and along its normal are measured
+    in ``float64``; the candidate with the smallest area wins, and a later
+    candidate replaces an earlier one only when its area is strictly smaller.
+    Because the extents are measured on all points, every input point lies
+    inside the result. For one rectangle, alone or repeated, the area of the
+    result is within 1e-9 relative of ``width * height``.
 
     A point and collinear points are handled first, in ``float64`` and without
     ``cv2.minAreaRect`` (its ``float32`` angle would give a line a small positive
@@ -573,10 +608,7 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
         return collapsed
     origin = points.mean(axis=0)
     local = points - origin
-    # cv2.minAreaRect works in float32: centring keeps its precision for the
-    # orientation, and the extents below do not depend on it.
-    angle = np.deg2rad(cv2.minAreaRect(local.astype(np.float32))[2])
-    first = _rightward_axis(np.array([np.cos(angle), np.sin(angle)]))
+    first = _rightward_axis(_smallest_area_direction(local))
     second = _rightward_axis(np.array([-first[1], first[0]]))
     first_length, second_length = np.ptp(local @ first), np.ptp(local @ second)
     if abs(first_length - second_length) <= 1e-9 * max(first_length, second_length):
@@ -601,6 +633,35 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
             low_front * front + high_side * side,
         ]
     )
+
+
+def _smallest_area_direction(local: np.ndarray) -> np.ndarray:
+    """Pick the unit direction along which the bounding rectangle is smallest.
+
+    Candidates: the ``cv2.minAreaRect`` angle, then one direction per edge of
+    the convex hull. See ``min_area_obb``.
+    """
+    # OpenCV works in float32: centring keeps its precision. It only proposes
+    # directions and hull points; all lengths below are measured in float64.
+    local32 = local.astype(np.float32)
+    angle = np.deg2rad(cv2.minAreaRect(local32)[2])
+    candidates = [np.array([np.cos(angle), np.sin(angle)])]
+    hull = local[cv2.convexHull(local32, returnPoints=False).reshape(-1)]
+    edges = np.roll(hull, -1, axis=0) - hull
+    for edge, length in zip(edges, np.hypot(edges[:, 0], edges[:, 1])):
+        if length > 0:
+            candidates.append(edge / length)
+    best, best_area = candidates[0], None
+    # Coordinates too large to multiply give inf or NaN: the first one stays.
+    with np.errstate(over="ignore", invalid="ignore"):
+        for direction in candidates:
+            normal = np.array([-direction[1], direction[0]])
+            area = np.ptp(local @ direction) * np.ptp(local @ normal)
+            if best_area is None:
+                best_area = area
+            elif area < best_area:
+                best, best_area = direction, area
+    return best
 
 
 def _collapsed_rectangle(points: np.ndarray) -> Optional[np.ndarray]:

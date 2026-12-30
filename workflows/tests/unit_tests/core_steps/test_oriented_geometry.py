@@ -896,6 +896,110 @@ def test_grow_obb_keeps_a_side_that_does_not_reach_zero() -> None:
     ]
 
 
+def _native_box(cx: float, cy: float, width: float, height: float, degrees: float):
+    """Corners as the response parser builds them from a native OBB tuple."""
+    [row] = native_corners(
+        native_obb_from_inference(
+            {
+                "task_type": "oriented-object-detection",
+                "image": {"width": 64000, "height": 64000},
+                "class_heading": {"plane": True},
+                "predictions": [
+                    {
+                        "class": "plane",
+                        "class_id": 0,
+                        "confidence": 0.9,
+                        "heading": True,
+                        "detection_id": "a",
+                        "obb": [cx, cy, width, height, math.radians(degrees)],
+                    }
+                ],
+            }
+        )
+    )
+    return row
+
+
+@pytest.mark.parametrize(
+    "centre, width, degrees", [(8000.0, 0.5, 32.0), (4000.0, 0.1, 26.0)]
+)
+def test_grow_obb_collapses_a_thin_box_far_from_the_origin(
+    centre: float, width: float, degrees: float
+) -> None:
+    """The measured side is off by rounding that grows with the coordinates.
+
+    A tolerance relative to the side alone left these boxes about 1e-12 px wide,
+    with a positive area, so they serialized as quadrilaterals.
+    """
+    corners = _native_box(centre, centre, width, 40.0, degrees)
+
+    grown = grow_obb(corners[None], -width, 0)[0]
+
+    assert grown[0].tolist() == grown[1].tolist()
+    assert grown[3].tolist() == grown[2].tolist()
+    assert quad_area(grown[None]).tolist() == [0.0]
+    assert np.linalg.norm(grown[3] - grown[0]) == pytest.approx(40.0, abs=1e-9)
+    assert grown.mean(axis=0) == pytest.approx(np.array([centre, centre]), abs=1e-9)
+
+
+@pytest.mark.parametrize("centre", [0.0, 4000.0, 8000.0, 20000.0, -8000.0])
+@pytest.mark.parametrize("thin", [0.01, 0.1, 0.5, 40.0])
+@pytest.mark.parametrize("axis", ["width", "height", "both"])
+def test_grow_obb_collapses_a_side_shrunk_by_its_own_length_anywhere(
+    centre: float, thin: float, axis: str
+) -> None:
+    turns = [0.0, 13.0, 26.0, 32.0, 45.0, 90.0, 113.0, 169.0, 200.0, 301.0]
+    other = 0.3 if axis == "both" else 40.0
+    width, height = (other, thin) if axis == "height" else (thin, other)
+    boxes = np.array(
+        [box(centre, centre, width, height, degrees) for degrees in turns]
+        + [_native_box(centre, centre, width, height, degrees) for degrees in turns]
+    )
+    dw = -width if axis in ("width", "both") else 0.0
+    dh = -height if axis in ("height", "both") else 0.0
+
+    grown = grow_obb(boxes, dw, dh)
+
+    # Bit-for-bit: the paired corners are one point.
+    if axis in ("width", "both"):
+        assert np.array_equal(grown[:, 0], grown[:, 1])
+        assert np.array_equal(grown[:, 3], grown[:, 2])
+    if axis in ("height", "both"):
+        assert np.array_equal(grown[:, 0], grown[:, 3])
+        assert np.array_equal(grown[:, 1], grown[:, 2])
+    assert quad_area(grown).tolist() == [0.0] * len(boxes)
+    kept = obb_side_lengths(grown)
+    if axis == "width":
+        assert kept[:, 1] == pytest.approx(np.full(len(boxes), 40.0), abs=1e-9)
+    elif axis == "height":
+        assert kept[:, 0] == pytest.approx(np.full(len(boxes), 40.0), abs=1e-9)
+    assert grown.mean(axis=1) == pytest.approx(
+        np.full((len(boxes), 2), centre), abs=1e-9
+    )
+
+
+@pytest.mark.parametrize("degrees", [0.0, 32.0, 113.0, 200.0])
+@pytest.mark.parametrize("axis", ["width", "height"])
+def test_grow_obb_keeps_a_millionth_of_a_pixel_far_from_the_origin(
+    degrees: float, axis: str
+) -> None:
+    # The allowance at coordinate 8,000 is about 1.4e-11 px; 1e-6 px is a side.
+    width, height = (0.5, 40.0) if axis == "width" else (40.0, 0.5)
+    corners = np.array([box(8000, 8000, width, height, degrees)])
+    left = 1e-6
+    dw, dh = (-(0.5 - left), 0.0) if axis == "width" else (0.0, -(0.5 - left))
+
+    grown = grow_obb(corners, dw, dh)
+
+    sides = obb_side_lengths(grown)[0]
+    thin, long = (sides[0], sides[1]) if axis == "width" else (sides[1], sides[0])
+    assert thin == pytest.approx(left, rel=1e-4)
+    assert long == pytest.approx(40.0, abs=1e-9)
+    assert not np.array_equal(grown[0, 0], grown[0, 1])
+    assert not np.array_equal(grown[0, 0], grown[0, 3])
+    assert quad_area(grown)[0] == pytest.approx(40.0 * left, rel=1e-4)
+
+
 @pytest.mark.parametrize("repeated", [0, 1, 2, 3])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_grow_obb_leaves_a_box_with_a_repeated_corner_unchanged(
@@ -1104,6 +1208,87 @@ def test_min_area_obb_keeps_the_area_of_a_thin_box() -> None:
     assert quad_area(rectangle[None])[0] > 0.0
     assert obb_side_lengths(rectangle[None])[0, 1] >= 0.01 - 1e-9
     assert_corner_order(rectangle)
+
+
+def assert_points_inside(rectangle: np.ndarray, points: np.ndarray) -> None:
+    """Every point lies inside the rectangle, to within 1e-8 px."""
+    width, height = obb_side_lengths(rectangle[None])[0]
+    front = (rectangle[1] - rectangle[0]) / width
+    side = (rectangle[3] - rectangle[0]) / height
+    offsets = points.reshape(-1, 2) - rectangle[0]
+    along_front, along_side = offsets @ front, offsets @ side
+    assert along_front.min() >= -1e-8 and along_front.max() <= width + 1e-8
+    assert along_side.min() >= -1e-8 and along_side.max() <= height + 1e-8
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+def test_min_area_obb_of_a_thin_long_rectangle_is_not_wider_than_it(
+    copies: int,
+) -> None:
+    """The float32 angle of ``cv2.minAreaRect`` gave this box an area of 4002.13."""
+    members = np.array([box(2100, 500, 4000, 1, 169)] * copies)
+
+    rectangle = min_area_obb(members)
+
+    assert quad_area(rectangle[None])[0] == pytest.approx(4000.0, rel=1e-9)
+    assert obb_side_lengths(rectangle[None])[0] == pytest.approx(
+        np.array([4000.0, 1.0]), rel=1e-9
+    )
+    assert_corner_order(rectangle)
+    assert_points_inside(rectangle, members)
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+@pytest.mark.parametrize(
+    "width, height",
+    [
+        (1.0, 1.0),
+        (2.0, 1.0),
+        (40.0, 1.0),
+        (400.0, 1.0),
+        (4000.0, 1.0),
+        (1.0, 4000.0),
+        (2000.0, 0.5),
+        (120.0, 40.0),
+    ],
+)
+@pytest.mark.parametrize("degrees", [0.0, 30.0, 45.0, 90.0, 113.0, 169.0, -60.0])
+def test_min_area_obb_of_one_rectangle_has_the_area_of_that_rectangle(
+    copies: int, width: float, height: float, degrees: float
+) -> None:
+    for cx, cy in ((2100.0, 500.0), (0.0, 0.0), (-3000.0, 7000.0)):
+        members = np.array([box(cx, cy, width, height, degrees)] * copies)
+
+        rectangle = min_area_obb(members)
+
+        assert quad_area(rectangle[None])[0] == pytest.approx(width * height, rel=1e-9)
+        assert sorted(obb_side_lengths(rectangle[None])[0]) == pytest.approx(
+            sorted([width, height]), rel=1e-9
+        )
+        assert_corner_order(rectangle)
+        assert_points_inside(rectangle, members)
+
+
+def test_min_area_obb_of_a_group_contains_every_member_point() -> None:
+    generator = np.random.default_rng(29)
+    for _ in range(300):
+        members = np.array(
+            [
+                box(
+                    generator.uniform(-4000, 4000),
+                    generator.uniform(-4000, 4000),
+                    generator.uniform(0.5, 3000),
+                    generator.uniform(0.5, 60),
+                    generator.uniform(-180, 180),
+                )
+                for _ in range(generator.integers(1, 6))
+            ]
+        )
+
+        rectangle = min_area_obb(members)
+
+        assert_corner_order(rectangle)
+        assert_points_inside(rectangle, members)
 
 
 @pytest.mark.parametrize(
