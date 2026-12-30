@@ -891,6 +891,100 @@ def test_object_in_crops_clipped_at_the_image_edge_is_rolled_up_once() -> None:
     assert (row["class"], row["heading"], row["confidence"]) == ("forklift", True, 0.9)
 
 
+NESTED_CROPS_WORKFLOW = {
+    "version": "1.0",
+    "inputs": [{"type": "WorkflowImage", "name": "image"}],
+    "steps": [
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "outer",
+            "images": "$inputs.image",
+            "model_id": "outer/1",
+        },
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "outer_crop",
+            "images": "$inputs.image",
+            "predictions": "$steps.outer.predictions",
+        },
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "inner",
+            "images": "$steps.outer_crop.crops",
+            "model_id": "inner/1",
+        },
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "inner_crop",
+            "images": "$steps.outer_crop.crops",
+            "predictions": "$steps.inner.predictions",
+        },
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "model",
+            "images": "$steps.inner_crop.crops",
+            "model_id": "forklifts/1",
+        },
+        {
+            "type": "roboflow_core/dimension_collapse@v1",
+            "name": "inner_collapse",
+            "data": "$steps.model.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_list_rollup@v2",
+            "name": "inner_rollup",
+            "parent_detection": "$steps.inner.predictions",
+            "child_detections": "$steps.inner_collapse.output",
+        },
+        {
+            "type": "roboflow_core/dimension_collapse@v1",
+            "name": "outer_collapse",
+            "data": "$steps.inner_rollup.rolled_up_detections",
+        },
+        {
+            "type": "roboflow_core/detections_list_rollup@v2",
+            "name": "outer_rollup",
+            "parent_detection": "$steps.outer.predictions",
+            "child_detections": "$steps.outer_collapse.output",
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "result",
+            "selector": "$steps.outer_rollup.rolled_up_detections",
+        },
+    ],
+}
+
+
+def test_object_in_a_crop_of_a_crop_is_rolled_up_twice_into_the_image() -> None:
+    # given: the first model finds a 200 x 200 px box at (100, 50) of the
+    # image. The second model finds a 100 x 100 px box at (20, 30) of that
+    # crop. The third model finds a 20 x 10 px box at (40, 50) of the inner
+    # crop. That is (60, 80) of the outer crop and (160, 130) of the image.
+    answers = {
+        (WIDTH, HEIGHT): box(200.0, 150.0, 200.0, 200.0, 0.0, detection_id="outer"),
+        (200, 200): box(70.0, 80.0, 100.0, 100.0, 0.0, detection_id="inner"),
+        (100, 100): box(40.0, 50.0, 20.0, 10.0, 30.0, detection_id="found"),
+    }
+    model_manager = FixtureModelManager(
+        lambda width, height, index: [answers[(width, height)]]
+    )
+
+    # when: the inner Roll-Up moves the box to the outer crop, the outer
+    # Roll-Up moves its output to the image
+    (result,) = run_workflow(
+        NESTED_CROPS_WORKFLOW,
+        {"image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)]},
+        model_manager,
+    )
+
+    # then
+    (row,) = result["result"]["predictions"]
+    assert row["obb"] == pytest.approx([160.0, 130.0, 20.0, 10.0, np.radians(30)])
+
+
 # T5: manifest.
 
 

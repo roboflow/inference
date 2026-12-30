@@ -26,8 +26,10 @@ from roboflow_workflows.execution_engine.constants import (
     INFERENCE_ID_KEY,
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
+    PARENT_ID_KEY,
     PREDICTION_TYPE_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
+    ROOT_PARENT_ID_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import (
@@ -1275,7 +1277,9 @@ def _crop_origin(child: sv.Detections, crop_bbox: np.ndarray) -> Tuple[float, fl
 
     A child that records no position gets the one Dynamic Crop cuts for its
     parent box: the top-left corner rounded to whole pixels, and not left of
-    or above the image.
+    or above the image. A header whose parent is its root image (for example
+    a Roll-Up output, which is moved to the root) records no crop origin, so
+    the parent box gives it.
 
     Args:
         child: Oriented detections of one crop, normalised by ``native_obb_to_sv``.
@@ -1285,7 +1289,9 @@ def _crop_origin(child: sv.Detections, crop_bbox: np.ndarray) -> Tuple[float, fl
         ``(x, y)`` to add to the coordinates of the child.
     """
     recorded = child.metadata.get(PARENT_COORDINATES_KEY)
-    if recorded is None:
+    if recorded is None or child.metadata.get(PARENT_ID_KEY) == child.metadata.get(
+        ROOT_PARENT_ID_KEY
+    ):
         recorded = np.clip(np.round(crop_bbox[:2]), 0, None)
     return float(recorded[0]), float(recorded[1])
 
