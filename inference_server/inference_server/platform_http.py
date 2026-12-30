@@ -27,6 +27,7 @@ from inference_server.legacy.errors import (
     LegacyHTTPError,
     redact_text,
 )
+from inference_server.workflow_credentials import is_workflow_grant
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ _sleep = time.sleep
 
 
 def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
+    if any(name == "api_key" and is_workflow_grant(value) for name, value in params):
+        raise LegacyHTTPError(403, "Workflow credential cannot be sent in a URL")
     if not params:
         return url
 

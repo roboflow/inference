@@ -2904,6 +2904,7 @@ def direct_workflow_usage(monkeypatch):
     from inference.usage_tracking import collector
 
     monkeypatch.setattr(collector, "API_BASE_URL", "https://api.example")
+    monkeypatch.setattr(collector, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
     settings = http_api.usage_collector._settings
     monkeypatch.setattr(
         settings, "api_usage_endpoint_url", "https://api.example/usage/inference"
@@ -2955,6 +2956,17 @@ def _dispatch_approval(**changes):
             **changes,
         },
     }
+
+
+@pytest.mark.parametrize("proof", [None, "  ", "invalid\nheader", " padded "])
+def test_delegated_worker_needs_reporting_proof(
+    monkeypatch, direct_workflow_usage, proof
+):
+    from inference.usage_tracking import collector
+
+    assert http_api.usage_collector.can_report_workflow_usage()
+    monkeypatch.setattr(collector, "ROBOFLOW_INTERNAL_SERVICE_SECRET", proof)
+    assert not http_api.usage_collector.can_report_workflow_usage()
 
 
 def test_serverless_dispatch_rechecks_each_workflow_execution(serverless_dispatch):

@@ -26,6 +26,7 @@ from inference.core.exceptions import (
     PaymentRequiredError,
     RetryRequestError,
     RoboflowAPIConnectionError,
+    RoboflowAPIForbiddenError,
     RoboflowAPIIAlreadyAnnotatedError,
     RoboflowAPIIAnnotationRejectionError,
     RoboflowAPIImageUploadRejectionError,
@@ -6365,6 +6366,22 @@ async def test_get_roboflow_workspace_async_direct_when_no_secure_gateway() -> N
         assert result == "my_workspace"
         called_urls = [str(k[1]) for k in request_mock.requests.keys()]
         assert all("proxy" not in u for u in called_urls)
+
+
+def test_workflow_grant_never_enters_metadata_query(requests_mock: Mocker) -> None:
+    requests_mock.post(ANY, json={})
+    with pytest.raises(RoboflowAPIForbiddenError):
+        add_custom_metadata("wfgr_scoped", "workspace", ["item"], "field", "value")
+    assert not requests_mock.called
+
+
+def test_workflow_grant_never_enters_upload_query(requests_mock: Mocker) -> None:
+    requests_mock.post(ANY, json={"success": True, "id": "upload"})
+    with pytest.raises(RoboflowAPIForbiddenError):
+        roboflow_api.register_image_at_roboflow(
+            "wfgr_scoped", "dataset", "image", b"data", "batch"
+        )
+    assert not requests_mock.called
 
 
 @mock.patch.object(url_utils, "SECURE_GATEWAY", None)

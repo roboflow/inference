@@ -45,6 +45,7 @@ from inference.core.logger import logger
 from inference.core.roboflow_api import (
     assume_identity_authorised_workspace_db_id,
     build_roboflow_api_headers,
+    sendable_service_secret,
 )
 from inference.core.version import __version__ as inference_version
 from inference.core.workflow_credentials import (
@@ -276,9 +277,13 @@ class UsageCollector:
         """Check direct delivery before admitting a billable workflow.
 
         Returns:
-            Whether the queue can reach Redis or the direct sender accepts grants.
+            Whether the worker has a reporting secret and an available destination.
             Optional plan metadata is checked separately by the quota watchdog.
         """
+        # Workers can be deployed separately from the server that approved the run.
+        proof = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+        if OFFLINE_MODE or not proof or proof != ROBOFLOW_INTERNAL_SERVICE_SECRET:
+            return False
         if isinstance(self._queue, RedisQueue):
             return self._queue.is_available()
         return direct_workflow_endpoint(

@@ -177,8 +177,15 @@ class UsageCollector:
         """Check the selected queue, including fallback to in-memory delivery.
 
         Returns:
-            Whether the active Redis client answers or the direct endpoint accepts grants.
+            Whether this worker has a reporting secret and an available destination.
         """
+        proof = platform_http.sendable_internal_service_secret()
+        if (
+            configuration.LEGACY_OFFLINE_MODE
+            or not proof
+            or proof != configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+        ):
+            return False
         if isinstance(self._delivery.queue, RedisQueue):
             return self._delivery.queue.is_available()
         return direct_workflow_endpoint(

@@ -170,7 +170,13 @@ def run_modal_session(
         timeout_seconds=WEBRTC_MODAL_WATCHDOG_TIMEMOUT,
         workspace_id=getattr(webrtc_request, "workspace_id", None),
         session_id=getattr(webrtc_request, "session_id", None),
-        heartbeat_url=WEBRTC_SESSION_HEARTBEAT_URL,
+        # The worker may still have a callback URL when workspace quotas are off.
+        # Delegated sessions use the local watchdog and plan checks only.
+        heartbeat_url=(
+            None
+            if (webrtc_request.api_key or "").startswith("wfgr_")
+            else WEBRTC_SESSION_HEARTBEAT_URL
+        ),
     )
 
     try:

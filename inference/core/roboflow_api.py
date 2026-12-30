@@ -2371,6 +2371,8 @@ def _url_for_safe_logging(url: str) -> str:
 
 
 def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
+    if any(name == "api_key" and is_workflow_grant(value) for name, value in params):
+        raise RoboflowAPIForbiddenError("Workflow credential cannot be sent in a URL")
     if len(params) == 0:
         return url
     params_chunks = [

@@ -539,20 +539,35 @@ def test_modal_worker_checks_its_own_usage_destination_before_startup():
     run.assert_not_called()
 
 
-def test_cpu_worker_checks_its_own_usage_destination_before_startup(monkeypatch):
+@pytest.mark.parametrize(
+    ("delegated", "available"),
+    [(False, False), (False, True), (True, False), (True, True)],
+)
+def test_cpu_worker_checks_its_own_usage_destination_before_startup(
+    monkeypatch, delegated, available
+):
     from inference.core.interfaces.webrtc_worker import cpu
     from inference.usage_tracking.collector import usage_collector
 
-    run = MagicMock()
+    run = AsyncMock()
+    probe = MagicMock(return_value=available)
+    monkeypatch.setattr(cpu, "_add_browser_addresses", AsyncMock(return_value="offer"))
     monkeypatch.setattr(cpu, "init_rtc_peer_connection_with_loop", run)
     monkeypatch.setattr(cpu, "Watchdog", MagicMock())
     monkeypatch.setattr(cpu.os, "_exit", MagicMock())
-    monkeypatch.setattr(usage_collector, "can_report_workflow_usage", lambda: False)
+    monkeypatch.setattr(usage_collector, "can_report_workflow_usage", probe)
     request = _request()
-    request.api_key = "wfgr_example"
-    assert request.bind_workflow_grant(4_000_000_000)
+    if delegated:
+        request.api_key = "wfgr_example"
+        assert request.bind_workflow_grant(4_000_000_000)
     pipe = MagicMock()
     cpu.rtc_peer_connection_process(webrtc_request=request, answer_conn=pipe)
+    assert probe.call_count == int(delegated)
+    if not delegated or available:
+        run.assert_awaited_once()
+        assert run.await_args.kwargs["webrtc_request"] is request
+        pipe.send.assert_not_called()
+        return
     pipe.send.assert_called_once_with(
         WebRTCWorkerResult(
             exception_type="WorkflowUsageReportingUnavailable",

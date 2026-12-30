@@ -893,6 +893,14 @@ def dispatcher(monkeypatch, client):
     monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
 
 
+@pytest.mark.parametrize("proof", [None, "  ", "invalid\nheader", " padded "])
+def test_delegated_worker_needs_reporting_proof(client, dispatcher, monkeypatch, proof):
+    collector = client.app.state.usage_collector
+    assert collector.can_report_workflow_usage()
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", proof)
+    assert not collector.can_report_workflow_usage()
+
+
 def test_dispatch_rechecks_after_success_denial_and_expiry(
     client, platform, dispatcher, monkeypatch
 ):

@@ -82,15 +82,12 @@ if ROBOFLOW_REGION not in {region for region, _ in _ROBOFLOW_API_HOSTS}:
         "Supported regions: eu, us.",
     )
     ROBOFLOW_REGION = "us"
-ROBOFLOW_API_HOST = os.getenv(
-    "ROBOFLOW_API_HOST",
-    _ROBOFLOW_API_HOSTS[
-        (
-            ROBOFLOW_REGION,
-            "prod" if ROBOFLOW_ENVIRONMENT.lower() == "prod" else "staging",
-        )
-    ],
-)
+_REGIONAL_API_HOST = _ROBOFLOW_API_HOSTS[
+    (ROBOFLOW_REGION, "prod" if ROBOFLOW_ENVIRONMENT.lower() == "prod" else "staging")
+]
+ROBOFLOW_API_HOST = os.getenv("ROBOFLOW_API_HOST", _REGIONAL_API_HOST)
+# A separate weights host is not the authority that approved a delegated run.
+WORKFLOW_API_BASE_URL = os.getenv("API_BASE_URL", _REGIONAL_API_HOST)
 _legacy_license_server = os.getenv("LICENSE_SERVER")
 # Bare hosts use HTTPS with a migration warning; explicit HTTP is loopback-only.
 SECURE_GATEWAY = os.getenv("SECURE_GATEWAY") or _legacy_license_server or None

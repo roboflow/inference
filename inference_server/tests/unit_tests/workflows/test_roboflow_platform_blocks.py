@@ -312,6 +312,22 @@ def test_workflow_grant_refuses_untrusted_platform_request(monkeypatch, settings
         assert not calls.called
 
 
+def test_workflow_grant_never_enters_metadata_query():
+    with requests_mock.Mocker() as calls:
+        calls.post(requests_mock.ANY, json={})
+        with pytest.raises(host.LegacyHTTPError) as exc:
+            host.PLATFORM_CLIENT.add_custom_metadata(
+                "wfgr_scoped", "workspace", ["item"], "field", "value"
+            )
+        assert exc.value.status_code == 403
+        with pytest.raises(host.LegacyHTTPError) as exc:
+            host.PLATFORM_CLIENT.register_image_at_roboflow(
+                "wfgr_scoped", "dataset", "item", b"data", "batch"
+            )
+        assert exc.value.status_code == 403
+        assert not calls.called
+
+
 def test_workflow_grant_never_uses_gateway(monkeypatch):
     monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)
     monkeypatch.setattr(

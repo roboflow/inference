@@ -6,6 +6,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ### Fixed
 
+- Delegated Modal sessions keep their local watchdog and plan checks without
+  sending credentials to workspace quota callbacks.
 - Delegated WebRTC sessions stop at the earlier of the processing limit and the
   authorization deadline, even when idle. If the deadline interrupts setup
   or answer delivery, workers try to report expiration for up to one second.

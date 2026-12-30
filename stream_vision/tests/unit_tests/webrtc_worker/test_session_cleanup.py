@@ -215,6 +215,58 @@ def test_worker_requires_live_issuer_deadline_before_building_pipeline(
     host.init_workflow_pipeline.assert_not_called()
 
 
+@pytest.mark.parametrize("delegated", [True, False])
+def test_modal_session_only_sends_quota_callbacks_for_ordinary_keys(
+    monkeypatch, delegated
+):
+    from streamvision.webrtc_worker import modal_session, watchdog
+    from streamvision.webrtc_worker.entities import WebRTCWorkerRequest
+
+    host = MagicMock()
+    host.wrap_url.side_effect = lambda url: url
+    post = MagicMock()
+    post.return_value.status_code = 200
+    callback = "https://worker.example/session"
+    monkeypatch.setattr(modal_session, "WEBRTC_SESSION_HEARTBEAT_URL", callback)
+    monkeypatch.setattr(modal_session, "get_webrtc_worker_host", lambda: host)
+    monkeypatch.setattr(watchdog, "get_webrtc_worker_host", lambda: host)
+    monkeypatch.setattr(watchdog, "OFFLINE_MODE", False)
+    monkeypatch.setattr(watchdog.requests, "post", post)
+
+    async def process(watchdog, **kwargs):
+        watchdog._send_session_heartbeat()
+        watchdog.heartbeat()
+
+    monkeypatch.setattr(modal_session, "run_rtc_peer_connection_with_watchdog", process)
+    request = WebRTCWorkerRequest(
+        api_key="wfgr_scoped" if delegated else "ordinary",
+        workspace_id="workspace",
+        session_id="session",
+        workflow_configuration={
+            "type": "WorkflowConfiguration",
+            "workspace_name": "workspace",
+            "workflow_id": "workflow",
+        },
+        webrtc_offer={"type": "offer", "sdp": "v=0"},
+    )
+    if delegated:
+        assert request.bind_workflow_grant(int(time.time()) + 60)
+    modal_session.run_modal_session(
+        request,
+        MagicMock(),
+        workflow_id="workflow",
+        model_manager=None,
+        cold_start=False,
+        function_call_number_on_container=1,
+        container_startup_time_seconds=0,
+    )
+    assert [call.args[0] for call in post.call_args_list] == (
+        [] if delegated else [callback, callback + "/end"]
+    )
+    host.record_session_usage.assert_called_once()
+    host.push_usage_payloads.assert_called_once()
+
+
 def test_cancelled_frame_finishes_before_workflow_executors_are_joined(monkeypatch):
     async def run():
         started = asyncio.Event()
