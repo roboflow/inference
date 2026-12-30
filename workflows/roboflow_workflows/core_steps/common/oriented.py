@@ -197,11 +197,13 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
-            # One value per row, as ordinary detection blocks keep it. A carrier
-            # built elsewhere can lack this column. `_native_obb_to_sv` adds a
-            # missing column, which covers Detections Combine and workflow
-            # inputs. A block that calls `sv.Detections.merge` directly on
-            # carriers (Detections Stitch v1 and Detections Consensus v1 in
+            # One value per row, as ordinary detection blocks keep it in NumPy
+            # mode. A tensor carrier states the type once, in its header, and
+            # its rows do not repeat this value (`native_obb_to_tensor`). A
+            # carrier built elsewhere can lack this column. `_native_obb_to_sv`
+            # adds a missing column, which covers Detections Combine and
+            # workflow inputs. A block that calls `sv.Detections.merge` directly
+            # on carriers (Detections Stitch v1 and Detections Consensus v1 in
             # NumPy mode) still needs both carriers to state the type.
             PREDICTION_TYPE_KEY: np.asarray(
                 [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
@@ -342,6 +344,15 @@ def serialise_native_obb(detections):
 def deserialize_native_obb(parameter, detections):
     """Deserialize a native Workflow input.
 
+    ``prediction_type`` in the result: a NumPy carrier states the type in its
+    data column, one value per row, and its header has no such key. Only tensor
+    carriers hold a header copy of the oriented value. That copy is dropped when
+    a tensor carrier becomes a NumPy carrier here, so two such inputs have equal
+    header keys and ``sv.Detections.merge`` accepts them whether or not each
+    tensor header had the key. A header that states another value (a tensor
+    carrier from before this key existed can say ``object-detection``) keeps
+    it.
+
     Args:
         parameter: Workflow parameter name.
         detections: Native response dict or supervision transport.
@@ -381,6 +392,9 @@ def deserialize_native_obb(parameter, detections):
     serialise_native_obb(result)
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         result = native_obb_to_tensor(result)
+    elif result.metadata.get(PREDICTION_TYPE_KEY) == NATIVE_OBB_PREDICTION_TYPE:
+        # The header copy of a tensor carrier; the data column states the type.
+        del result.metadata[PREDICTION_TYPE_KEY]
     return result
 
 
@@ -420,6 +434,13 @@ def native_obb_to_tensor(detections):
         holds is kept, whatever it is (a carrier from before this key existed
         can state ``object-detection``); the native OBB value is only filled in
         where the header has no such key.
+
+        The rows do not repeat the native OBB value: a tensor carrier states
+        the type once, in the header, as ordinary tensor detections do. A
+        per-row ``prediction_type`` would outrank the header where a tensor
+        carrier is converted for a custom Python block, so a carrier whose
+        header says ``object-detection`` would show another type there. A row
+        value that differs from the native OBB value is copied as it is.
     """
     import torch
 
@@ -438,7 +459,11 @@ def native_obb_to_tensor(detections):
         else {}
     )
     entries = [
-        {key: value[i] for key, value in detections.data.items()}
+        {
+            key: value[i]
+            for key, value in detections.data.items()
+            if key != PREDICTION_TYPE_KEY or value[i] != NATIVE_OBB_PREDICTION_TYPE
+        }
         for i in range(len(detections))
     ]
     result = Detections(
@@ -464,6 +489,10 @@ def _native_obb_to_sv(detections):
     in NumPy mode; a row entry and the header in tensor mode). The native OBB
     value is only filled in where none is stated. A stated value is never
     overwritten, so a carrier from before this key existed keeps what it says.
+    The rows of a tensor carrier normally state no type (``native_obb_to_tensor``
+    leaves the native OBB value out of them), so the column of the result holds
+    the native OBB value for them, whatever the tensor header says. The header
+    is copied as it is.
 
     Args:
         detections: Native oriented detections, as ``sv.Detections`` or as

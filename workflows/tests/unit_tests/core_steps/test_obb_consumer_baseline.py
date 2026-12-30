@@ -1232,12 +1232,10 @@ def test_the_tilted_box_fixture(rows) -> None:
     assert ORIENTED_PREDICTION_TYPE not in json.dumps(
         [_stated_prediction_types(twin), sorted(_field_names(twin))]
     )
-    # The oriented input states its own type in the same places.
+    # The oriented input states its own type in the same places: once in the
+    # header of a tensor carrier, once per row of a NumPy carrier.
     assert _stated_prediction_types(oriented) == (
-        {
-            "header": ORIENTED_PREDICTION_TYPE,
-            "rows": [ORIENTED_PREDICTION_TYPE] * len(rows),
-        }
+        {"header": ORIENTED_PREDICTION_TYPE, "rows": None}
         if TENSOR
         else {"header": None, "rows": [ORIENTED_PREDICTION_TYPE] * len(rows)}
     )
