@@ -10,7 +10,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     PredictionsVisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -220,6 +223,8 @@ class ModelComparisonVisualizationBlockV1(PredictionsVisualizationBlock):
         opacity: Optional[float],
         copy_image: bool,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         annotator = self.getAnnotator(
             color_a=color_a,
             color_b=color_b,
