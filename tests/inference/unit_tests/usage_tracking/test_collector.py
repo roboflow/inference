@@ -2858,6 +2858,20 @@ def _payload_helpers_warnings():
         payload_logger.setLevel(previous_level)
 
 
+def _usage_endpoint_response(status_code, *, headers, body=None):
+    """Response of the usage endpoint carrying the request as it was sent."""
+    if body is None:
+        body = {"error": {"message": "refused", "type": "OAuthException"}}
+    response = requests.Response()
+    response.status_code = status_code
+    response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    response.request = requests.Request(
+        "POST", "https://example.com/usage", headers=headers
+    ).prepare()
+
+    return response
+
+
 @mock.patch("inference.usage_tracking.payload_helpers.requests.post")
 def test_send_usage_payload_settles_rows_whose_api_key_is_rejected(post_mock):
     def make_payload():
@@ -2872,13 +2886,10 @@ def test_send_usage_payload_settles_rows_whose_api_key_is_rejected(post_mock):
             for hash_ in ("revoked_hash", "transient_hash")
         }
 
-    responses = {
-        "revoked-api-key": mock.MagicMock(status_code=401),
-        "transient-api-key": mock.MagicMock(status_code=503),
-    }
-    post_mock.side_effect = lambda *args, headers, **kwargs: responses[
-        headers["Authorization"].removeprefix("Bearer ")
-    ]
+    statuses = {"revoked-api-key": 401, "transient-api-key": 503}
+    post_mock.side_effect = lambda *args, headers, **kwargs: _usage_endpoint_response(
+        statuses[headers["Authorization"].removeprefix("Bearer ")], headers=headers
+    )
 
     with _payload_helpers_warnings() as warnings:
         failed_hashes = send_usage_payload(
@@ -2902,9 +2913,19 @@ def test_send_usage_payload_settles_rows_whose_api_key_is_rejected(post_mock):
     assert "transient-api-key" not in message
 
 
+@pytest.mark.parametrize(
+    "extra_headers",
+    [
+        {"X-External-Usage-Reporter-Access-Token": "stale-token"},
+        {"X-Assume-Identity-Access-Token": "stale-token"},
+        {"Authorization": "Bearer gateway-token"},
+        {"authorization": "Bearer gateway-token"},
+    ],
+)
 @mock.patch("inference.usage_tracking.payload_helpers.requests.post")
-def test_send_usage_payload_retries_401_when_a_service_credential_was_sent(
+def test_send_usage_payload_retries_401_when_another_credential_was_sent(
     post_mock,
+    extra_headers,
 ):
     payload = {
         "fake_hash": {
@@ -2915,14 +2936,16 @@ def test_send_usage_payload_retries_401_when_a_service_credential_was_sent(
             }
         }
     }
-    post_mock.return_value.status_code = 401
+    post_mock.side_effect = lambda *args, headers, **kwargs: _usage_endpoint_response(
+        401, headers=headers
+    )
 
     with _payload_helpers_warnings() as warnings:
         failed_hashes = send_usage_payload(
             payload=payload,
             api_usage_endpoint_url="https://example.com/usage",
             hashes_to_api_keys={"fake_hash": "fake-api-key"},
-            extra_headers={"X-External-Usage-Reporter-Access-Token": "stale-token"},
+            extra_headers=extra_headers,
         )
 
     assert failed_hashes == {"fake_hash"}
@@ -2955,7 +2978,7 @@ def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures
 
     def post(*args, headers, **kwargs):
         api_key = headers["Authorization"].removeprefix("Bearer ")
-        return mock.MagicMock(status_code=statuses[api_key])
+        return _usage_endpoint_response(statuses[api_key], headers=headers)
 
     # when
     with mock.patch(
@@ -3544,7 +3567,7 @@ def test_flush_keeps_persisted_usage_until_its_api_key_is_seen_again(
 
     def post(*args, headers, **kwargs):
         is_known_key = headers["Authorization"] == "Bearer valid-api-key"
-        return mock.MagicMock(status_code=200 if is_known_key else 401)
+        return _usage_endpoint_response(200 if is_known_key else 401, headers=headers)
 
     with mock.patch.object(
         collector, "_api_keys_hashing_enabled", True

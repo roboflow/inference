@@ -1,7 +1,7 @@
 import hashlib
 import logging
 import os
-from typing import Any, DefaultDict, Dict, List, Optional, Set, Union
+from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Set, Union
 
 import requests
 
@@ -284,7 +284,9 @@ def send_usage_payload(
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)
             continue
-        if response.status_code == 401 and _api_key_is_only_credential(extra_headers):
+        if response.status_code == 401 and _api_key_is_only_credential(
+            response.request.headers, api_key=api_key
+        ):
             # The key itself is unknown, revoked or disabled. Re-sending these
             # rows under it can never succeed, so settle them instead of
             # re-enqueuing them on every flush for the life of the process.
@@ -301,8 +303,20 @@ def send_usage_payload(
     return api_keys_hashes_failed
 
 
-def _api_key_is_only_credential(headers: Dict[str, str]) -> bool:
-    return not any(name.lower() in SERVICE_CREDENTIAL_HEADERS for name in headers)
+def _api_key_is_only_credential(
+    sent_headers: Mapping[str, str], *, api_key: str
+) -> bool:
+    # Reads the headers of the request as it was sent: an Authorization header
+    # from ROBOFLOW_API_EXTRA_HEADERS replaces the one built from the API key,
+    # and a 401 is then about that credential.
+    if sent_headers.get("Authorization") != f"Bearer {api_key}":
+        return False
+
+    has_service_credential = any(
+        name.lower() in SERVICE_CREDENTIAL_HEADERS for name in sent_headers
+    )
+
+    return not has_service_credential
 
 
 def sha256_hash(payload: str, length=5):
