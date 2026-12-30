@@ -16,6 +16,39 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- New versions of ten blocks accept oriented detections (the output of the
+  Oriented Object Detection Model) and work on the rotated box instead of its
+  upright bounds. A box that a perspective correction turned into a
+  quadrilateral is handled as that quadrilateral. For every other kind of
+  prediction a new version gives the same result as the version before it.
+  The earlier versions stay available and unchanged, and the type names
+  without a version (for example `BoundingBoxVisualization`) still select
+  version 1.
+  - `roboflow_core/bounding_box_visualization@v2` draws the outline of the
+    rotated box. The new `front_edge` option (on by default) draws the front
+    edge of every box whose class has a front three times as thick as the
+    outline, in the color of the box. `roundness` does not apply to oriented
+    boxes.
+  - `roboflow_core/color_visualization@v2`, `roboflow_core/blur_visualization@v2`
+    and `roboflow_core/pixelate_visualization@v2` fill, blur and pixelate the
+    inside of the rotated box.
+  - `roboflow_core/background_color_visualization@v2` keeps the rotated box
+    clear and covers the rest.
+  - `roboflow_core/model_comparison_visualization@v2` compares rotated boxes.
+    Each of its two inputs can be oriented or not.
+  - `roboflow_core/corner_visualization@v2` puts its markers on the four
+    corners of the rotated box, along the edges of the box.
+  - `roboflow_core/label_visualization@v3` and
+    `roboflow_core/rich_label_visualization@v2`: the "Dimensions" text shows
+    the center and the two sides of the rotated box, where the versions
+    before showed the size of the upright bounds. The "Area" text is the area
+    of the rotated box and the label is anchored on the rotated box, as in
+    the versions before. `CENTER_OF_MASS` still needs a mask.
+  - `roboflow_core/stability_ai_inpainting@v2` accepts oriented detections
+    in `segmentation_mask` and inpaints the rotated boxes.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object

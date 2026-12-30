@@ -2,7 +2,12 @@
 
 from typing import Any, List
 
+import numpy as np
 import supervision as sv
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    obb_side_lengths,
+    quad_area,
+)
 from roboflow_workflows.execution_engine.constants import (
     AREA_CONVERTED_KEY_IN_SV_DETECTIONS,
     AREA_KEY_IN_SV_DETECTIONS,
@@ -79,6 +84,52 @@ def build_detection_labels(predictions: sv.Detections, text: str) -> Any:
         return [str(d) if d else "" for d in predictions[text]]
     except Exception as error:
         raise ValueError(f"Invalid text type: {text}") from error
+
+
+def _whole_number(value: float) -> int:
+    """Drop the fraction of a number, after rounding it to six decimals.
+
+    ``build_detection_labels`` drops the fraction too. The rounding makes a
+    side of 120 px that is measured as 119.99999999999999 on a rotated box
+    read 120.
+    """
+    return int(round(float(value), 6))
+
+
+def build_oriented_detection_labels(
+    predictions: sv.Detections, text: str, corners: np.ndarray
+) -> Any:
+    """Build per-detection label strings for oriented detections.
+
+    "Dimensions" and "Area" describe the oriented box, not its upright bounds:
+
+    * "Dimensions": the center of the box (the mean of its four corners) and
+      its two sides, as ``center_x, center_y widthxheight``. The width is the
+      length of the edge corner 0 to corner 1 (the front axis), the height the
+      length of the edge corner 0 to corner 3. A quadrilateral left by a
+      perspective correction is described by the same two edges.
+    * "Area": the area enclosed by the four corners.
+
+    Every other text option gives what ``build_detection_labels`` gives.
+
+    Args:
+        predictions: Oriented detections as ``sv.Detections``.
+        text: The text option of the label blocks.
+        corners: Ordered corners of the detections, of shape ``(N, 4, 2)``.
+
+    Returns:
+        One label per detection.
+    """
+    if text == "Dimensions":
+        centers = np.asarray(corners, dtype=np.float64).reshape(-1, 4, 2).mean(axis=1)
+        return [
+            f"{_whole_number(cx)}, {_whole_number(cy)} "
+            f"{_whole_number(width)}x{_whole_number(height)}"
+            for (cx, cy), (width, height) in zip(centers, obb_side_lengths(corners))
+        ]
+    if text == "Area":
+        return [str(_whole_number(area)) for area in quad_area(corners)]
+    return build_detection_labels(predictions, text)
 
 
 def _resolution_scale(height: int, width: int) -> float:
