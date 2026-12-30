@@ -178,7 +178,7 @@ def _model_route_lost(exc: Exception) -> bool:
 def _redact_url(match: re.Match) -> str:
     prefix, scheme, rest = match.group(1), match.group(2), match.group(3)
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    if rest in (authority, authority + "/"):
+    if "@" not in authority and rest in (authority, authority + "/"):
         return match.group(0)
 
     host = re.sub(r":\d*$", "", authority.rpartition("@")[2])

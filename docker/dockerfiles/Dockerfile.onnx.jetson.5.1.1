@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental AS jetson-tensor-bridge-builder
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.5 AS jetson-tensor-bridge-builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -27,7 +27,7 @@ RUN chmod +x \
     verify_jetson_tensor_bridge && \
     du -sh /opt/roboflow/lib
 
-FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.5
 
 ARG TRITON_VERSION=3.0.0
 
