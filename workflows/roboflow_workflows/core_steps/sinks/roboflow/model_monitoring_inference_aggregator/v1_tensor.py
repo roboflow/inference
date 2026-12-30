@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     KeyPointPrediction,
     split_key_point_prediction,
@@ -650,13 +651,19 @@ def format_predictions_for_model_monitoring(
             class_names = image_metadata.get(CLASS_NAMES_KEY) or {}
             inference_id = image_metadata.get(INFERENCE_ID_KEY, "")
             prediction_type = image_metadata.get(PREDICTION_TYPE_KEY, "")
+            # Oriented detections state the inference id in every row, as the
+            # numpy sibling's `sv.Detections.data[INFERENCE_ID_KEY]` does: after
+            # Detections Combine the rows come from several model runs, and the
+            # header keeps the id of a row that a filter may have removed. A row
+            # without an id takes the header one.
+            oriented = is_native_obb(detections)
             for (
                 _xyxy,
                 _mask,
                 class_id,
                 confidence,
                 _tracker_id,
-                _data,
+                data,
                 _meta,
             ) in detections:
                 class_id_int = int(class_id)
@@ -664,7 +671,11 @@ def format_predictions_for_model_monitoring(
                 prediction = ParsedPrediction(
                     class_name=class_name,
                     confidence=(float(confidence) if confidence is not None else 0.0),
-                    inference_id=inference_id,
+                    inference_id=(
+                        str((data or {}).get(INFERENCE_ID_KEY, inference_id))
+                        if oriented
+                        else inference_id
+                    ),
                     model_type=prediction_type,
                     model_id=model_id,
                 )

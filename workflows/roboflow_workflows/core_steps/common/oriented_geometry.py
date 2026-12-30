@@ -13,8 +13,8 @@ Conventions
   are NumPy ``float64`` arrays or masks. Inputs are never modified.
 * ``N == 0`` (any array with zero elements) is accepted everywhere and gives an
   empty result of the documented shape. Any other shape raises ``ValueError``.
-* Only public ``supervision`` names are used. ``shapely`` (a declared
-  dependency) is imported by the two functions that need it.
+* Only public ``supervision`` names are used. ``shapely`` is a declared
+  dependency.
 
 Supported input domain
 ----------------------
@@ -44,6 +44,7 @@ from typing import Any, Optional, Tuple, Union
 
 import cv2
 import numpy as np
+import shapely
 import supervision as sv
 
 _ANCHOR_SIGNS = {
@@ -249,8 +250,6 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
         ``float64`` array ``(Na, Nb)`` with values in ``[0, 1]``. An empty side
         gives ``(0, Nb)``, ``(Na, 0)`` or ``(0, 0)``.
     """
-    # Imported here: few importers of this module need shapely.
-    import shapely
 
     boxes_a = _as_corners(corners_a, name="corners_a")
     boxes_b = _as_corners(corners_b, name="corners_b")
@@ -296,8 +295,6 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
 
 def _footprints(boxes: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Build ``(polygons, areas)`` per box; ``None`` and 0.0 without a footprint."""
-    import shapely
-
     polygons = np.full(len(boxes), None, dtype=object)
     areas = np.zeros(len(boxes), dtype=np.float64)
     finite = np.isfinite(boxes).all(axis=(1, 2))
@@ -560,8 +557,6 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
 
 def _smallest_area_direction(points: np.ndarray) -> np.ndarray:
     """Pick the unit direction of the smallest bounding rectangle (``min_area_obb``)."""
-    import shapely
-
     # OpenCV works in float32 (centring keeps its precision) and only proposes
     # a direction; all lengths below are measured in float64.
     centred = (points - points.mean(axis=0)).astype(np.float32)
