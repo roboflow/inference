@@ -161,7 +161,7 @@ def _upright_twin(oriented):
     data = {
         key: value
         for key, value in source.data.items()
-        if key not in (CORNERS, "heading", NATIVE_OBB, PREDICTION_TYPE_KEY)
+        if key not in (CORNERS, "heading", NATIVE_OBB)
     }
     if not TENSOR:
         data[PREDICTION_TYPE_KEY] = np.array([UPRIGHT_PREDICTION_TYPE] * len(source))
@@ -1319,13 +1319,8 @@ def test_the_tilted_box_fixture(rows) -> None:
     assert ORIENTED_PREDICTION_TYPE not in json.dumps(
         [_stated_prediction_types(twin), sorted(_field_names(twin))]
     )
-    # The oriented input states its own type in the same places: once in the
-    # header of a tensor carrier, once per row of a NumPy carrier.
-    assert _stated_prediction_types(oriented) == (
-        {"header": ORIENTED_PREDICTION_TYPE, "rows": None}
-        if TENSOR
-        else {"header": None, "rows": [ORIENTED_PREDICTION_TYPE] * len(rows)}
-    )
+    # The oriented input states no prediction type, in neither representation.
+    assert _stated_prediction_types(oriented) == {"header": None, "rows": None}
 
 
 def _with_rewritten_bounds(source, **changes):

@@ -22,7 +22,6 @@ from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     PERSPECTIVE_TRANSFORM_KEY,
-    PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
 )
@@ -32,9 +31,6 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
-# The value other detection carriers keep under ``prediction_type``. For native
-# oriented detections it equals the task type of the response.
-NATIVE_OBB_PREDICTION_TYPE = "oriented-object-detection"
 _MAX_TRANSFORM_COEFFICIENT = 1e12
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
@@ -199,17 +195,6 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
-            # One value per row, as ordinary detection blocks keep it in NumPy
-            # mode. A tensor carrier states the type once, in its header, and
-            # its rows do not repeat this value (`native_obb_to_tensor`). A
-            # carrier built elsewhere can lack this column. `_native_obb_to_sv`
-            # adds a missing column, which covers Detections Combine and
-            # workflow inputs. A block that calls `sv.Detections.merge` directly
-            # on carriers (Detections Stitch v1 and Detections Consensus v1 in
-            # NumPy mode) still needs both carriers to state the type.
-            PREDICTION_TYPE_KEY: np.asarray(
-                [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
-            ),
         },
         metadata={
             NATIVE_OBB: True,
@@ -346,15 +331,6 @@ def serialise_native_obb(detections):
 def deserialize_native_obb(parameter, detections):
     """Deserialize a native Workflow input.
 
-    ``prediction_type`` in the result: a NumPy oriented carrier that leaves this
-    function never holds a header ``prediction_type``; its data column states
-    the type, one value per row. Only tensor carriers state the type in the
-    header. When a tensor carrier becomes a NumPy carrier here, the header key
-    is dropped whatever it says (the oriented value, or ``object-detection`` on
-    a tensor carrier from before this key existed). So any two such inputs have
-    equal header keys and ``sv.Detections.merge`` accepts them. No NumPy block
-    reads the header key. The tensor exit keeps the header value as it is.
-
     Args:
         parameter: Workflow parameter name.
         detections: Native response dict or supervision transport.
@@ -394,10 +370,6 @@ def deserialize_native_obb(parameter, detections):
     serialise_native_obb(result)
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         result = native_obb_to_tensor(result)
-    else:
-        # A header key comes from a tensor carrier; the data column states the
-        # type. Headers with and without the key would not merge.
-        result.metadata.pop(PREDICTION_TYPE_KEY, None)
     return result
 
 
@@ -433,20 +405,6 @@ def native_obb_to_tensor(detections):
 
     Returns:
         Tensor detections; ordered corners and heading remain per-row metadata.
-        The header states ``prediction_type``. A value the input header already
-        holds is kept, whatever it is (a carrier from before this key existed
-        can state ``object-detection``); the native OBB value is only filled in
-        where the header has no such key.
-
-        The rows state no type when every row of the input states the native
-        OBB value: a tensor carrier states the type once, in the header, as
-        ordinary tensor detections do. A per-row ``prediction_type`` would
-        outrank the header where a tensor carrier is converted for a custom
-        Python block, so a carrier whose header says ``object-detection`` would
-        show another type there. When at least one row states another value,
-        every row keeps its own value, the native OBB value included: a column
-        with a gap would read as ``None`` for the rows left out. A carrier with
-        zero rows has nothing to copy.
     """
     import torch
 
@@ -454,8 +412,6 @@ def native_obb_to_tensor(detections):
 
     detections = _native_obb_to_sv(detections)
     metadata = dict(detections.metadata)
-    # Tensor carriers keep the prediction type once per image, in the header.
-    metadata.setdefault(PREDICTION_TYPE_KEY, NATIVE_OBB_PREDICTION_TYPE)
     metadata["class_names"] = (
         {
             int(c): str(n)
@@ -464,18 +420,8 @@ def native_obb_to_tensor(detections):
         if len(detections)
         else {}
     )
-    # The header stands for the rows only when all of them state the native
-    # value. Mixed rows keep the whole column, so no row reads as None.
-    left_out = (
-        {PREDICTION_TYPE_KEY}
-        if all(
-            value == NATIVE_OBB_PREDICTION_TYPE
-            for value in detections.data[PREDICTION_TYPE_KEY]
-        )
-        else set()
-    )
     entries = [
-        {key: value[i] for key, value in detections.data.items() if key not in left_out}
+        {key: value[i] for key, value in detections.data.items()}
         for i in range(len(detections))
     ]
     result = Detections(
@@ -497,27 +443,12 @@ def _native_obb_to_sv(detections):
     tensors when those live on the host. Do not write into these three arrays;
     ``native_obb_to_sv`` returns independent ones.
 
-    ``prediction_type``: a value the carrier already states is kept (the column
-    in NumPy mode; a row entry and the header in tensor mode). The native OBB
-    value is only filled in where none is stated. A stated value is never
-    overwritten, so a carrier from before this key existed keeps what it says.
-    The rows of a tensor carrier normally state no type (``native_obb_to_tensor``
-    leaves the column out when every row states the native OBB value), so the
-    column of the result holds the native OBB value for them, whatever the
-    tensor header says. A tensor carrier whose rows state different types holds
-    a value in every row, and the column of the result repeats them. The header
-    is copied as it is.
-
     Args:
         detections: Native oriented detections, as ``sv.Detections`` or as
             ``inference_models`` ``Detections``.
 
     Returns:
-        An ``sv.Detections`` whose frame columns follow the header. It always
-        has a ``prediction_type`` column: a carrier, or a row of a tensor
-        carrier, that does not state its type gets the native OBB value. Such
-        carriers come from code that builds them without
-        ``native_obb_from_inference``.
+        An ``sv.Detections`` whose frame columns follow the header.
     """
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
@@ -531,19 +462,8 @@ def _native_obb_to_sv(detections):
             xyxy=detections.xyxy.detach().cpu().numpy(),
             confidence=detections.confidence.detach().cpu().numpy(),
             class_id=detections.class_id.detach().cpu().numpy(),
-            data={
-                key: np.asarray(
-                    [e.get(key, NATIVE_OBB_PREDICTION_TYPE) for e in entries]
-                    if key == PREDICTION_TYPE_KEY
-                    else [e[key] for e in entries]
-                )
-                for key in keys
-            },
+            data={key: np.asarray([e[key] for e in entries]) for key in keys},
             metadata=deepcopy(detections.image_metadata or {}),
-        )
-    if PREDICTION_TYPE_KEY not in result.data:
-        result.data[PREDICTION_TYPE_KEY] = np.asarray(
-            [NATIVE_OBB_PREDICTION_TYPE] * len(result), dtype=str
         )
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
@@ -744,19 +664,8 @@ def set_native_projection(
 
 
 def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
-    """Keep the first input's lineage and reconcile the shared source dimensions.
-
-    ``prediction_type`` follows the rest of the header: the first input wins.
-    Only when the first header states none (no key, or ``None``) is the value
-    of the second header taken, so a carrier without a stated type and one that
-    states its type give the same header type in either order.
-    """
+    """Keep the first input's lineage and reconcile the shared source dimensions."""
     header = {**first, "class_heading": class_heading}
-    if (
-        header.get(PREDICTION_TYPE_KEY) is None
-        and second.get(PREDICTION_TYPE_KEY) is not None
-    ):
-        header[PREDICTION_TYPE_KEY] = second[PREDICTION_TYPE_KEY]
     left, right = _original_image(first), _original_image(second)
     if left and right and left != right:
         # Older crop JSON only reported local dimensions. For matching projections
@@ -859,8 +768,8 @@ def native_obb_to_sv(detections):
             ``inference_models`` ``Detections``.
 
     Returns:
-        A new ``sv.Detections``. See ``_native_obb_to_sv`` for the frame columns
-        and the ``prediction_type`` rule.
+        A new ``sv.Detections``. See ``_native_obb_to_sv`` for the frame
+        columns.
     """
     result = _native_obb_to_sv(detections)
     if not isinstance(detections, sv.Detections):

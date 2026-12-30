@@ -2342,74 +2342,146 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
     )
 
 
-PREDICTION_TYPE = "oriented-object-detection"
+# The data columns and the header keys of an oriented carrier are a contract.
+# `sv.Detections.merge` refuses two carriers whose column names or header keys
+# differ, and Detections Stitch v1 and Detections Consensus v1 call it directly
+# on their inputs. A block outside this repository can build an oriented
+# carrier by hand with the names below; a producer that adds a column or a
+# header key would stop that carrier from merging with a model prediction.
+PARSED_COLUMNS = {
+    "xyxyxyxy",
+    "heading",
+    "class_name",
+    "detection_id",
+    "native_obb",
+    "image_dimensions",
+}
+PARSED_HEADER = {"native_obb", "class_heading", "image_dimensions"}
+LINEAGE = {
+    "parent_id",
+    "parent_coordinates",
+    "parent_dimensions",
+    "root_parent_id",
+    "root_parent_coordinates",
+    "root_parent_dimensions",
+}
 
 
-def _prediction_types(carrier):
-    """Read the prediction type the way consumers of each carrier read it."""
-    if isinstance(carrier, sv.Detections):
-        return carrier.data["prediction_type"].tolist()
-    return carrier.image_metadata["prediction_type"]
-
-
-@pytest.mark.parametrize("empty", [False, True])
-def test_native_carrier_states_its_prediction_type(empty):
-    payload = response()
-    if empty:
-        payload["predictions"] = []
-    rows = len(payload["predictions"])
-
-    transport = native_obb_from_inference(payload)
-    tensor = native_obb_to_tensor(transport)
-
-    # NumPy carriers keep one value per row, as ordinary detection blocks do.
-    assert _prediction_types(transport) == [PREDICTION_TYPE] * rows
-    assert transport.data["prediction_type"].shape == (rows,)
-    # The NumPy header stays as it was: sv.Detections.merge compares headers.
-    assert "prediction_type" not in transport.metadata
-    # Tensor carriers keep one value per image, in the header.
-    assert _prediction_types(tensor) == PREDICTION_TYPE
-
-
-@pytest.mark.parametrize("tensor", [False, True])
-@pytest.mark.parametrize("empty", [False, True])
-def test_prediction_type_and_inference_id_stay_out_of_serialized_output(tensor, empty):
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
-
-    payload = response()
-    if empty:
-        payload["predictions"] = []
-    transport = native_obb_from_inference({**payload, "inference_id": "inference-1"})
-    if tensor:
-        transport = native_obb_to_tensor(transport)
-
-    serialized = serialise_native_obb(transport)
-
-    # The wire format of oriented detections is exactly what it was.
-    assert set(serialized) == {"predictions", "image", "task_type", "class_heading"}
-    assert [set(row) for row in serialized["predictions"]] == [
-        {"class", "class_id", "confidence", "heading", "detection_id", "obb"}
-    ] * len(payload["predictions"])
-    assert serialized["image"] == payload["image"]
-    assert serialized["class_heading"] == payload["class_heading"]
-    for row, source in zip(serialized["predictions"], payload["predictions"]):
-        assert row["obb"] == pytest.approx(source["obb"])
-        assert {key: value for key, value in row.items() if key != "obb"} == {
-            key: value for key, value in source.items() if key != "obb"
-        }
-    OrientedWorkflowInferenceResponse.model_validate(serialized)
-
-
-def test_native_model_block_output_states_its_prediction_type(monkeypatch):
-    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
-    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
-        v1,
-    )
+def _workflow_image(parent_id="image"):
     from roboflow_workflows.execution_engine.entities.base import (
         ImageParentMetadata,
         WorkflowImageData,
+    )
+
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id=parent_id),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+
+
+def _model_prediction(*, rows=slice(None)):
+    """Build what the Oriented Object Detection Model block builds, as NumPy."""
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+
+    payload = response()
+    payload["predictions"] = payload["predictions"][rows]
+    return attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), _workflow_image()
+    )
+
+
+def _hand_built_carrier():
+    """Build an oriented carrier without any helper of ``common/oriented.py``.
+
+    This is what a block outside this repository does: it writes the columns
+    and the header keys of a model prediction itself.
+    """
+    corners = np.array([[[10.0, 10.0], [50.0, 10.0], [50.0, 30.0], [10.0, 30.0]]])
+    return sv.Detections(
+        xyxy=np.array([[10.0, 10.0, 50.0, 30.0]]),
+        class_id=np.array([7]),
+        confidence=np.array([0.7]),
+        data={
+            "xyxyxyxy": corners,
+            "heading": np.array([True]),
+            "class_name": np.array(["plane"]),
+            "detection_id": np.array(["custom0"]),
+            "native_obb": np.array([True]),
+            "image_dimensions": np.array([[79, 101]]),
+            "root_parent_id": np.array(["image"]),
+            "root_parent_coordinates": np.array([[0, 0]]),
+            "root_parent_dimensions": np.array([[79, 101]]),
+            "parent_id": np.array(["image"]),
+            "parent_coordinates": np.array([[0, 0]]),
+            "parent_dimensions": np.array([[79, 101]]),
+        },
+        metadata={
+            "native_obb": True,
+            "class_heading": {"plane": True, "stone": False},
+            "image_dimensions": [79, 101],
+            "root_parent_id": "image",
+            "root_parent_coordinates": [0, 0],
+            "root_parent_dimensions": [79, 101],
+            "parent_id": "image",
+            "parent_coordinates": [0, 0],
+            "parent_dimensions": [79, 101],
+        },
+    )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize(
+    "extra_response_fields, extra_columns, extra_header",
+    [
+        ({}, set(), set()),
+        ({"inference_id": "inference-1", "time": 0.1}, set(), set()),
+        (
+            {
+                "perspective_transform": [1.0, 0.0, 5.0, 0.0, 1.0, 7.0, 0.0, 0.0, 1.0],
+                "original_image": {"width": 200, "height": 150},
+            },
+            set(),
+            {"perspective_transform", "original_image"},
+        ),
+        (
+            {"perspective_transform": None},
+            set(),
+            {"perspective_transform", "_native_obb_unprojectable_frame_id"},
+        ),
+    ],
+)
+def test_parsed_response_has_the_known_columns_and_header_keys_only(
+    empty, extra_response_fields, extra_columns, extra_header
+):
+    payload = {**response(), **extra_response_fields}
+    if empty:
+        payload["predictions"] = []
+
+    carrier = native_obb_from_inference(payload)
+
+    assert isinstance(carrier, sv.Detections)
+    assert set(carrier.data) == PARSED_COLUMNS | extra_columns
+    assert set(carrier.metadata) == PARSED_HEADER | extra_header
+    assert carrier.tracker_id is None and carrier.mask is None
+
+
+def test_parsed_response_with_parent_ids_adds_the_parent_id_only():
+    payload = response()
+    for row in payload["predictions"]:
+        row["parent_id"] = "crop-1"
+
+    carrier = native_obb_from_inference(payload)
+
+    assert set(carrier.data) == PARSED_COLUMNS | {"parent_id"}
+    assert set(carrier.metadata) == PARSED_HEADER | {"parent_id"}
+
+
+def test_model_block_output_has_the_known_columns_and_header_keys_only(monkeypatch):
+    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+        v1,
     )
 
     class FakeClient:
@@ -2426,45 +2498,251 @@ def test_native_model_block_output_states_its_prediction_type(monkeypatch):
             pass
 
         def infer(self, images, model_id):
-            return [response(), {**response(), "predictions": []}]
+            return [
+                {**response(), "inference_id": "inference-1"},
+                {**response(), "predictions": []},
+            ]
 
     monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
-    images = [
-        WorkflowImageData(
-            parent_metadata=ImageParentMetadata(parent_id=f"image-{index}"),
-            numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-        )
-        for index in range(2)
-    ]
     block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
         model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
     )
 
     outputs = block.run(
-        images,
+        [_workflow_image("image-0"), _workflow_image("image-1")],
         model_id="workspace/project/1",
         confidence=0.4,
         max_detections=300,
         class_filter=None,
     )
 
-    # The block has one output; nothing was added next to `predictions`.
     assert [set(output) for output in outputs] == [{"predictions"}] * 2
     full, empty = (output["predictions"] for output in outputs)
     if v1.ENABLE_TENSOR_DATA_REPRESENTATION:
-        assert _prediction_types(full) == _prediction_types(empty) == PREDICTION_TYPE
+        for carrier in (full, empty):
+            assert set(carrier.image_metadata) == (
+                PARSED_HEADER | LINEAGE | {"class_names"}
+            )
+        assert [set(row) for row in full.bboxes_metadata] == [
+            PARSED_COLUMNS | LINEAGE
+        ] * 2
+        assert empty.bboxes_metadata == []
     else:
-        assert _prediction_types(full) == [PREDICTION_TYPE] * 2
-        assert _prediction_types(empty) == []
+        for carrier in (full, empty):
+            assert set(carrier.data) == PARSED_COLUMNS | LINEAGE
+            assert set(carrier.metadata) == PARSED_HEADER | LINEAGE
     assert len(serialise_native_obb(full)["predictions"]) == 2
     assert serialise_native_obb(empty)["predictions"] == []
 
 
-def test_combine_model_output_with_vlm_output_keeps_working():
-    """Detections Combine needs equal columns: every producer states the type."""
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_workflow_input_has_the_known_columns_and_header_keys_only(
+    monkeypatch, tensor, empty
+):
+    from roboflow_workflows import environment
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    # An input row without parent ids takes the parameter name as both ids. An
+    # input without rows has nothing to take them from.
+    parents = set() if empty else {"parent_id", "root_parent_id"}
+
+    carrier = deserialize_native_obb("upload", payload)
+
+    if tensor:
+        assert set(carrier.image_metadata) == PARSED_HEADER | parents | {"class_names"}
+        assert [set(row) for row in carrier.bboxes_metadata] == [
+            PARSED_COLUMNS | parents
+        ] * len(payload["predictions"])
+    else:
+        assert isinstance(carrier, sv.Detections)
+        # A carrier without rows keeps its empty `parent_id` column: an empty
+        # first source of Detections Consensus needs the row identity column.
+        assert set(carrier.data) == PARSED_COLUMNS | (parents or {"parent_id"})
+        assert set(carrier.metadata) == PARSED_HEADER | parents
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_tensor_conversion_copies_the_columns_and_adds_class_names_only(empty):
+    source = _model_prediction(rows=slice(0) if empty else slice(None))
+
+    carrier = native_obb_to_tensor(source)
+
+    assert carrier.image_metadata == {
+        **source.metadata,
+        "class_names": {} if empty else {7: "plane", 9: "stone"},
+    }
+    assert len(carrier.bboxes_metadata) == len(source)
+    for index, row in enumerate(carrier.bboxes_metadata):
+        assert set(row) == set(source.data) == PARSED_COLUMNS | LINEAGE
+        for key, value in row.items():
+            assert np.array_equal(value, source.data[key][index]), key
+    assert carrier.xyxy.tolist() == source.xyxy.tolist()
+    assert carrier.class_id.tolist() == source.class_id.tolist()
+    assert carrier.confidence.tolist() == source.confidence.tolist()
+
+
+def test_tensor_carrier_converts_back_to_the_columns_it_was_built_from():
+    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
+
+    source = _model_prediction()
+    carrier = native_obb_to_tensor(source)
+
+    restored = _native_obb_to_sv(carrier)
+
+    assert set(restored.data) == set(source.data)
+    assert restored.metadata == carrier.image_metadata
+    for key, column in source.data.items():
+        assert np.array_equal(restored.data[key], column), key
+    assert serialise_native_obb(restored) == serialise_native_obb(source)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("empty", [False, True])
+def test_serialized_output_has_the_known_fields_only(tensor, empty):
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedWorkflowInferenceResponse,
     )
+
+    payload = response()
+    if empty:
+        payload["predictions"] = []
+    transport = native_obb_from_inference({**payload, "inference_id": "inference-1"})
+    if tensor:
+        transport = native_obb_to_tensor(transport)
+
+    serialized = serialise_native_obb(transport)
+
+    assert set(serialized) == {"predictions", "image", "task_type", "class_heading"}
+    assert [set(row) for row in serialized["predictions"]] == [
+        {"class", "class_id", "confidence", "heading", "detection_id", "obb"}
+    ] * len(payload["predictions"])
+    assert serialized["image"] == payload["image"]
+    assert serialized["class_heading"] == payload["class_heading"]
+    for row, source in zip(serialized["predictions"], payload["predictions"]):
+        assert row["obb"] == pytest.approx(source["obb"])
+        assert {key: value for key, value in row.items() if key != "obb"} == {
+            key: value for key, value in source.items() if key != "obb"
+        }
+    OrientedWorkflowInferenceResponse.model_validate(serialized)
+
+
+def test_hand_built_carrier_has_the_layout_of_a_model_prediction():
+    hand_built, fresh = _hand_built_carrier(), _model_prediction()
+
+    assert set(hand_built.data) == set(fresh.data) == PARSED_COLUMNS | LINEAGE
+    assert set(hand_built.metadata) == set(fresh.metadata) == PARSED_HEADER | LINEAGE
+    assert hand_built.metadata == fresh.metadata
+    for key, column in fresh.data.items():
+        assert hand_built.data[key].shape[1:] == column.shape[1:], key
+        assert hand_built.data[key].dtype.kind == column.dtype.kind, key
+
+
+@pytest.mark.parametrize("hand_built_first", [True, False])
+def test_hand_built_carrier_merges_with_a_model_prediction(hand_built_first):
+    hand_built, fresh = _hand_built_carrier(), _model_prediction()
+    first, second = (hand_built, fresh) if hand_built_first else (fresh, hand_built)
+
+    merged = sv.Detections.merge([first, second])
+
+    expected_ids = (
+        ["custom0", "plane0", "stone1"]
+        if hand_built_first
+        else ["plane0", "stone1", "custom0"]
+    )
+    assert merged.data["detection_id"].tolist() == expected_ids
+    assert set(merged.data) == PARSED_COLUMNS | LINEAGE
+    assert merged.metadata == fresh.metadata
+    serialized = serialise_native_obb(merged)
+    assert [row["detection_id"] for row in serialized["predictions"]] == expected_ids
+
+
+@pytest.mark.parametrize("hand_built_first", [True, False])
+def test_hand_built_carrier_passes_stitch_and_consensus_with_a_model_prediction(
+    hand_built_first,
+):
+    """Detections Stitch v1 and Detections Consensus v1 merge carriers directly."""
+    from roboflow_workflows.core_steps.fusion.detections_consensus import (
+        v1 as consensus,
+    )
+    from roboflow_workflows.core_steps.fusion.detections_stitch import v1 as stitch
+
+    hand_built = _hand_built_carrier()
+    # The model saw the same box: one row with the corners of the hand-built row.
+    fresh = _model_prediction(rows=slice(0, 1))
+    fresh.data["xyxyxyxy"] = hand_built.data["xyxyxyxy"].copy()
+    fresh.xyxy = hand_built.xyxy.copy()
+    first, second = (hand_built, fresh) if hand_built_first else (fresh, hand_built)
+
+    stitched = stitch.DetectionsStitchBlockV1().run(
+        reference_image=_workflow_image(),
+        predictions=[first, second],
+        overlap_filtering_strategy="none",
+        iou_threshold=0.3,
+    )["predictions"]
+    [agreed] = consensus.DetectionsConsensusBlockV1().run(
+        predictions_batches=[[first], [second]],
+        required_votes=2,
+        class_aware=True,
+        iou_threshold=0.3,
+        confidence=0.0,
+        classes_to_consider=None,
+        required_objects=None,
+        presence_confidence_aggregation=consensus.AggregationMode.MAX,
+        detections_merge_confidence_aggregation=consensus.AggregationMode.AVERAGE,
+        detections_merge_coordinates_aggregation=consensus.AggregationMode.AVERAGE,
+        detections_merge_mask_aggregation=consensus.MaskAggregationMode.UNION,
+    )
+
+    assert stitched.data["detection_id"].tolist() == (
+        ["custom0", "plane0"] if hand_built_first else ["plane0", "custom0"]
+    )
+    assert len(serialise_native_obb(stitched)["predictions"]) == 2
+    # Both sources hold the same box, so they agree on one detection.
+    assert len(agreed["predictions"]) == 1
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("hand_built_first", [True, False])
+def test_hand_built_carrier_combines_with_a_model_prediction(tensor, hand_built_first):
+    from roboflow_workflows.core_steps.transformations.detections_combine import (
+        v1,
+        v1_tensor,
+    )
+
+    hand_built, fresh = _hand_built_carrier(), _model_prediction()
+    module = v1
+    if tensor:
+        hand_built, fresh = native_obb_to_tensor(hand_built), native_obb_to_tensor(
+            fresh
+        )
+        module = v1_tensor
+    first, second = (hand_built, fresh) if hand_built_first else (fresh, hand_built)
+
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    serialized = serialise_native_obb(combined)
+    assert [row["detection_id"] for row in serialized["predictions"]] == (
+        ["custom0", "plane0", "stone1"]
+        if hand_built_first
+        else ["plane0", "stone1", "custom0"]
+    )
+    if tensor:
+        assert set(combined.image_metadata) == PARSED_HEADER | LINEAGE | {"class_names"}
+        assert [set(row) for row in combined.bboxes_metadata] == [
+            PARSED_COLUMNS | LINEAGE
+        ] * 3
+    else:
+        assert set(combined.data) == PARSED_COLUMNS | LINEAGE
+        assert set(combined.metadata) == PARSED_HEADER | LINEAGE
+
+
+def test_model_prediction_and_vlm_prediction_have_the_same_layout():
+    """Every producer builds the same columns, so their outputs keep combining."""
     from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
         decode_oriented_detections,
     )
@@ -2473,18 +2751,8 @@ def test_combine_model_output_with_vlm_output_keeps_working():
         v1_tensor,
     )
     from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
 
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-    model = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(response()), image
-    )
+    model = _model_prediction()
     module = v1
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         model = native_obb_to_tensor(model)
@@ -2505,7 +2773,7 @@ def test_combine_model_output_with_vlm_output_keeps_working():
     )
     error_status, vlm = decode_oriented_detections(
         answer,
-        image=image,
+        image=_workflow_image(),
         labels=["plane", "stone"],
         class_heading={"plane": True, "stone": False},
         upload_width=101,
@@ -2513,770 +2781,15 @@ def test_combine_model_output_with_vlm_output_keeps_working():
     )
     assert error_status is False
 
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        assert set(vlm.image_metadata) == set(model.image_metadata)
+        assert [set(row) for row in vlm.bboxes_metadata] == [
+            set(model.bboxes_metadata[0])
+        ]
+    else:
+        assert set(vlm.data) == set(model.data) == PARSED_COLUMNS | LINEAGE
+        assert set(vlm.metadata) == set(model.metadata) == PARSED_HEADER | LINEAGE
     for first, second in ((model, vlm), (vlm, model)):
         combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
         rows = serialise_native_obb(combined)["predictions"]
         assert sorted(row["class"] for row in rows) == ["plane", "plane", "stone"]
-
-
-@pytest.mark.parametrize("tensor", [False, True])
-def test_perspective_correction_keeps_the_native_prediction_type(tensor):
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1,
-        v1_tensor,
-    )
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    predictions = native_obb_from_inference(response())
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata("pixels"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-    module = v1_tensor if tensor else v1
-
-    [result] = module.PerspectiveCorrectionBlockV1().run(
-        images=[image],
-        predictions=[native_obb_to_tensor(predictions) if tensor else predictions],
-        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
-        transformed_rect_width=101,
-        transformed_rect_height=79,
-        extend_perspective_polygon_by_detections_anchor="",
-        warp_image=True,
-    )
-
-    corrected = result["corrected_coordinates"]
-    assert _prediction_types(corrected) == (
-        PREDICTION_TYPE if tensor else [PREDICTION_TYPE] * 2
-    )
-    assert len(serialise_native_obb(corrected)["predictions"]) == 2
-
-
-def _carrier_from_before_prediction_type(tensor, empty, *, strip=True):
-    """Build a carrier as code written before ``prediction_type`` builds it.
-
-    Such a carrier has no ``prediction_type`` column. Its tensor form also lacks
-    the header key; the rows of a tensor carrier never repeat the native value.
-    With ``strip=False`` the same carrier states its type, which gives the
-    reference result.
-    """
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
-    )
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    payload = response()
-    payload["predictions"] = [] if empty else payload["predictions"][:1]
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-    carrier = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(payload), image
-    )
-    if not tensor:
-        if strip:
-            del carrier.data["prediction_type"]
-        return carrier
-    carrier = native_obb_to_tensor(carrier)
-    assert all("prediction_type" not in row for row in carrier.bboxes_metadata)
-    if strip:
-        del carrier.image_metadata["prediction_type"]
-    return carrier
-
-
-def _fresh_model_carrier(tensor):
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
-    )
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    payload = response()
-    payload["predictions"] = payload["predictions"][1:]
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-    carrier = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(payload), image
-    )
-    return native_obb_to_tensor(carrier) if tensor else carrier
-
-
-@pytest.mark.parametrize("tensor", [False, True])
-@pytest.mark.parametrize("empty", [False, True])
-def test_carrier_without_prediction_type_gets_the_native_value(tensor, empty):
-    from roboflow_workflows.core_steps.common.oriented import native_obb_to_sv
-
-    carrier = _carrier_from_before_prediction_type(tensor, empty)
-    before = serialise_native_obb(carrier)
-
-    normalised = native_obb_to_sv(carrier)
-
-    rows = 0 if empty else 1
-    assert normalised.data["prediction_type"].tolist() == [PREDICTION_TYPE] * rows
-    assert normalised.data["prediction_type"].shape == (rows,)
-    assert normalised.data["prediction_type"].dtype.kind == "U"
-    # The input is not modified and the wire format does not gain a field.
-    if tensor:
-        assert "prediction_type" not in carrier.image_metadata
-        assert all("prediction_type" not in row for row in carrier.bboxes_metadata)
-    else:
-        assert "prediction_type" not in carrier.data
-    assert serialise_native_obb(normalised) == before
-    assert set(before) == {"predictions", "image", "task_type", "class_heading"}
-    assert all("prediction_type" not in row for row in before["predictions"])
-
-
-@pytest.mark.parametrize("stated", [PREDICTION_TYPE, "object-detection"])
-def test_tensor_rows_that_disagree_on_prediction_type_key_convert(stated):
-    """A tensor carrier can hold rows with and without the key.
-
-    Fresh rows state no type. A row built by other code can state one: the
-    oriented value (carriers of an earlier revision of this change did) or
-    another value.
-    """
-    from roboflow_workflows.core_steps.common.oriented import native_obb_to_sv
-
-    payload = response()
-    carrier = native_obb_to_tensor(native_obb_from_inference(payload))
-    assert all("prediction_type" not in row for row in carrier.bboxes_metadata)
-    carrier.bboxes_metadata[1]["prediction_type"] = stated
-
-    normalised = native_obb_to_sv(carrier)
-    back = native_obb_to_tensor(normalised)
-
-    # A row that states no type gets the native value; a stated one is kept.
-    assert normalised.data["prediction_type"].tolist() == [PREDICTION_TYPE, stated]
-    assert len(serialise_native_obb(carrier)["predictions"]) == 2
-    # Back in a tensor carrier: rows that all state the native value hold no
-    # key. Rows that state different types hold a value each, so no row reads
-    # as None where the column is rebuilt.
-    assert [row.get("prediction_type") for row in back.bboxes_metadata] == (
-        [None, None] if stated == PREDICTION_TYPE else [PREDICTION_TYPE, stated]
-    )
-    assert native_obb_to_sv(back).data["prediction_type"].tolist() == [
-        PREDICTION_TYPE,
-        stated,
-    ]
-    assert serialise_native_obb(back) == serialise_native_obb(carrier)
-
-
-@pytest.mark.parametrize("tensor", [False, True])
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("old_first", [True, False])
-@pytest.mark.parametrize("deserialized", [False, True])
-def test_carrier_without_prediction_type_combines_with_a_fresh_prediction(
-    monkeypatch, tensor, empty, old_first, deserialized
-):
-    """A carrier built by code from before ``prediction_type`` must keep combining."""
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1,
-        v1_tensor,
-    )
-
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
-    module = v1_tensor if tensor else v1
-
-    def combine(strip):
-        old = _carrier_from_before_prediction_type(tensor, empty, strip=strip)
-        if deserialized:
-            old = deserialize_native_obb("input", old)
-        fresh = _fresh_model_carrier(tensor)
-        first, second = (old, fresh) if old_first else (fresh, old)
-        combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
-        # Read on the returned carrier, before the serializer normalises a copy.
-        if tensor:
-            # Tensor readers take the type from the header. It must not depend
-            # on which input comes first, also when the first one is empty.
-            assert combined.image_metadata["prediction_type"] == PREDICTION_TYPE
-        else:
-            # The NumPy header never holds the key; the rows state the type.
-            assert "prediction_type" not in combined.metadata
-            assert combined.data["prediction_type"].tolist() == (
-                [PREDICTION_TYPE] * len(combined)
-            )
-        return serialise_native_obb(combined)
-
-    serialized = combine(strip=True)
-
-    expected = [] if empty else ["plane0"]
-    expected = expected + ["stone1"] if old_first else ["stone1"] + expected
-    assert [row["detection_id"] for row in serialized["predictions"]] == expected
-    # The wire format is what two carriers that state their type give.
-    assert serialized == combine(strip=False)
-    assert set(serialized) == {"predictions", "image", "task_type", "class_heading"}
-    assert all(
-        set(row)
-        == {
-            "class",
-            "class_id",
-            "confidence",
-            "heading",
-            "detection_id",
-            "obb",
-            "parent_id",
-        }
-        for row in serialized["predictions"]
-    )
-    OrientedWorkflowInferenceResponse.model_validate(serialized)
-
-
-@pytest.mark.parametrize("first_states", [None, "object-detection", PREDICTION_TYPE])
-@pytest.mark.parametrize(
-    "second_states", [None, "object-detection", PREDICTION_TYPE, "missing"]
-)
-def test_combined_header_takes_the_prediction_type_of_the_first_input_that_states_one(
-    first_states, second_states
-):
-    from roboflow_workflows.core_steps.common.oriented import combined_native_header
-
-    def header(stated):
-        result = dict(
-            native_obb_to_tensor(native_obb_from_inference(response())).image_metadata
-        )
-        del result["prediction_type"]
-        if stated != "missing":
-            result["prediction_type"] = stated
-        return result
-
-    first, second = header(first_states), header(second_states)
-    before = (dict(first), dict(second))
-
-    combined = combined_native_header(
-        first, second, class_heading={"plane": True, "stone": False}
-    )
-
-    # The first input wins. The second one only fills a type the first lacks.
-    stated_by_second = None if second_states == "missing" else second_states
-    assert combined["prediction_type"] == (first_states or stated_by_second)
-    assert (first, second) == before
-
-
-def test_combined_numpy_header_has_no_prediction_type():
-    from roboflow_workflows.core_steps.common.oriented import combined_native_header
-
-    first = native_obb_from_inference(response()).metadata
-    second = native_obb_from_inference(response()).metadata
-    assert "prediction_type" not in first and "prediction_type" not in second
-
-    combined = combined_native_header(
-        first, second, class_heading={"plane": True, "stone": False}
-    )
-
-    assert "prediction_type" not in combined
-    assert set(combined) == set(first)
-
-
-def _perspective_corrected(carrier):
-    """Run tensor Perspective Correction with a mapping that moves nothing."""
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1_tensor,
-    )
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-    [result] = v1_tensor.PerspectiveCorrectionBlockV1().run(
-        images=[image],
-        predictions=[carrier],
-        perspective_polygons=[[0, 0], [100, 0], [100, 78], [0, 78]],
-        transformed_rect_width=101,
-        transformed_rect_height=79,
-        extend_perspective_polygon_by_detections_anchor="",
-        warp_image=True,
-    )
-    return result["corrected_coordinates"]
-
-
-def _tensor_carriers_stating_object_detection(empty, through_block):
-    """Build the tensor state that exists in workflows from before this change.
-
-    Tensor Perspective Correction gives a carrier without a stated type the
-    header value ``object-detection`` and keeps ``native_obb``; the rows get no
-    ``prediction_type``. Returns that carrier, the same carrier built with the
-    type stated everywhere, and a fresh second prediction in the same frame.
-    """
-    old = _carrier_from_before_prediction_type(True, empty)
-    reference = _carrier_from_before_prediction_type(True, empty, strip=False)
-    fresh = _fresh_model_carrier(True)
-    if through_block:
-        old, reference, fresh = map(_perspective_corrected, (old, reference, fresh))
-    else:
-        old.image_metadata["prediction_type"] = "object-detection"
-    return old, reference, fresh
-
-
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("through_block", [True, False])
-def test_tensor_carrier_stating_object_detection_keeps_its_header_value(
-    monkeypatch, empty, through_block
-):
-    """A stated ``prediction_type`` is never overwritten; see ``native_obb_to_tensor``."""
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import (
-        deserialize_native_obb,
-        is_native_obb,
-    )
-
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", True)
-    old, reference, _ = _tensor_carriers_stating_object_detection(empty, through_block)
-    # The state itself: an oriented carrier whose header says `object-detection`.
-    assert is_native_obb(old) and old.image_metadata["native_obb"] is True
-    assert old.image_metadata["prediction_type"] == "object-detection"
-    assert all("prediction_type" not in row for row in old.bboxes_metadata or [])
-    assert reference.image_metadata["prediction_type"] == PREDICTION_TYPE
-    header_before = dict(old.image_metadata)
-
-    replayed = deserialize_native_obb("input", old)
-    converted = native_obb_to_tensor(old)
-
-    assert replayed.image_metadata["prediction_type"] == "object-detection"
-    assert converted.image_metadata["prediction_type"] == "object-detection"
-    assert old.image_metadata == header_before
-    # The wire format is that of the same carrier built with the type stated.
-    expected = serialise_native_obb(reference)
-    assert len(expected["predictions"]) == (0 if empty else 1)
-    assert serialise_native_obb(old) == expected
-    assert serialise_native_obb(replayed) == expected
-    assert serialise_native_obb(converted) == expected
-
-
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("through_block", [True, False])
-@pytest.mark.parametrize("old_first", [True, False])
-def test_tensor_carrier_stating_object_detection_combines_with_a_fresh_prediction(
-    empty, through_block, old_first
-):
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1_tensor,
-    )
-
-    def combine(old, fresh):
-        first, second = (old, fresh) if old_first else (fresh, old)
-        return v1_tensor.DetectionsCombineBlockV1().run(first, second)["predictions"]
-
-    old, reference, fresh = _tensor_carriers_stating_object_detection(
-        empty, through_block
-    )
-
-    combined = combine(old, fresh)
-
-    # The first input wins for the whole header, the stated type included.
-    assert combined.image_metadata["prediction_type"] == (
-        "object-detection" if old_first else PREDICTION_TYPE
-    )
-    serialized = serialise_native_obb(combined)
-    expected = [] if empty else ["plane0"]
-    expected = expected + ["stone1"] if old_first else ["stone1"] + expected
-    assert [row["detection_id"] for row in serialized["predictions"]] == expected
-    assert serialized == serialise_native_obb(combine(reference, fresh))
-    OrientedWorkflowInferenceResponse.model_validate(serialized)
-
-
-def _tensor_pair_read_in_a_numpy_process(monkeypatch):
-    """Deserialize two tensor carriers with the NumPy representation selected.
-
-    Both hold the same row. The first has no ``prediction_type`` anywhere, as
-    code from before that key builds it. The second states it in its header,
-    as tensor carriers do now. Returns the two results and the two sources.
-    """
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
-    without_key = _carrier_from_before_prediction_type(True, False)
-    with_key = _carrier_from_before_prediction_type(True, False, strip=False)
-    assert "prediction_type" not in without_key.image_metadata
-    assert with_key.image_metadata["prediction_type"] == PREDICTION_TYPE
-    for source in (without_key, with_key):
-        assert all("prediction_type" not in row for row in source.bboxes_metadata)
-
-    results = [
-        deserialize_native_obb("input", source) for source in (without_key, with_key)
-    ]
-
-    assert all(isinstance(result, sv.Detections) for result in results)
-    return results, [without_key, with_key]
-
-
-def test_tensor_carriers_read_in_a_numpy_process_have_equal_headers(monkeypatch):
-    """Tensor carriers with and without the header key must keep merging."""
-    (old, new), sources = _tensor_pair_read_in_a_numpy_process(monkeypatch)
-
-    # A NumPy carrier states the type in its data column, not in its header.
-    assert set(old.metadata) == set(new.metadata)
-    for result in (old, new):
-        assert "prediction_type" not in result.metadata
-        assert result.data["prediction_type"].tolist() == [PREDICTION_TYPE]
-    for first, second in ((old, new), (new, old)):
-        merged = sv.Detections.merge([first, second])
-        assert merged.data["detection_id"].tolist() == ["plane0", "plane0"]
-        assert merged.data["prediction_type"].tolist() == [PREDICTION_TYPE] * 2
-        assert "prediction_type" not in merged.metadata
-    # Dropping the header copy leaves the wire format as it was.
-    serialized = [serialise_native_obb(result) for result in (old, new)]
-    assert serialized[0] == serialized[1]
-    assert serialized == [serialise_native_obb(source) for source in sources]
-    assert set(serialized[0]) == {"predictions", "image", "task_type", "class_heading"}
-    # The sources still hold what they held.
-    assert "prediction_type" not in sources[0].image_metadata
-    assert sources[1].image_metadata["prediction_type"] == PREDICTION_TYPE
-
-
-@pytest.mark.parametrize("old_first", [True, False])
-def test_tensor_carriers_read_in_a_numpy_process_pass_stitch_and_consensus(
-    monkeypatch, old_first
-):
-    """Detections Stitch v1 and Detections Consensus v1 merge carriers directly."""
-    from roboflow_workflows.core_steps.fusion.detections_consensus import (
-        v1 as consensus,
-    )
-    from roboflow_workflows.core_steps.fusion.detections_stitch import v1 as stitch
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    (old, new), _ = _tensor_pair_read_in_a_numpy_process(monkeypatch)
-    first, second = (old, new) if old_first else (new, old)
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-
-    stitched = stitch.DetectionsStitchBlockV1().run(
-        reference_image=image,
-        predictions=[first, second],
-        overlap_filtering_strategy="none",
-        iou_threshold=0.3,
-    )["predictions"]
-    [agreed] = consensus.DetectionsConsensusBlockV1().run(
-        predictions_batches=[[first], [second]],
-        required_votes=2,
-        class_aware=True,
-        iou_threshold=0.3,
-        confidence=0.0,
-        classes_to_consider=None,
-        required_objects=None,
-        presence_confidence_aggregation=consensus.AggregationMode.MAX,
-        detections_merge_confidence_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_coordinates_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_mask_aggregation=consensus.MaskAggregationMode.UNION,
-    )
-
-    assert stitched.data["detection_id"].tolist() == ["plane0", "plane0"]
-    assert "prediction_type" not in stitched.metadata
-    assert len(serialise_native_obb(stitched)["predictions"]) == 2
-    # Both sources saw the same box, so they agree on one detection.
-    assert len(agreed["predictions"]) == 1
-
-
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("through_block", [True, False])
-def test_numpy_process_drops_a_header_that_states_object_detection(
-    monkeypatch, empty, through_block
-):
-    """The NumPy exit drops the header key whatever it says; see the deserializer."""
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
-    old, reference, _ = _tensor_carriers_stating_object_detection(empty, through_block)
-    assert old.image_metadata["prediction_type"] == "object-detection"
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
-
-    replayed = deserialize_native_obb("input", old)
-
-    assert isinstance(replayed, sv.Detections)
-    assert "prediction_type" not in replayed.metadata
-    assert replayed.data["prediction_type"].tolist() == (
-        [] if empty else [PREDICTION_TYPE]
-    )
-    # The source is not modified.
-    assert old.image_metadata["prediction_type"] == "object-detection"
-    assert serialise_native_obb(replayed) == serialise_native_obb(reference)
-
-
-def _legacy_and_reference_read_in_a_numpy_process(monkeypatch, through_block):
-    """Deserialize a legacy and a current tensor carrier as NumPy carriers.
-
-    The legacy carrier states ``object-detection`` in its header (what tensor
-    Perspective Correction gives a carrier without a stated type). The reference
-    carrier states the oriented value. Both hold the same row. Returns the two
-    NumPy results and the two tensor sources.
-    """
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
-    old, reference, _ = _tensor_carriers_stating_object_detection(False, through_block)
-    assert old.image_metadata["prediction_type"] == "object-detection"
-    assert reference.image_metadata["prediction_type"] == PREDICTION_TYPE
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
-
-    results = [deserialize_native_obb("input", source) for source in (old, reference)]
-
-    assert all(isinstance(result, sv.Detections) for result in results)
-    return results, [old, reference]
-
-
-@pytest.mark.parametrize("through_block", [True, False])
-def test_legacy_and_reference_tensor_carriers_merge_in_a_numpy_process(
-    monkeypatch, through_block
-):
-    """A header that says ``object-detection`` must not block a NumPy merge."""
-    (old, new), sources = _legacy_and_reference_read_in_a_numpy_process(
-        monkeypatch, through_block
-    )
-
-    assert set(old.metadata) == set(new.metadata)
-    for result in (old, new):
-        assert "prediction_type" not in result.metadata
-        assert result.data["prediction_type"].tolist() == [PREDICTION_TYPE]
-    for first, second in ((old, new), (new, old)):
-        merged = sv.Detections.merge([first, second])
-        assert merged.data["detection_id"].tolist() == ["plane0", "plane0"]
-        assert merged.data["prediction_type"].tolist() == [PREDICTION_TYPE] * 2
-        assert "prediction_type" not in merged.metadata
-        assert len(serialise_native_obb(merged)["predictions"]) == 2
-    # Dropping the header key leaves the wire format as it was.
-    serialized = [serialise_native_obb(result) for result in (old, new)]
-    assert serialized[0] == serialized[1]
-    assert serialized == [serialise_native_obb(source) for source in sources]
-    assert "prediction_type" not in serialized[0]
-    assert all("prediction_type" not in row for row in serialized[0]["predictions"])
-    # The sources still hold what they held.
-    assert sources[0].image_metadata["prediction_type"] == "object-detection"
-    assert sources[1].image_metadata["prediction_type"] == PREDICTION_TYPE
-
-
-@pytest.mark.parametrize("through_block", [True, False])
-@pytest.mark.parametrize("old_first", [True, False])
-def test_legacy_and_reference_tensor_carriers_pass_numpy_stitch_and_consensus(
-    monkeypatch, through_block, old_first
-):
-    """Detections Stitch v1 and Detections Consensus v1 merge carriers directly."""
-    from roboflow_workflows.core_steps.fusion.detections_consensus import (
-        v1 as consensus,
-    )
-    from roboflow_workflows.core_steps.fusion.detections_stitch import v1 as stitch
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
-    (old, new), _ = _legacy_and_reference_read_in_a_numpy_process(
-        monkeypatch, through_block
-    )
-    first, second = (old, new) if old_first else (new, old)
-    image = WorkflowImageData(
-        parent_metadata=ImageParentMetadata(parent_id="image"),
-        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
-    )
-
-    stitched = stitch.DetectionsStitchBlockV1().run(
-        reference_image=image,
-        predictions=[first, second],
-        overlap_filtering_strategy="none",
-        iou_threshold=0.3,
-    )["predictions"]
-    [agreed] = consensus.DetectionsConsensusBlockV1().run(
-        predictions_batches=[[first], [second]],
-        required_votes=2,
-        class_aware=True,
-        iou_threshold=0.3,
-        confidence=0.0,
-        classes_to_consider=None,
-        required_objects=None,
-        presence_confidence_aggregation=consensus.AggregationMode.MAX,
-        detections_merge_confidence_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_coordinates_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_mask_aggregation=consensus.MaskAggregationMode.UNION,
-    )
-
-    assert stitched.data["detection_id"].tolist() == ["plane0", "plane0"]
-    assert "prediction_type" not in stitched.metadata
-    assert len(serialise_native_obb(stitched)["predictions"]) == 2
-    # Both sources saw the same box, so they agree on one detection.
-    assert len(agreed["predictions"]) == 1
-
-
-def _prediction_types_for_a_custom_python_block(carrier):
-    """Read the column a custom Python block sees for a tensor carrier."""
-    from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
-        native_detections_to_sv,
-    )
-
-    return native_detections_to_sv(carrier).data["prediction_type"].tolist()
-
-
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("source", ["model", "workflow input"])
-def test_fresh_tensor_carrier_states_its_type_in_the_header_only(
-    monkeypatch, empty, source
-):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", True)
-    payload = response()
-    if empty:
-        payload["predictions"] = []
-    rows = len(payload["predictions"])
-
-    carrier = (
-        native_obb_to_tensor(native_obb_from_inference(payload))
-        if source == "model"
-        else deserialize_native_obb("input", payload)
-    )
-
-    # As ordinary tensor detections: one value per image, none per row.
-    assert carrier.image_metadata["prediction_type"] == PREDICTION_TYPE
-    assert len(carrier.bboxes_metadata) == rows
-    assert all("prediction_type" not in row for row in carrier.bboxes_metadata)
-    assert _prediction_types_for_a_custom_python_block(carrier) == (
-        [PREDICTION_TYPE] * rows
-    )
-
-
-@pytest.mark.parametrize("empty", [False, True])
-def test_perspective_corrected_legacy_carrier_shows_its_header_type_to_custom_blocks(
-    monkeypatch, empty
-):
-    """A per-row value outranks the header where a custom Python block reads it.
-
-    Tensor Perspective Correction gives a carrier without a stated type the
-    header value ``object-detection``. Replaying that carrier must not add rows
-    that say otherwise.
-    """
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
-    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", True)
-    old, reference, _ = _tensor_carriers_stating_object_detection(empty, True)
-    rows = 0 if empty else 1
-    assert _prediction_types_for_a_custom_python_block(old) == (
-        ["object-detection"] * rows
-    )
-
-    replayed = deserialize_native_obb("input", old)
-
-    assert replayed.image_metadata["prediction_type"] == "object-detection"
-    assert len(replayed.bboxes_metadata) == rows
-    assert all("prediction_type" not in row for row in replayed.bboxes_metadata)
-    assert _prediction_types_for_a_custom_python_block(replayed) == (
-        ["object-detection"] * rows
-    )
-    assert serialise_native_obb(replayed) == serialise_native_obb(reference)
-
-
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("stated", [PREDICTION_TYPE, "object-detection"])
-@pytest.mark.parametrize("route", ["conversion", "numpy process"])
-def test_tensor_to_numpy_to_tensor_keeps_header_and_rows(
-    monkeypatch, empty, stated, route
-):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import (
-        deserialize_native_obb,
-        native_obb_to_sv,
-    )
-
-    source = _carrier_from_before_prediction_type(True, empty, strip=False)
-    source.image_metadata["prediction_type"] = stated
-    serialized = serialise_native_obb(source)
-
-    if route == "conversion":
-        middle = native_obb_to_sv(source)
-    else:
-        monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
-        middle = deserialize_native_obb("input", source)
-    back = native_obb_to_tensor(middle)
-
-    assert isinstance(middle, sv.Detections)
-    if route == "numpy process":
-        # The NumPy exit of the deserializer drops the header key, so the way
-        # back fills in the oriented value, whatever the source header said.
-        assert "prediction_type" not in middle.metadata
-        expected_header = dict(source.image_metadata, prediction_type=PREDICTION_TYPE)
-    else:
-        assert middle.metadata["prediction_type"] == stated
-        expected_header = source.image_metadata
-    assert back.image_metadata == expected_header
-    assert len(back.bboxes_metadata) == len(source.bboxes_metadata)
-    for row, expected in zip(back.bboxes_metadata, source.bboxes_metadata):
-        assert set(row) == set(expected)
-        assert "prediction_type" not in row
-    assert serialise_native_obb(middle) == serialized
-    assert serialise_native_obb(back) == serialized
-
-
-def test_mixed_prediction_types_reach_a_custom_python_block_complete():
-    """Rows that state different types keep a value in every row.
-
-    Only a hand-built carrier has such rows. A column with a gap would show
-    ``None`` to a custom Python block for the oriented row.
-    """
-    from roboflow_workflows.core_steps.common.oriented import (
-        assert_native_invariants,
-        native_obb_to_sv,
-    )
-
-    carrier = native_obb_from_inference(response())
-    carrier.data["prediction_type"] = np.asarray([PREDICTION_TYPE, "object-detection"])
-
-    converted = native_obb_to_tensor(carrier)
-
-    expected = [PREDICTION_TYPE, "object-detection"]
-    assert [row["prediction_type"] for row in converted.bboxes_metadata] == expected
-    assert converted.image_metadata["prediction_type"] == PREDICTION_TYPE
-    assert _prediction_types_for_a_custom_python_block(converted) == expected
-    assert native_obb_to_sv(converted).data["prediction_type"].tolist() == expected
-    assert_native_invariants(converted)
-    assert serialise_native_obb(converted) == serialise_native_obb(carrier)
-    # The input is not modified.
-    assert carrier.data["prediction_type"].tolist() == expected
-
-
-@pytest.mark.parametrize("header", [None, PREDICTION_TYPE, "object-detection"])
-@pytest.mark.parametrize("empty", [False, True])
-def test_all_native_prediction_types_reach_a_custom_python_block_from_the_header(
-    header, empty
-):
-    """Rows that all state the native value hold no key; the header speaks."""
-    payload = response()
-    if empty:
-        payload["predictions"] = []
-    rows = len(payload["predictions"])
-    carrier = native_obb_from_inference(payload)
-    assert carrier.data["prediction_type"].tolist() == [PREDICTION_TYPE] * rows
-    if header is not None:
-        carrier.metadata["prediction_type"] = header
-
-    converted = native_obb_to_tensor(carrier)
-
-    shown = header or PREDICTION_TYPE
-    assert converted.image_metadata["prediction_type"] == shown
-    assert len(converted.bboxes_metadata) == rows
-    assert all("prediction_type" not in row for row in converted.bboxes_metadata)
-    assert _prediction_types_for_a_custom_python_block(converted) == [shown] * rows
