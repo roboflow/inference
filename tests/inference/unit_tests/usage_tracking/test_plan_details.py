@@ -2,9 +2,11 @@ import datetime
 import hashlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event, Lock
 from unittest import mock
 
+import pytest
+import requests
 import requests_mock
 
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
@@ -12,6 +14,75 @@ from inference.usage_tracking.payload_helpers import sha256_hash
 from inference.usage_tracking.plan_details import PlanDetails
 
 PLAN_URL = "https://api.example.com/usage/plan"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"status_code": 429},
+        {"status_code": 503},
+        {"exc": requests.Timeout},
+        {"text": "invalid"},
+        {"json": {}},
+    ],
+)
+def test_unknown_grant_quota_blocks_only_until_a_successful_lookup(failure):
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    with requests_mock.Mocker() as api:
+        api.get(PLAN_URL, [failure, {"json": {"over_quota": False}}])
+        plan = plans.get_api_key_plan("wfgr_stream")
+        assert plan["over_quota"] is True
+        assert plan["quota_error"] == "unavailable"
+        fresh = plans.get_api_key_plan("wfgr_stream")
+        assert fresh["over_quota"] is False
+        assert "quota_error" not in fresh
+        assert api.call_count == 2
+
+
+@pytest.mark.parametrize("enterprise", [True, False])
+def test_expired_decision_keeps_usage_metadata_without_extending_quota(enterprise):
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    with requests_mock.Mocker() as api:
+        api.get(
+            PLAN_URL,
+            [
+                {"json": {"over_quota": False, "is_enterprise": enterprise}},
+                {"status_code": 429},
+                {"status_code": 503},
+                {"json": {"over_quota": False, "is_enterprise": not enterprise}},
+            ],
+        )
+        assert (
+            plans.get_api_key_plan("wfgr_stream", date_time_now=now)["over_quota"]
+            is False
+        )
+        for second in [121, 122]:
+            plan = plans.get_api_key_plan(
+                "wfgr_stream", date_time_now=now + datetime.timedelta(seconds=second)
+            )
+            assert plan["is_enterprise"] is enterprise
+            assert plan["over_quota"] is True
+            assert plan["quota_error"] == "unavailable"
+        fresh = plans.get_api_key_plan(
+            "wfgr_stream", date_time_now=now + datetime.timedelta(seconds=123)
+        )
+        assert fresh["is_enterprise"] is not enterprise
+        assert fresh["over_quota"] is False
+
+
+class _ObservedLock:
+    def __init__(self):
+        self.lock = Lock()
+        self.waiting = Event()
+
+    def __enter__(self):
+        if not self.lock.acquire(blocking=False):
+            self.waiting.set()
+            self.lock.acquire()
+
+    def __exit__(self, *exc):
+        self.lock.release()
 
 
 def test_grant_quota_check_reuses_the_last_plan_through_a_rate_limited_refresh():
@@ -111,9 +182,10 @@ def test_concurrent_check_cannot_restore_an_old_grant_decision():
     )
     now = datetime.datetime.now(tz=datetime.timezone.utc)
     first = Event()
-    second = Event()
     release = Event()
     key = "wfgr_stream"
+    lock = _ObservedLock()
+    plans._grant_refresh_locks[sha256_hash(key, length=64)] = lock
 
     def lookup(url, **kwargs):
         if not first.is_set():
@@ -122,7 +194,6 @@ def test_concurrent_check_cannot_restore_an_old_grant_decision():
             response = mock.Mock(status_code=200)
             response.json.return_value = {"over_quota": False}
             return response
-        second.set()
         return mock.Mock(status_code=403)
 
     with mock.patch("requests.get", side_effect=lookup), ThreadPoolExecutor(2) as pool:
@@ -134,7 +205,7 @@ def test_concurrent_check_cannot_restore_an_old_grant_decision():
                 key,
                 date_time_now=now + datetime.timedelta(seconds=1),
             )
-            second.wait(timeout=0.25)
+            assert lock.waiting.wait(timeout=5)
         finally:
             release.set()
         initial.result(timeout=2)
@@ -150,6 +221,8 @@ def test_concurrent_check_cannot_restore_an_old_grant_decision():
 def test_a_sender_poll_cannot_mask_a_quota_denial_with_a_rate_limit():
     plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
     key = "wfgr_stream"
+    lock = _ObservedLock()
+    plans._grant_refresh_locks[sha256_hash(key, length=64)] = lock
     now = datetime.datetime.now(tz=datetime.timezone.utc)
     with requests_mock.Mocker() as api:
         api.get(PLAN_URL, json={"over_quota": False})
@@ -157,7 +230,6 @@ def test_a_sender_poll_cannot_mask_a_quota_denial_with_a_rate_limit():
 
     started = Event()
     release = Event()
-    sender_started = Event()
 
     def lookup(url, **kwargs):
         if started.is_set():
@@ -169,8 +241,6 @@ def test_a_sender_poll_cannot_mask_a_quota_denial_with_a_rate_limit():
         return response
 
     def poll(second):
-        if second == 62:
-            sender_started.set()
         return plans.get_api_key_plan(
             key, date_time_now=now + datetime.timedelta(seconds=second)
         )
@@ -182,7 +252,7 @@ def test_a_sender_poll_cannot_mask_a_quota_denial_with_a_rate_limit():
         try:
             assert started.wait(timeout=5)
             sender = pool.submit(poll, 62)
-            assert sender_started.wait(timeout=5)
+            assert lock.waiting.wait(timeout=5)
         finally:
             release.set()
         assert watchdog.result(timeout=2)["over_quota"] is True

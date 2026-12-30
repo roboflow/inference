@@ -153,13 +153,16 @@ class PlanDetails(SQLiteWrapper):
             date_time_now: UTC time of the grant lookup.
 
         Returns:
-            The fetched plan, a previous plan on failure, or the initial defaults.
+            The fetched plan or cached flags. A grant without a usable quota
+            decision reports over_quota and a quota_error to block streaming.
         """
         if is_workflow_grant(api_key):
-            return self._grant_plan(api_key, date_time_now, force=True)
-        return self._refresh_plan(api_key, sqlite_connection)
+            plan = self._grant_plan(api_key, now=date_time_now, force=True)
+        else:
+            plan = self._refresh_plan(api_key, sqlite_connection=sqlite_connection)
+        return plan
 
-    def _grant_plan(self, api_key, now, *, force):
+    def _grant_plan(self, api_key, *, now, force):
         digest = sha256_hash(api_key, length=64)
         # The watchdog and usage sender can refresh the same grant. Serialize
         # only these callers. The lock disappears when its last waiter exits.
@@ -170,10 +173,14 @@ class PlanDetails(SQLiteWrapper):
             with self._grant_plans_lock:
                 cached = self._grant_plans.get(digest)
             if not force and cached and checked_at <= cached.valid_until:
-                return cached.flags.copy()
-            return self._refresh_plan(api_key, None, checked_at=checked_at)
+                plan = cached.flags.copy()
+            else:
+                plan = self._refresh_plan(
+                    api_key, sqlite_connection=None, checked_at=checked_at
+                )
+            return plan
 
-    def _refresh_plan(self, api_key, sqlite_connection, *, checked_at=None):
+    def _refresh_plan(self, api_key, *, sqlite_connection, checked_at=None):
         ssl_verify = ssl_verify_for_endpoint(self._api_plan_endpoint_url)
 
         grant = checked_at is not None
@@ -219,11 +226,19 @@ class PlanDetails(SQLiteWrapper):
                     api_key_plan[self._is_billed_col_name] = False
                     api_key_plan[self._over_quota_col_name] = True
                     if grant and not rate_limited:
+                        if response.status_code in (401, 403):
+                            api_key_plan["quota_error"] = "denied"
+                        elif response.status_code != 402:
+                            api_key_plan["quota_error"] = "unavailable"
                         with self._grant_plans_lock:
                             self._grant_plans.pop(api_key_hash, None)
                         return api_key_plan
             else:
                 api_key_plan_from_api: Dict[str, bool] = response.json()
+                if grant and not isinstance(
+                    api_key_plan_from_api.get(self._over_quota_col_name), bool
+                ):
+                    raise ValueError("Missing or invalid workflow quota decision")
                 api_key_plan[self._is_enterprise_col_name] = api_key_plan_from_api.get(
                     self._is_enterprise_col_name, self._is_enterprise_default
                 )
@@ -243,7 +258,7 @@ class PlanDetails(SQLiteWrapper):
                     tz=datetime.timezone.utc
                 ).strftime(format=self._ts_format)
         except requests.exceptions.JSONDecodeError:
-            logger.debug("Could not parse api key plan '%s'", response.content)
+            logger.debug("Could not parse api key plan")
         except Exception as exc:
             # The text of a rejected header error holds the header value.
             logger.debug(
@@ -268,10 +283,15 @@ class PlanDetails(SQLiteWrapper):
                         self._grant_plans[api_key_hash] = cached._replace(
                             valid_until=cached.fetched_at + 2 * self._grant_ttl
                         )
-                    return cached.flags.copy()
+                    plan = cached.flags.copy()
+                    return plan
 
-                self._grant_plans.pop(api_key_hash, None)
+                # Keep the last plan classification for usage reports. An expired
+                # decision cannot authorize a stream or delay the next refresh.
+                if cached:
+                    api_key_plan = cached.flags.copy()
                 api_key_plan[self._over_quota_col_name] = True
+                api_key_plan["quota_error"] = "unavailable"
                 return api_key_plan
 
         api_key_hash = api_key_plan[self._api_key_hash_col_name]
@@ -303,7 +323,8 @@ class PlanDetails(SQLiteWrapper):
             date_time_now: UTC time used to check freshness.
 
         Returns:
-            Plan flags and metadata for the supplied credential.
+            Plan flags and metadata. A grant quota_error distinguishes a failed
+            check from an explicit over-quota decision.
         """
         if not api_key:
             return {
@@ -317,7 +338,8 @@ class PlanDetails(SQLiteWrapper):
             }
 
         if is_workflow_grant(api_key):
-            return self._grant_plan(api_key, date_time_now, force=False)
+            plan = self._grant_plan(api_key, now=date_time_now, force=False)
+            return plan
         if date_time_now is None:
             date_time_now = datetime.datetime.now(tz=datetime.timezone.utc)
         api_key_hash = sha256_hash(api_key, length=-1)
