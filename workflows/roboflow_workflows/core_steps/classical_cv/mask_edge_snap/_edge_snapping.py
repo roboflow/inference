@@ -118,53 +118,57 @@ def _remove_small_edges(edges: np.ndarray, *, min_contour_area: float) -> np.nda
 def _snap_mask(
     mask: np.ndarray, *, magnitude: np.ndarray, edges: np.ndarray, tolerance: int
 ) -> np.ndarray:
-    height, width = mask.shape
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     dilated_mask = cv2.dilate(mask, np.ones((3, 3), np.uint8))
     valid_edges = edges & ((distance <= tolerance) | (dilated_mask == 0))
+    edge_strength = magnitude * valid_edges
 
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     contour_groups = {}
     for index, contour in enumerate(contours):
-        points = contour.reshape(-1, 2).astype(np.float32)
-        number_of_points = len(points)
-        snapped_points = points.copy()
-
-        for i, (x, y) in enumerate(points):
-            tangent = (
-                points[(i + _TANGENT_WINDOW) % number_of_points]
-                - points[(i - _TANGENT_WINDOW) % number_of_points]
-            )
-            tangent_length = np.linalg.norm(tangent)
-            if tangent_length < 1e-6:
-                continue
-
-            tangent /= tangent_length
-            normal_x, normal_y = -tangent[1], tangent[0]
-            best_score = 0.0
-            for sign in (1.0, -1.0):
-                for offset in range(1, tolerance + 1):
-                    edge_x = int(round(x + sign * normal_x * offset))
-                    edge_y = int(round(y + sign * normal_y * offset))
-                    if (
-                        0 <= edge_x < width
-                        and 0 <= edge_y < height
-                        and valid_edges[edge_y, edge_x]
-                    ):
-                        proximity = 1.0 - offset / (tolerance + 1)
-                        score = float(magnitude[edge_y, edge_x]) * proximity
-                        if score > best_score:
-                            best_score = score
-                            snapped_points[i] = (edge_x, edge_y)
-
+        snapped_points = _snap_points(
+            contour.reshape(-1, 2).astype(np.float32),
+            edge_strength=edge_strength,
+            tolerance=tolerance,
+        )
         parent = hierarchy[0][index][3]
         group = index if parent == -1 else parent
-        contour_groups.setdefault(group, []).append(snapped_points.astype(np.int32))
+        contour_groups.setdefault(group, []).append(snapped_points)
 
     # One call per outer contour and its holes: snapped regions can overlap, and
     # filling them all in one call would clear the overlap.
-    snapped_mask = np.zeros((height, width), dtype=np.uint8)
+    snapped_mask = np.zeros_like(mask)
     for contour_group in contour_groups.values():
         cv2.fillPoly(snapped_mask, contour_group, color=1)
 
     return snapped_mask.astype(bool)
+
+
+def _snap_points(
+    points: np.ndarray, *, edge_strength: np.ndarray, tolerance: int
+) -> np.ndarray:
+    """Move each contour point along its normal to the best edge, if there is one."""
+    tangents = np.roll(points, -_TANGENT_WINDOW, axis=0) - np.roll(
+        points, _TANGENT_WINDOW, axis=0
+    )
+    tangents /= np.maximum(np.linalg.norm(tangents, axis=1, keepdims=True), 1)
+    normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
+
+    # Offset 0 keeps the point. It scores 0 and comes first, so it wins without edges.
+    distances = np.arange(1, tolerance + 1)
+    offsets = np.concatenate([[0], distances, -distances])
+    proximity = 1.0 - np.abs(offsets) / (tolerance + 1)
+    proximity[0] = 0.0
+
+    # Matches v1's scalar math, which is float64 on NumPy 1 and float32 on NumPy 2.
+    steps = offsets.astype(np.result_type(np.float32(1), 1.0))
+    candidates = np.rint(points[:, None] + normals[:, None] * steps[:, None])
+    candidates = candidates.astype(np.int32)
+
+    height, width = edge_strength.shape
+    x, y = candidates[..., 0], candidates[..., 1]
+    is_inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)
+    strength = edge_strength[y.clip(0, height - 1), x.clip(0, width - 1)] * is_inside
+    best = (strength * proximity).argmax(axis=1)
+
+    return candidates[np.arange(len(points)), best]

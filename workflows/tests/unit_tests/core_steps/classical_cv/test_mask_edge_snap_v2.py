@@ -1,10 +1,13 @@
-from typing import Callable, Tuple
+from typing import Callable, Dict, Tuple
 
 import cv2
 import numpy as np
 import pytest
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.classical_cv.mask_edge_snap._edge_snapping import (
+    _snap_points,
+)
 from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1 import (
     MaskEdgeSnapBlockV1,
 )
@@ -189,6 +192,71 @@ def test_mask_edge_snap_v2_matches_v1_for_0_255_masks() -> None:
     # then
     np.testing.assert_array_equal(snapped_masks, expected_masks)
     np.testing.assert_array_equal(edges, expected_edges)
+
+
+def test_mask_edge_snap_v2_matches_v1_at_large_coordinates() -> None:
+    # given
+    width = 32000
+    center = (width - 70, 60)
+    image = np.full((120, width, 3), 60, dtype=np.uint8)
+    cv2.ellipse(image, center, (50, 38), 17, 0, 360, (170, 170, 170), -1)
+    mask = np.zeros((120, width), dtype=np.uint8)
+    cv2.ellipse(mask, center, (44, 32), 17, 0, 360, 1, -1)
+    segmentation = _to_sv_detections(mask[None] > 0)
+
+    # when
+    expected_masks, _ = _run(
+        MaskEdgeSnapBlockV1(), image=image, segmentation=segmentation
+    )
+    snapped_masks, _ = _run(
+        MaskEdgeSnapBlockV2(), image=image, segmentation=segmentation
+    )
+
+    # then
+    np.testing.assert_array_equal(snapped_masks, expected_masks)
+
+
+@pytest.mark.parametrize(
+    "tolerance, edge_strengths, expected_y",
+    [
+        (3, {7: 4.0, 13: 4.0}, 7),
+        (3, {11: 2.0, 8: 3.0}, 8),
+        (3, {9: 2.0, 8: 3.0, 7: 6.0}, 9),
+        (3, {9: 2.0, 7: 7.0}, 7),
+        (3, {10: 9.0, 8: 3.0}, 8),
+        (3, {}, 10),
+        (0, {9: 2.0}, 10),
+    ],
+    ids=[
+        "equal_on_both_sides",
+        "equal_but_farther_outside",
+        "equal_near_and_far",
+        "far_edge_scores_higher",
+        "edge_under_the_point_is_ignored",
+        "no_edges",
+        "zero_tolerance",
+    ],
+)
+def test_snap_points_picks_edge_by_score_then_by_search_order(
+    tolerance: int, edge_strengths: Dict[int, float], expected_y: int
+) -> None:
+    # given
+    mask = np.zeros((41, 41), dtype=np.uint8)
+    mask[10:31, 10:31] = 1
+    contours, _ = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    points = contours[0].reshape(-1, 2).astype(np.float32)
+    top_edge_point = np.flatnonzero((points == (20, 10)).all(axis=1))[0]
+    edge_strength = np.zeros((41, 41), dtype=np.float32)
+    for y, strength in edge_strengths.items():
+        edge_strength[y, 20] = strength
+
+    # when
+    snapped_points = _snap_points(
+        points, edge_strength=edge_strength, tolerance=tolerance
+    )
+
+    # then
+    assert snapped_points[top_edge_point].tolist() == [20, expected_y]
 
 
 @pytest.mark.parametrize("min_contour_area", [0.0, 50.0, 1000.0])
