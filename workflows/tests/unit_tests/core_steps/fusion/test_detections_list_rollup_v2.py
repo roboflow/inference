@@ -632,6 +632,35 @@ def test_upright_parent_grown_by_offset_names_one_parent_in_both_representations
     assert saved_without_offset["image"] == saved["image"]
 
 
+def test_grown_upright_parent_stitched_onto_the_outer_crop_names_that_crop() -> None:
+    # given: an upright box on a 150 x 150 px tile at (10, 10) of the outer
+    # crop, grown by Detection Offset v2 from (22, 22)-(118, 118) by 4 px. Its
+    # row names the detection it grew from ("det-0"). Detections Stitch v2 then
+    # moves it onto the outer crop, where it is the inner crop
+    # (30, 30)-(130, 130), and states the outer crop as the parent of every row.
+    tile = crop_of(_outer_crop(), 10, 10, 150, 150)
+    after_offset = grown(carrier(upright([[22, 22, 118, 118]], image=tile)), offset=4)
+    stitch = block_module("fusion.detections_stitch.v2")
+    parent = stitch.DetectionsStitchBlockV2().run(
+        reference_image=_outer_crop(),
+        predictions=[after_offset],
+        overlap_filtering_strategy="none",
+        iou_threshold=0.3,
+    )["predictions"]
+    child = oriented(IN_INNER_CROP, image=_inner_crop())
+
+    # when
+    saved = serialise_native_obb(_rolled_up([child], parent=parent))
+
+    # then: the parent is the outer crop, in NumPy and in tensor
+    (row,) = saved["predictions"]
+    assert row["parent_id"] == "crop-100-50"
+    assert row["obb"] == pytest.approx([80.0, 80.0, 20.0, 10.0, np.radians(30)])
+    assert saved["image"] == {"height": 200, "width": 200}
+    # and the output of Detection Offset still names the detection it grew from
+    assert stored(after_offset, "parent_id") == ["det-0"]
+
+
 def test_box_of_a_crop_inside_a_crop_of_an_image_without_a_source_mapping_combines_with_its_parent() -> (
     None
 ):

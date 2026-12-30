@@ -462,6 +462,26 @@ def manage_crops_metadata(
     )
     detections.image_metadata = image_metadata
 
+    # A row may state its own parent: Detection Offset writes the detection a
+    # box grew from there. The NumPy sibling overwrites the whole ``parent_id``
+    # column with the reference image, so such a row gets the same value here.
+    # Rows without the key stay without it. The rows are rebuilt, not written
+    # in place: the copy is shallow and the dicts belong to the upstream step.
+    bboxes_metadata = detections.bboxes_metadata
+    if bboxes_metadata is not None and any(
+        box_metadata and PARENT_ID_KEY in box_metadata
+        for box_metadata in bboxes_metadata
+    ):
+        parent_id = image_metadata[PARENT_ID_KEY]
+        detections.bboxes_metadata = [
+            (
+                {**box_metadata, PARENT_ID_KEY: parent_id}
+                if box_metadata and PARENT_ID_KEY in box_metadata
+                else box_metadata
+            )
+            for box_metadata in bboxes_metadata
+        ]
+
     return detections
 
 
