@@ -858,9 +858,9 @@ def replace_native_corners(detections, corners):
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
     tensor mode the header and every per-row NumPy array, list and dict are
     copied (deep-copied when they hold Python objects), so the per-row values
-    can be edited in place; the ``confidence`` and
-    ``class_id`` tensors are shared, as everywhere in the tensor blocks, which
-    replace tensors and never write into them.
+    can be edited in place; the ``confidence`` and ``class_id`` tensors are
+    shared, as everywhere in the tensor blocks, which replace tensors and never
+    write into them.
 
     Args:
         detections: Native oriented detections in either representation.
@@ -1056,16 +1056,16 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     when that dtype stores every new id exactly; otherwise it is ``int64`` (an
     id of -1 on a ``uint8`` or ``uint64`` carrier, an id of 300 on an ``int8``
     carrier, an id of 2**63 - 1 on a floating-point carrier), so a stored id
-    always equals the id that was passed and the key of the header map. The NumPy carrier gets an ``int64`` array. In both modes the per-box
-    host mirror is dropped when a class id changes. The input is not modified.
+    always equals the id that was passed and the key of the header map. The
+    NumPy carrier gets an ``int64`` array. In both modes the per-box host
+    mirror is dropped when a class id changes. The input is not modified.
 
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
     tensor mode the header and every per-row NumPy array, list and dict are
     copied (deep-copied when they hold Python objects), so the per-row values
-    can be edited in place; the ``xyxy`` and
-    ``confidence`` tensors, and ``class_id`` when it is kept, are shared, as
-    everywhere in the tensor blocks, which replace tensors and never write into
-    them.
+    can be edited in place; the ``xyxy`` and ``confidence`` tensors, and
+    ``class_id`` when it is kept, are shared, as everywhere in the tensor
+    blocks, which replace tensors and never write into them.
 
     Args:
         detections: Native oriented detections in either representation.
