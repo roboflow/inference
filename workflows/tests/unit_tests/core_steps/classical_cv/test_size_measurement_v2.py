@@ -373,6 +373,53 @@ def test_measurement_does_not_depend_on_where_the_box_is(tensor: bool) -> None:
     assert result[0]["height"] == pytest.approx(4.0, abs=1e-4)
 
 
+# A box of 10,000 x 0.0011 px in an image of 8192 x 8192 px. 0.001 px is the
+# shortest supported side. As float32 its short side is lost at 44.29 degrees.
+THIN_ANGLES = [0.0, 30.0, 44.28, 44.29, 44.30, 60.0]
+
+
+def _thin(degrees: float) -> tuple:
+    return (4096.0, 4096.0, 10_000.0, 0.0011, degrees, 0.9, "forklift")
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", THIN_ANGLES)
+def test_long_thin_box_is_measured_along_both_sides(
+    degrees: float, tensor: bool
+) -> None:
+    # The image size of the helper (400 x 300 px) is not used by the block.
+    result = _run_v2(
+        tensor,
+        oriented(REFERENCE, tensor=tensor),
+        oriented(_thin(degrees), tensor=tensor),
+    )
+
+    # 0.1 unit per pixel; the long side is the width up to 45 degrees
+    long_side, short_side = pytest.approx(1000.0, rel=1e-6), pytest.approx(
+        0.00011, rel=1e-6
+    )
+    width, height = (
+        (long_side, short_side) if degrees < 45.0 else (short_side, long_side)
+    )
+    assert result == [
+        {"width": width, "height": height, "longer": long_side, "shorter": short_side}
+    ]
+
+
+@BOTH_REPRESENTATIONS
+def test_long_thin_reference_calibrates_both_sides(tensor: bool) -> None:
+    result = _run_v2(
+        tensor,
+        oriented(_thin(44.29), tensor=tensor),
+        oriented(TILTED, tensor=tensor),
+        [10_000.0, 0.0011],
+    )
+
+    assert result[0] == pytest.approx(
+        {"width": 120.0, "height": 40.0, "longer": 120.0, "shorter": 40.0}, rel=1e-6
+    )
+
+
 # ---------------------------------------------------------------------------
 # T4: inside a workflow, through the Execution Engine
 # ---------------------------------------------------------------------------
@@ -423,3 +470,20 @@ def test_workflow_with_empty_oriented_predictions() -> None:
 
     assert no_objects["dimensions"] == []
     assert no_reference["dimensions"] is None
+
+
+@pytest.mark.parametrize("degrees", [44.28, 44.29, 44.30])
+def test_workflow_measures_a_long_thin_oriented_box(degrees: float) -> None:
+    reference = oriented_payload(REFERENCE)
+    objects = oriented_payload(_thin(degrees))
+    reference["image"] = objects["image"] = {"width": 8192, "height": 8192}
+
+    result = run_oriented_workflow(
+        WORKFLOW_STEPS, WORKFLOW_OUTPUTS, reference=reference, objects=objects
+    )
+
+    assert len(result["dimensions"]) == 1
+    assert result["dimensions"][0] == pytest.approx(
+        {"width": 1000.0, "height": 0.00011, "longer": 1000.0, "shorter": 0.00011},
+        rel=1e-6,
+    )

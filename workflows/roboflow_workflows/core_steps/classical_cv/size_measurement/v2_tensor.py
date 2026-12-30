@@ -263,10 +263,11 @@ def get_oriented_dimensions(
 ) -> Tuple[Optional[float], Optional[float]]:
     """Measure one oriented box along its own sides.
 
-    The four corners go through `compute_aligned_dimensions`, as a mask contour
-    does, so the side closer to horizontal is the width. A quadrilateral that
-    is not a rectangle (an oriented box after a perspective correction) is
-    measured as the smallest rotated rectangle around it.
+    The side closer to horizontal is the width, as for a mask contour. A
+    rectangle is measured by its two sides in float64. A quadrilateral that
+    is not a rectangle (an oriented box after a perspective correction) goes
+    through `compute_aligned_dimensions`, so it is measured as the smallest
+    rotated rectangle around it.
 
     Args:
         corners (np.ndarray): Ordered corners of one box, shape `(4, 2)`.
@@ -277,6 +278,23 @@ def get_oriented_dimensions(
     """
     if not np.isfinite(corners).all() or not quad_area(corners[None])[0] > 0:
         return None, None
+
+    # float32 loses the short side of a long, thin rectangle (10,000 x 0.0011 px).
+    edge1 = corners[1] - corners[0]
+    edge2 = corners[2] - corners[1]
+    len_edge1 = float(np.linalg.norm(edge1))
+    len_edge2 = float(np.linalg.norm(edge2))
+    if (
+        np.allclose(
+            corners[0] + corners[2], corners[1] + corners[3], rtol=1e-6, atol=1e-5
+        )
+        and abs(float(np.dot(edge1, edge2))) <= 1e-6 * len_edge1 * len_edge2
+    ):
+        h_score1 = horizontal_score(np.degrees(np.arctan2(edge1[1], edge1[0])))
+        h_score2 = horizontal_score(np.degrees(np.arctan2(edge2[1], edge2[0])))
+        if h_score1 < h_score2:
+            return len_edge1, len_edge2
+        return len_edge2, len_edge1
 
     # OpenCV takes float32 points. Centring them first keeps sub-pixel precision
     # at large coordinates and does not change the side lengths.
