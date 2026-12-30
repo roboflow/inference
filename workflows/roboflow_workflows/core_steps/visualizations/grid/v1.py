@@ -29,6 +29,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 from roboflow_workflows.utils.lru_cache import LRUCache
 
 TYPE: str = "roboflow_core/grid_visualization@v1"
@@ -251,7 +252,9 @@ class GridVisualizationBlockV1(WorkflowBlock):
                     self.thumbCache.set(
                         cacheKey,
                         self.resizeImage(
-                            images[index].numpy_image, cell_width, cell_height
+                            convert_gray_image_to_bgr(images[index].numpy_image),
+                            cell_width,
+                            cell_height,
                         ),
                     )
                 img_data = self.thumbCache.get(cacheKey)

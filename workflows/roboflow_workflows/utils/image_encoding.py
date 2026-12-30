@@ -14,6 +14,9 @@ with `inference.core.exceptions.InputImageLoadError` / `InvalidNumpyInput`
 replaced by `WorkflowImageLoadError`. Do not "improve" any of them:
 `tests/workflows/unit_tests/utils/test_image_encoding.py` pins them to the
 originals by encoded bytes, decoded pixels, EXIF behaviour and signature.
+
+`convert_bgr_image_to_gray` and `drop_single_channel_axis` have no original in
+the server package.
 """
 
 import binascii
@@ -47,6 +50,32 @@ def convert_gray_image_to_bgr(image: np.ndarray) -> np.ndarray:
     """Expand a single-channel image to 3-channel BGR; pass BGR through."""
     if len(image.shape) == 2 or image.shape[2] == 1:
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    return image
+
+
+def convert_bgr_image_to_gray(image: np.ndarray) -> np.ndarray:
+    """Convert BGR to a single channel, like `cv2.cvtColor`, but accept gray input.
+
+    Args:
+        image (np.ndarray): `(H, W, 3)` BGR image, or a gray one, `(H, W)` or
+            `(H, W, 1)`.
+
+    Returns:
+        np.ndarray: New `(H, W)` array, also when the input is already gray.
+    """
+    image = drop_single_channel_axis(image)
+    if len(image.shape) == 2:
+        return image.copy()
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+    return gray
+
+
+def drop_single_channel_axis(image: np.ndarray) -> np.ndarray:
+    """View an `(H, W, 1)` image as `(H, W)`; pass other layouts through."""
+    if len(image.shape) == 3 and image.shape[2] == 1:
+        image = image[:, :, 0]
     return image
 
 

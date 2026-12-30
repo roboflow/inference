@@ -25,6 +25,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 
 ####
 
@@ -170,7 +171,7 @@ def apply_sift(image: np.ndarray) -> (np.ndarray, list, np.ndarray):
         list: Keypoints detected.
         np.ndarray: Descriptors of the keypoints.
     """
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = convert_bgr_image_to_gray(image)
     sift = cv2.SIFT_create()
     kp, des = sift.detectAndCompute(gray, None)
     img_with_kp = cv2.drawKeypoints(gray, kp, image)

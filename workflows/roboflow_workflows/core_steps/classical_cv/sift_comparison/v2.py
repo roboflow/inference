@@ -32,6 +32,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlockManifest,
     is_workflow_selector,
 )
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 
 LONG_DESCRIPTION = """
 Compare two images or their SIFT descriptors using configurable matcher algorithms (FLANN or brute force), automatically computing SIFT features when images are provided, applying Lowe's ratio test filtering, and optionally generating visualizations of keypoints and matches for image matching, similarity detection, duplicate detection, and feature-based image comparison workflows.
@@ -367,7 +368,7 @@ def apply_sift(
         keypoints_dicts: List of keypoints as dictionaries.
         des: Descriptors of the keypoints.
     """
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = convert_bgr_image_to_gray(image)
     sift = cv2.SIFT_create()
     kp, des = sift.detectAndCompute(gray, None)
     img_with_kp = None

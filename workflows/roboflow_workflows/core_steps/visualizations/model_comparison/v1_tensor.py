@@ -15,7 +15,10 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     VisualizationManifest,
     to_supervision_for_annotation,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -227,6 +230,8 @@ class ModelComparisonVisualizationBlockV1(PredictionsVisualizationBlock):
         opacity: Optional[float],
         copy_image: bool,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         predictions_a = to_supervision_for_annotation(predictions_a)
         predictions_b = to_supervision_for_annotation(predictions_b)
         annotator = self.getAnnotator(

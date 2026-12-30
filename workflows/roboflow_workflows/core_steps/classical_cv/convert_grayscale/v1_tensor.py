@@ -13,13 +13,11 @@ contract shape, bit-exact versus the numpy block.
 Delegation to v1:
 - numpy/base64-born images (no materialised tensor); also covers 4-channel
   BGRA input, which can only arrive numpy-born;
-- tensor-born single-channel images: the materialised 2-D numpy view makes
-  ``cv2.cvtColor`` raise the same ``cv2.error`` as v1.
+- tensor-born single-channel images, which are already gray: a copy, as in v1.
 """
 
 from typing import Type
 
-import cv2
 import torch
 from roboflow_workflows.core_steps.classical_cv.convert_grayscale.v1 import (
     ConvertGrayscaleManifest,
@@ -27,6 +25,7 @@ from roboflow_workflows.core_steps.classical_cv.convert_grayscale.v1 import (
 from roboflow_workflows.core_steps.visualizations.common.base import OUTPUT_IMAGE_KEY
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 
 # OpenCV 4.x u8 BGR2GRAY fixed-point constants (color_rgb2gray RY15/GY15/BY15).
 _RY15 = 9798
@@ -48,7 +47,7 @@ class ConvertGrayscaleBlockV1(WorkflowBlock):
         **kwargs,
     ) -> BlockResult:
         if not image.is_tensor_materialised() or image.tensor_image.shape[0] != 3:
-            gray = cv2.cvtColor(image.numpy_image, cv2.COLOR_BGR2GRAY)
+            gray = convert_bgr_image_to_gray(image.numpy_image)
             output = WorkflowImageData.copy_and_replace(
                 origin_image_data=image, numpy_image=gray
             )

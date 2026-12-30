@@ -60,6 +60,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 from supervision.config import ORIENTED_BOX_COORDINATES
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
@@ -631,6 +632,7 @@ def _overlay_numpy_crop_with_mask(
     already yields BGR, so the colour is used directly (no channel reversal).
     ``detection_mask_2d`` is a (H, W) bool array already sliced to the crop
     box."""
+    crop = convert_gray_image_to_bgr(crop)
     bgr_color = np.asarray(
         convert_color_to_bgr_tuple(color=background_color), dtype=np.float32
     )

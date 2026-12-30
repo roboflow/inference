@@ -43,6 +43,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import drop_single_channel_axis
 
 _HUD_FOCUS_LABEL = "TFM Focus"
 _HUD_EXPOSURE_LABEL = "Exposure"
@@ -751,6 +752,7 @@ def visualize_tenengrad_measure(
 
     Returns the input image unchanged if no visualizations are enabled.
     """
+    input_image = drop_single_channel_axis(input_image)
     grid_divisions = GRID_DIVISIONS.get(grid_overlay, 0)
     any_visualization_enabled = (
         show_zebra_warnings

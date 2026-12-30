@@ -1,6 +1,5 @@
 from typing import List, Literal, Optional, Type, Union
 
-import cv2
 from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.visualizations.common.base import OUTPUT_IMAGE_KEY
 from roboflow_workflows.execution_engine.entities.base import (
@@ -19,6 +18,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 
 SHORT_DESCRIPTION: str = "Convert an RGB image to grayscale."
 LONG_DESCRIPTION = """
@@ -141,7 +141,7 @@ class ConvertGrayscaleBlockV1(WorkflowBlock):
         **kwargs,
     ) -> BlockResult:
         # Convert the image to grayscale
-        gray = cv2.cvtColor(image.numpy_image, cv2.COLOR_BGR2GRAY)
+        gray = convert_bgr_image_to_gray(image.numpy_image)
         output = WorkflowImageData.copy_and_replace(
             origin_image_data=image, numpy_image=gray
         )

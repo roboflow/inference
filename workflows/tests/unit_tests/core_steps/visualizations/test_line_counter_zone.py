@@ -102,3 +102,33 @@ def test_line_counter_zone_visualization_block() -> None:
     assert output.get("image").numpy_image.shape == (1000, 1000, 3)
     # check if the image is modified
     assert not np.array_equal(output.get("image").numpy_image, start_image)
+
+
+def test_line_counter_zone_visualization_block_accepts_gray_after_color() -> None:
+    # given
+    block = LineCounterZoneVisualizationBlockV1()
+    color_image = np.full((40, 60, 3), 100, dtype=np.uint8)
+
+    # when - both frames have the same height and width
+    color_result, gray_result = (
+        block.run(
+            image=WorkflowImageData(
+                parent_metadata=ImageParentMetadata(parent_id="some"),
+                numpy_image=image,
+            ),
+            zone=[(10, 10), (50, 30)],
+            copy_image=True,
+            color="#FFFFFF",
+            opacity=0.5,
+            thickness=3,
+            text_thickness=1,
+            text_scale=1.0,
+            count_in=7,
+            count_out=1,
+        )["image"].numpy_image
+        for image in (color_image, color_image[:, :, 0])
+    )
+
+    # then
+    assert not np.array_equal(color_result, color_image)
+    assert np.array_equal(gray_result, color_result[:, :, 0])

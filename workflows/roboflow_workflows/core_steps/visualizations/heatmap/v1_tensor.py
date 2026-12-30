@@ -18,6 +18,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     PredictionsVisualizationManifest,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import (
     VideoMetadata,
     WorkflowImageData,
@@ -304,6 +305,8 @@ class HeatmapVisualizationBlockV1(PredictionsVisualizationBlock):
         ignore_stationary: bool = True,
         motion_threshold: int = 25,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # sv.HeatMapAnnotator accumulates heat at box anchor points
         # (get_anchors_coordinates); this block's `position` excludes
         # CENTER_OF_MASS, so no path reads `.mask`. Skip the device->host

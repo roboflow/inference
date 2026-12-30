@@ -45,6 +45,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 from supervision.config import ORIENTED_BOX_COORDINATES
 
 LONG_DESCRIPTION = """
@@ -369,6 +370,7 @@ def overlay_crop_with_mask(
     mask_opacity: float,
     background_color: Union[str, Tuple[int, int, int]],
 ) -> np.ndarray:
+    crop = convert_gray_image_to_bgr(crop)
     bgr_color = convert_color_to_bgr_tuple(color=background_color)
     background = (np.ones_like(crop) * bgr_color).astype(np.uint8)
     blended_crop = np.where(mask > 0, crop, background)

@@ -165,9 +165,8 @@ class PolygonZoneVisualizationBlockV1(VisualizationBlock):
                 )
             }
 
-        h, w, *_ = np_image.shape
         zone_fingerprint = hashlib.md5(str(zone).encode()).hexdigest()
-        key = f"{zone_fingerprint}_{color}_{opacity}_{w}_{h}"
+        key = f"{zone_fingerprint}_{color}_{opacity}_{np_image.shape}"
         mask = self._cache.get(key)
         if mask is None:
             mask = np.zeros(

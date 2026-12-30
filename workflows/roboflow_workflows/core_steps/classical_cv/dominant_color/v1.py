@@ -23,6 +23,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 SHORT_DESCRIPTION = "Get the dominant color of an image in RGB format."
 LONG_DESCRIPTION = """
@@ -191,6 +192,7 @@ def find_dominant_color(
     Shared by v1 and the tensor sibling: the clustering trajectory depends on
     the exact input bytes (float32 arithmetic) and on the unseeded global
     ``np.random`` draw order."""
+    pixels_image = convert_gray_image_to_bgr(pixels_image)
     pixels = pixels_image.reshape(-1, 3).astype(np.float32)
 
     centroids = pixels[np.random.choice(pixels.shape[0], color_clusters, replace=False)]

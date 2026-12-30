@@ -13,6 +13,7 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     PredictionsVisualizationBlock,
     PredictionsVisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import (
     VideoMetadata,
     WorkflowImageData,
@@ -299,6 +300,8 @@ class HeatmapVisualizationBlockV1(PredictionsVisualizationBlock):
         ignore_stationary: bool = True,
         motion_threshold: int = 25,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         self._cleanup_history()
         detections_to_plot = predictions
         video_id = metadata.video_identifier if metadata else "default_video"

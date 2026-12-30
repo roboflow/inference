@@ -199,10 +199,11 @@ def test_annotator_leaves_zero_evidence_untouched_and_scales_by_opacity() -> Non
     assert annotated[7, 7].tolist() == expected.tolist()
 
 
-def test_annotator_promotes_grayscale_scenes_and_rejects_bad_maps() -> None:
+@pytest.mark.parametrize("scene_shape", [(4, 4), (4, 4, 1)])
+def test_annotator_promotes_grayscale_scenes_and_rejects_bad_maps(scene_shape) -> None:
     annotator = AnomalyHeatmapAnnotator(color_map="HOT", opacity=0.5)
     annotated = annotator.annotate(
-        np.zeros((4, 4), dtype=np.uint8), np.ones((2, 2), dtype=np.float32), 1.0
+        np.zeros(scene_shape, dtype=np.uint8), np.ones((2, 2), dtype=np.float32), 1.0
     )
     assert annotated.shape == (4, 4, 3)
     with pytest.raises(ValueError):

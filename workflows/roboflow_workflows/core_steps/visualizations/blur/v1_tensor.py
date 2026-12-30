@@ -27,6 +27,7 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import drop_single_channel_axis
 
 TYPE: str = "roboflow_core/blur_visualization@v1"
 SHORT_DESCRIPTION = "Blur detected objects in an image."
@@ -156,7 +157,7 @@ class BlurVisualizationBlockV1(PredictionsVisualizationBlock):
         # rather than their bounding box.
         predictions = to_supervision_for_annotation(predictions)
         annotator = self.getAnnotator(kernel_size, padding or 0)
-        scene = image.numpy_image
+        scene = drop_single_channel_axis(image.numpy_image)
         if copy_image:
             scene = scene.copy()
         else:

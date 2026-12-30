@@ -18,6 +18,7 @@ from typing import Dict, List, Tuple
 
 import cv2
 import numpy as np
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 ROBOFLOW_COLOR_MAP = "ROBOFLOW"
 
@@ -141,8 +142,8 @@ class AnomalyHeatmapAnnotator:
         """Draw the map onto ``scene`` in place and return it.
 
         Args:
-            scene (np.ndarray): uint8 BGR ``(h, w, 3)`` or grayscale ``(h, w)``
-                image; a grayscale scene is promoted to BGR.
+            scene (np.ndarray): uint8 BGR ``(h, w, 3)`` or grayscale ``(h, w)`` or
+                ``(h, w, 1)`` image; a grayscale scene is promoted to BGR.
             anomaly_map (np.ndarray): 2D raw map at any resolution; it is
                 stretched to the scene with bilinear interpolation.
             threshold (float): The threshold anchoring the ramp.
@@ -158,8 +159,7 @@ class AnomalyHeatmapAnnotator:
             raise ValueError(
                 f"Anomaly map must be 2D, got shape {tuple(anomaly_map.shape)}"
             )
-        if scene.ndim == 2:
-            scene = cv2.cvtColor(scene, cv2.COLOR_GRAY2BGR)
+        scene = convert_gray_image_to_bgr(scene)
         height, width = scene.shape[:2]
 
         normalized = normalize_anomaly_map(anomaly_map, threshold=threshold)
