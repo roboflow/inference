@@ -297,6 +297,10 @@ class OverlapAnalysisBlockV2(WorkflowBlock):
                 ):
                     # The same oriented box on both sides: exactly 1.0.
                     overlap_ratio = 1.0
+                elif cand_poly.covers(ref_poly):
+                    # The reference lies inside the candidate: exactly 1.0. The
+                    # shared area on the grid can be smaller by float rounding.
+                    overlap_ratio = 1.0
                 else:
                     # Without the grid GEOS can find no shared area for two
                     # boxes that differ by float rounding only.

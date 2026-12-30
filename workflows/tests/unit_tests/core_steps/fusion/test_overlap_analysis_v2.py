@@ -369,6 +369,77 @@ def test_ratio_of_a_covered_oriented_box_does_not_exceed_one(tensor: bool) -> No
     assert ratio == pytest.approx(1.0, abs=1e-6)
 
 
+# A square of 250 x 250 px with the centre of TILTED. A box of 120 x 40 px with
+# that centre lies at least 61 px inside it at every angle.
+AROUND_TILTED = (200.0, 150.0, 250.0, 250.0, 0.0, 0.8, "pallet")
+AROUND_TILTED_BOUNDS = [75.0, 25.0, 325.0, 275.0]
+CONTAINED_ANGLES = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 45.0, 90.0]
+
+
+def _turned(degrees: float) -> tuple:
+    return (200.0, 150.0, 120.0, 40.0, degrees, 0.9, "forklift")
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", CONTAINED_ANGLES)
+def test_oriented_box_inside_an_oriented_candidate_overlaps_by_exactly_one(
+    degrees: float, tensor: bool
+) -> None:
+    # Without the containment check the shared area at 10, 20 and 25 degrees is
+    # smaller than the area of the box by float rounding (0.99999999998...).
+    reference = oriented(_turned(degrees), tensor=tensor)
+    candidates = oriented(AROUND_TILTED, tensor=tensor)
+
+    overlaps = _run_v2(tensor, reference, candidates, 1.0)
+
+    assert _ratios(overlaps) == [1.0]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", CONTAINED_ANGLES)
+def test_oriented_box_inside_an_upright_candidate_overlaps_by_exactly_one(
+    degrees: float, tensor: bool
+) -> None:
+    reference = oriented(_turned(degrees), tensor=tensor)
+    candidates = upright([AROUND_TILTED_BOUNDS], tensor=tensor)
+
+    overlaps = _run_v2(tensor, reference, candidates, 1.0)
+
+    assert _ratios(overlaps) == [1.0]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", [10.0, 20.0, 25.0, 40.0])
+def test_upright_box_inside_an_oriented_candidate_overlaps_by_exactly_one(
+    degrees: float, tensor: bool
+) -> None:
+    reference = upright([[170.0, 120.0, 230.0, 180.0]], tensor=tensor)
+    candidates = oriented(
+        (200.0, 150.0, 250.0, 250.0, degrees, 0.8, "pallet"), tensor=tensor
+    )
+
+    overlaps = _run_v2(tensor, reference, candidates, 1.0)
+
+    assert _ratios(overlaps) == [1.0]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", [10.0, 20.0, 25.0])
+def test_oriented_box_one_pixel_outside_the_candidate_does_not_overlap_fully(
+    degrees: float, tensor: bool
+) -> None:
+    reference = oriented(_turned(degrees), tensor=tensor)
+    turn = math.radians(degrees)
+    rightmost = 200.0 + 60.0 * math.cos(turn) + 20.0 * math.sin(turn)
+    # The candidate ends 1 px before the rightmost corner of the box.
+    candidates = upright([[75.0, 25.0, rightmost - 1.0, 275.0]], tensor=tensor)
+
+    (ratio,) = _ratios(_run_v2(tensor, reference, candidates, 0.0))
+
+    assert 0.999 < ratio < 1.0 - 1e-6
+    assert _run_v2(tensor, reference, candidates, 1.0) == []
+
+
 @BOTH_REPRESENTATIONS
 def test_oriented_detections_keep_their_own_class_name(tensor: bool) -> None:
     # "A" and "B" share class id 0; the boxes do not touch each other.
@@ -517,3 +588,37 @@ def test_workflow_with_empty_oriented_predictions() -> None:
     )
 
     assert result["overlaps"] == []
+
+
+@pytest.mark.parametrize("degrees", CONTAINED_ANGLES)
+def test_workflow_reports_a_contained_oriented_box_at_the_full_threshold(
+    degrees: float,
+) -> None:
+    steps = WORKFLOW_STEPS[:2] + [
+        {**WORKFLOW_STEPS[2], "name": name, "type": block_type, "min_overlap": 1.0}
+        for name, block_type in [
+            ("overlap", "roboflow_core/overlap_analysis@v2"),
+            ("overlap_v1", "roboflow_core/overlap_analysis@v1"),
+        ]
+    ]
+
+    result = run_oriented_workflow(
+        steps,
+        {**WORKFLOW_OUTPUTS, "overlaps_v1": "$steps.overlap_v1.overlaps"},
+        reference=oriented_payload(_turned(degrees)),
+        candidates=oriented_payload(AROUND_TILTED),
+    )
+
+    # v1 compares the upright bounds; both versions report the full containment.
+    assert result["overlaps"] == result["overlaps_v1"]
+    assert result["overlaps"] == [
+        {
+            "reference_class": "forklift",
+            "reference_confidence": 0.9,
+            "candidate_class": "pallet",
+            "candidate_confidence": 0.8,
+            "overlap_ratio": 1.0,
+            "reference_detection_id": "forklift-0",
+            "candidate_detection_id": "pallet-0",
+        }
+    ]
