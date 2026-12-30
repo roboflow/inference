@@ -512,15 +512,16 @@ def test_oriented_iou_known_values() -> None:
     upright = np.array([box(100, 100, 50, 50, 0)])
 
     assert oriented_iou(TILTED, TILTED.copy())[0, 0] == 1.0
-    assert oriented_iou(TILTED, half)[0, 0] == pytest.approx(0.25, abs=1e-12)
+    # 1e-9: the intersection is computed on a grid of 1e-9 px.
+    assert oriented_iou(TILTED, half)[0, 0] == pytest.approx(0.25, abs=1e-9)
     # Two 40 px wide strips crossing at 60 degrees share a 40/sin(60) rhombus.
     shared = 40 * 40 / math.sin(math.radians(60))
     assert oriented_iou(TILTED, crossing)[0, 0] == pytest.approx(
-        shared / (9600 - shared), abs=1e-12
+        shared / (9600 - shared), abs=1e-9
     )
     # Shifted by half of its width: 1250 shared of 3750 covered.
     assert oriented_iou(upright, upright + [25.0, 0.0])[0, 0] == pytest.approx(
-        1 / 3, abs=1e-12
+        1 / 3, abs=1e-9
     )
     # Touching along an edge or at a corner is no overlap.
     assert oriented_iou(upright, upright + [50.0, 0.0])[0, 0] == 0.0
@@ -528,6 +529,46 @@ def test_oriented_iou_known_values() -> None:
     # A trapezoid inside its own bounds: 32 of 40 square pixels.
     bounds = np.array([[[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]]])
     assert oriented_iou(np.array([TRAPEZOID]), bounds)[0, 0] == pytest.approx(0.8)
+
+
+def test_oriented_iou_of_boxes_that_abut_exactly_is_zero() -> None:
+    """Without the grid GEOS 3.11.4 scores this pair 1.0, and 0.0 after a roll."""
+    angle = 2.1348
+    first = _corners([100, 200, 120, 40, angle])[None]
+    # Moved by exactly its own height along its side axis: one shared edge.
+    second = translate_obb(first, -40 * math.sin(angle), 40 * math.cos(angle))
+
+    for winding in (second, second[:, ::-1]):
+        for shift in range(4):
+            rolled = np.roll(winding, shift, axis=1)
+            assert oriented_iou(first, rolled)[0, 0] < 1e-9, (shift, rolled)
+            assert oriented_iou(rolled, first)[0, 0] < 1e-9, (shift, rolled)
+
+
+def test_oriented_iou_of_random_boxes_that_abut_exactly_is_zero() -> None:
+    boxes = random_boxes(2_000, seed=83)
+    widths_heights = obb_side_lengths(boxes)
+    angles = obb_angle(boxes)
+    neighbours = translate_obb(
+        boxes,
+        -widths_heights[:, 1] * np.sin(angles),
+        widths_heights[:, 1] * np.cos(angles),
+    )
+
+    assert pairwise_iou(boxes, neighbours).max() < 1e-9
+
+
+@pytest.mark.parametrize("shift", [1e-14, 1e-13, 1e-12])
+def test_oriented_iou_of_a_copy_moved_by_less_than_rounding_is_one(
+    shift: float,
+) -> None:
+    """Without the grid GEOS 3.11.4 scores some of these pairs 0.0."""
+    boxes = np.concatenate((TILTED, random_boxes(2_000, seed=89)))
+
+    scores = pairwise_iou(boxes, boxes + shift)
+
+    assert scores.min() > 0.999
+    assert np.array_equal(scores, pairwise_iou(boxes + shift, boxes))
 
 
 def test_oriented_iou_at_both_ends_of_the_supported_domain() -> None:
@@ -539,7 +580,8 @@ def test_oriented_iou_at_both_ends_of_the_supported_domain() -> None:
 
     for first, second in ((tiny, tiny_shifted), (huge, huge_turned), (huge, tiny)):
         result = oriented_iou(first, second)[0, 0]
-        assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-6)
+        # The 1e-9 px grid moves the score of a 1e-3 px thin box by about 2e-6.
+        assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-5)
     assert 0.1 < oriented_iou(tiny, tiny_shifted)[0, 0] < 0.9
     assert oriented_iou(huge, huge_turned)[0, 0] > 0.9
 
@@ -778,7 +820,7 @@ def test_grow_obb_keeps_a_side_that_does_not_reach_zero() -> None:
     assert quad_area(shrunk) == pytest.approx([1e-3], rel=1e-6)
 
 
-def test_grow_obb_scales_a_quadrilateral_about_its_centroid() -> None:
+def test_grow_obb_scales_a_quadrilateral_about_the_mean_of_its_corners() -> None:
     trapezoid = np.array([TRAPEZOID])
 
     # W = 8 (between the midpoints of the slanted sides), H = 4.
@@ -786,11 +828,18 @@ def test_grow_obb_scales_a_quadrilateral_about_its_centroid() -> None:
     parallelogram = np.array([[[0.0, 0.0], [10.0, 0.0], [13.0, 4.0], [3.0, 4.0]]])
     grown = grow_obb(parallelogram, 5, 0)
 
-    centroid = trapezoid.mean(axis=1, keepdims=True)
-    assert doubled == pytest.approx(centroid + 2 * (trapezoid - centroid))
+    # Written out by hand: every corner twice as far from (5, 2), the mean of
+    # the corners and the CENTER anchor. The area centroid, (5, 11/6), moves.
+    assert doubled == pytest.approx(
+        np.array([[[-5.0, -2.0], [15.0, -2.0], [11.0, 6.0], [-1.0, 6.0]]])
+    )
+    assert obb_anchor_points(trapezoid, sv.Position.CENTER).tolist() == [[5.0, 2.0]]
+    assert obb_anchor_points(doubled, sv.Position.CENTER) == pytest.approx(
+        np.array([[5.0, 2.0]])
+    )
     assert obb_side_lengths(grown) == pytest.approx(np.array([[15.0, 5.0]]))
     assert quad_area(grown) == pytest.approx([60.0])
-    # Both sides at zero: every corner is the centroid.
+    # Both sides at zero: every corner is the mean of the corners.
     assert grow_obb(trapezoid, -100, -100)[0].tolist() == [[5.0, 2.0]] * 4
 
 

@@ -20,8 +20,10 @@ Supported input domain
 ----------------------
 Results are correct and deterministic for finite coordinates with an absolute
 value up to 1e5 px and for box sides that are exactly 0 or at least 1e-3 px
-long. Outside this domain the functions promise only what is listed here for
-zero-area boxes and non-finite values; nothing handles precision beyond it.
+long. For a quadrilateral that is not a rectangle, the side limit applies to
+its thickness: the smallest distance between two opposite edges. Outside this
+domain the functions promise only what is listed here for zero-area boxes and
+non-finite values; nothing handles precision beyond it.
 
 * ``corners_to_xyxy``, ``obb_side_lengths``, ``obb_anchor_points``,
   ``translate_obb``: NaN or inf propagate. A slanted line has a bound of
@@ -55,6 +57,9 @@ _ANCHOR_SIGNS = {
     sv.Position.BOTTOM_CENTER: (0.0, 1.0),
     sv.Position.BOTTOM_RIGHT: (1.0, 1.0),
 }
+# `oriented_iou`: `shapely.intersection` snaps its result to a grid of this many
+# pixels, so edges that coincide to within rounding give the right shared area.
+_INTERSECTION_GRID = 1e-9
 # `grow_obb`: a side left shorter than this many pixels is at zero. A side
 # measured from corners inside the supported domain is off by less than 2e-10.
 _COLLAPSED_SIDE = 1e-9
@@ -225,12 +230,16 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     crosses itself. Boxes that only touch share no area and score 0.0. Pairs
     whose upright bounds do not overlap are never intersected.
 
-    Known limit of the ``shapely`` intersection (GEOS 3.11.4): two boxes whose
-    edges coincide to within ``float64`` rounding (about 1e-12 px) without
-    being equal coordinate for coordinate can get a wrong shared area. A box
-    against a copy moved by 1e-13 px can score 0.0, and two boxes that abut
-    exactly can score up to 1.0. Boxes that differ by 1e-11 px or more are not
-    affected, so ``float32`` neighbours are not.
+    The intersection is computed on a grid of 1e-9 px (the ``grid_size`` of
+    ``shapely.intersection``). Without it GEOS 3.11.4 can return a wrong shared
+    area for two boxes whose edges coincide to within ``float64`` rounding: two
+    boxes that abut exactly scored up to 1.0, and a box against a copy moved by
+    1e-14 px scored 0.0. Measured with the grid on 20,000 random pairs of each
+    kind: every abutting pair scores 0.0, and every copy moved by 1e-14 to
+    1e-6 px scores above 0.999999. The grid moves a score by about 2e-9 divided
+    by the shorter side in pixels: less than 1e-9 for sides of 5 px or more
+    and about 2e-6 for a box 1e-3 px thin at coordinates of 1e5 px (both
+    measured against the intersection without a grid).
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
@@ -274,6 +283,7 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
         shapely.intersection(
             np.where(swapped, regions_b[columns], regions_a[rows]),
             np.where(swapped, regions_a[rows], regions_b[columns]),
+            grid_size=_INTERSECTION_GRID,
         )
     )
     # Both areas are positive and the shared area exceeds neither beyond rounding.
@@ -375,12 +385,15 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
     bit for bit, so ``quad_area`` of the box is exactly 0.0 and
     ``serialise_native_obb`` rejects it, at any angle.
 
-    A non-rectangular quadrilateral is scaled about its centroid. Its front axis
-    is the mean of the edges ``corner0 -> corner1`` and ``corner3 -> corner2``,
-    its side axis the mean of ``corner0 -> corner3`` and ``corner1 -> corner2``;
-    ``W`` and ``H`` are the lengths of these two vectors. The front part of
-    every corner offset from the centroid is scaled by ``(W + dw) / W`` and the
-    side part by ``(H + dh) / H``. For a rectangle this is the rule above.
+    A non-rectangular quadrilateral is scaled about the mean of its four corners
+    (the point ``obb_anchor_points`` returns for ``CENTER``). For a
+    quadrilateral that is not a parallelogram this is not the area centroid.
+    Its front axis is the mean of the edges ``corner0 -> corner1`` and
+    ``corner3 -> corner2``, its side axis the mean of ``corner0 -> corner3`` and
+    ``corner1 -> corner2``; ``W`` and ``H`` are the lengths of these two
+    vectors. The front part of every corner offset from that centre is scaled
+    by ``(W + dw) / W`` and the side part by ``(H + dh) / H``. For a rectangle
+    this is the rule above.
 
     A box is returned unchanged when ``W`` or ``H`` is zero, its two axes are
     parallel, or a corner, ``dw`` or ``dh`` is not finite.
