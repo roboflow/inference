@@ -1,30 +1,81 @@
-"""One workflow through the OBB-aware geometry-writer blocks.
+"""One workflow through the versions of the geometry-writer blocks for oriented detections.
 
 Oriented model on crops -> Detections Filter -> Detections Stitch v2 ->
 Detection Offset v2 -> Detections Merge v3, and next to it Dimension Collapse ->
-Detections List Roll-Up v2. The model is a fixture with fixed answers; the
-Execution Engine compiles the definition, runs it and serializes the outputs.
-Runs in the representation of the process (NumPy or tensor).
+Detections List Roll-Up v2. The model manager is a fixture with fixed answers;
+the Execution Engine compiles the definition, runs it and serializes the
+outputs. The test runs in the data representation of the process. With
+``ENABLE_TENSOR_DATA_REPRESENTATION`` the image is also submitted as a tensor.
 """
 
+import math
 from copy import deepcopy
 
 import numpy as np
 import pytest
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.transformations.detections_filter.v1 import (
     OPERATIONS_EXAMPLE,
 )
+from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.execution_engine.core import ExecutionEngine
 
-from tests.unit_tests.core_steps._oriented_geometry_writers import (
-    CLASS_HEADING,
-    COS_30,
-    HEIGHT,
-    SIN_30,
-    WIDTH,
-    FixtureModelManager,
-    box,
-    run_workflow,
-)
+HEIGHT, WIDTH = 300, 400
+CLASS_HEADING = {"forklift": True, "pallet": False}
+COS_30, SIN_30 = math.sqrt(3) / 2, 0.5
+
+
+def box(
+    cx: float,
+    cy: float,
+    width: float,
+    height: float,
+    degrees: float,
+    *,
+    confidence: float = 0.9,
+    class_id: int = 0,
+    name: str = "forklift",
+    heading: bool = True,
+    detection_id: str = "a",
+) -> dict:
+    """Build one row of an oriented model response."""
+    return {
+        "obb": [cx, cy, width, height, math.radians(degrees)],
+        "confidence": confidence,
+        "class_id": class_id,
+        "heading": heading,
+        "detection_id": detection_id,
+        "class": name,
+    }
+
+
+class FixtureModelManager:
+    """A model manager whose oriented model answers from a fixed list.
+
+    ``answer`` receives the position of an image in the batch and returns the
+    response rows for it.
+    """
+
+    def __init__(self, answer) -> None:
+        self._answer = answer
+
+    def add_model(self, **_) -> None:
+        pass
+
+    def run_oriented_object_detection(self, images: list, **_) -> list:
+        responses = []
+        for index, image in enumerate(images):
+            height, width = image["value"].shape[:2]
+            responses.append(
+                {
+                    "task_type": "oriented-object-detection",
+                    "image": {"width": width, "height": height},
+                    "class_heading": dict(CLASS_HEADING),
+                    "predictions": [dict(row) for row in self._answer(index)],
+                }
+            )
+        return responses
+
 
 # The image is cropped at (100, 50) and at (150, 50), 200 x 200 px each.
 PARENT_ORIGIN = {"offset_x": 0, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
@@ -146,23 +197,36 @@ def _definition() -> dict:
     }
 
 
-def _run(answer) -> dict:
-    (result,) = run_workflow(
-        _definition(),
-        {
-            "image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)],
-            "zones": [CROP_ZONES],
+def _run(answer, image) -> dict:
+    if not ENABLE_TENSOR_DATA_REPRESENTATION and not isinstance(image, np.ndarray):
+        pytest.skip("a tensor image input needs ENABLE_TENSOR_DATA_REPRESENTATION")
+    engine = ExecutionEngine.init(
+        workflow_definition=_definition(),
+        init_parameters={
+            "workflows_core.model_manager": FixtureModelManager(answer),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
         },
-        FixtureModelManager(answer),
+        max_concurrent_steps=1,
     )
+    try:
+        (result,) = engine.run(
+            runtime_parameters={"image": [image], "zones": [CROP_ZONES]},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
     return result
 
 
-def test_oriented_detections_flow_through_the_new_block_versions() -> None:
+def test_oriented_detections_flow_through_the_new_block_versions(
+    image_as_workflow_input,
+) -> None:
+    # given
+    image = image_as_workflow_input(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))
+
     # when
-    result = _run(
-        lambda width, height, index: FIRST_CROP if index == 0 else SECOND_CROP
-    )
+    result = _run(lambda index: FIRST_CROP if index == 0 else SECOND_CROP, image)
 
     # then: every output is an oriented prediction of the whole image
     for name, output in result.items():
@@ -204,9 +268,14 @@ def test_oriented_detections_flow_through_the_new_block_versions() -> None:
     assert rolled_up["confidence"] == pytest.approx(0.9)
 
 
-def test_workflow_without_any_detection_gives_empty_oriented_outputs() -> None:
+def test_workflow_without_any_detection_gives_empty_oriented_outputs(
+    image_as_workflow_input,
+) -> None:
+    # given
+    image = image_as_workflow_input(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))
+
     # when
-    result = _run(lambda width, height, index: [])
+    result = _run(lambda index: [], image)
 
     # then
     for name, output in result.items():
