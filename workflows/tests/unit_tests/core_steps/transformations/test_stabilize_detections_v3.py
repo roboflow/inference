@@ -1,0 +1,461 @@
+"""Detections Stabilizer v3: oriented detections are stabilized on their corners.
+
+Every test runs in the representation of the test process: NumPy mode loads
+``v3.py``, tensor mode loads ``v3_tensor.py``.
+"""
+
+import typing
+from copy import deepcopy
+
+import numpy as np
+import pytest
+from roboflow_workflows.core_steps import loader
+from roboflow_workflows.core_steps.common.oriented import (
+    assert_native_invariants,
+    is_native_obb,
+    native_corners,
+    serialise_native_obb,
+)
+from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_xyxy
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+
+from tests.unit_tests.core_steps._oriented_tracking_helpers import (
+    CLASS_HEADING,
+    ORIENTED_WORKFLOW_INPUTS,
+    TILTED_BOUNDS,
+    TILTED_CORNERS,
+    block,
+    differences,
+    header_of,
+    image,
+    input_kind_names,
+    kind_names,
+    oriented,
+    oriented_response,
+    oriented_row,
+    quadrilateral_row,
+    rows_of,
+    run,
+    run_workflow,
+    tracker_ids_of,
+    upright,
+    xyxy_of,
+)
+
+PREVIOUS, CURRENT = (
+    "transformations.stabilize_detections.v2",
+    "transformations.stabilize_detections.v3",
+)
+OUTPUT = "tracked_detections"
+PALLET = dict(
+    cx=90.0,
+    cy=60.0,
+    width=60.0,
+    height=30.0,
+    degrees=-20.0,
+    confidence=0.8,
+    class_id=1,
+    class_name="pallet",
+    detection_id="pallet-1",
+)
+
+
+def _stabilize(path: str, frames: list, **parameters) -> list:
+    instance = block(path)
+    return [
+        run(
+            instance, image=image(frame), detections=deepcopy(detections), **parameters
+        )[OUTPUT]
+        for frame, detections in enumerate(frames)
+    ]
+
+
+def _upright_frames(kind: str) -> list:
+    """Nine frames: track 2 is hidden twice, track 3 comes late, one frame is empty."""
+    frames = []
+    for frame in range(9):
+        boxes, names, ids = [[10.0 + 7 * frame, 10.0, 60.0 + 7 * frame, 50.0]], [], [1]
+        names.append("forklift")
+        if frame not in (3, 4) and frame < 7:
+            boxes.append([200.0, 100.0 + 5 * frame, 260.0 + frame, 150.0 + 5 * frame])
+            names.append("pallet")
+            ids.append(2)
+        if 2 <= frame < 7:
+            boxes.append([300.0 - 4 * frame, 200.0, 360.0 - 4 * frame, 260.0])
+            names.append("truck")
+            ids.append(3)
+        if frame == 6:
+            boxes, names, ids = [], [], []
+        frames.append(upright(boxes, class_names=names, tracker_ids=ids, kind=kind))
+    return frames
+
+
+@pytest.mark.parametrize("kind", ["object_detection", "instance_segmentation"])
+@pytest.mark.parametrize("parameters", [{}, {"bbox_smoothing_coefficient": 0.6}])
+def test_stabilizer_v3_matches_v2_for_upright_input(
+    kind: str, parameters: dict
+) -> None:
+    frames = _upright_frames(kind)
+
+    previous = _stabilize(PREVIOUS, frames, **parameters)
+    current = _stabilize(CURRENT, frames, **parameters)
+
+    # The scenario restores hidden tracks (frames 3, 4, 6, 7 and 8) and drops
+    # track 2 once it stays hidden (frame 7).
+    counts = [len(tracker_ids_of(output)) for output in current]
+    assert counts == [2, 2, 3, 3, 3, 3, 3, 2, 2]
+    assert differences(previous, current) == []
+
+
+def test_stabilizer_v3_matches_v2_for_an_untracked_empty_upright_input() -> None:
+    frames = [upright([]), upright([[10.0, 10.0, 60.0, 50.0]], tracker_ids=[1])]
+
+    previous = _stabilize(PREVIOUS, frames)
+    current = _stabilize(CURRENT, frames)
+
+    assert differences(previous, current) == []
+
+
+def test_stabilizer_v3_keeps_oriented_state_apart_from_upright_state() -> None:
+    upright_frames = _upright_frames("object_detection")[:4]
+    # The oriented frames use the tracker ids of the upright ones, on the same
+    # video. The upright results must not notice them.
+    oriented_frame = oriented(oriented_row(), tracker_ids=[1])
+    mixed = [oriented_frame, upright_frames[0], oriented_frame] + upright_frames[1:]
+
+    alone = _stabilize(PREVIOUS, upright_frames)
+    instance = block(CURRENT)
+    with_oriented = [
+        run(instance, image=image(0), detections=deepcopy(detections))[OUTPUT]
+        for detections in mixed
+    ]
+
+    assert differences(alone, [with_oriented[1]] + with_oriented[3:]) == []
+    assert_native_invariants(with_oriented[0])
+    assert_native_invariants(with_oriented[2])
+
+
+def test_stabilizer_v3_smooths_and_restores_the_tilted_box_on_its_corners() -> None:
+    # 120x40 box at 30 degrees: seen at x = 200, seen at x = 210, then missing
+    # twice. alpha is 0.2 (the default).
+    instance = block(CURRENT)
+    frames = [
+        oriented(oriented_row(), tracker_ids=[7]),
+        oriented(oriented_row(cx=210.0), tracker_ids=[7]),
+        oriented(),
+        oriented(),
+    ]
+    outputs = []
+    for frame, detections in enumerate(frames):
+        untouched = deepcopy(detections)
+        outputs.append(run(instance, image=image(frame), detections=detections)[OUTPUT])
+        # The block does not write into its input.
+        assert differences(detections, untouched) == []
+        assert_native_invariants(outputs[-1])
+
+    # Frame 0: first sight, the box comes out as it went in.
+    np.testing.assert_allclose(native_corners(outputs[0]), [TILTED_CORNERS], atol=1e-6)
+    np.testing.assert_allclose(xyxy_of(outputs[0]), [TILTED_BOUNDS], atol=1e-5)
+    # Frame 1: every corner is 0.2 * current + 0.8 * previous, 2 px to the right.
+    np.testing.assert_allclose(
+        native_corners(outputs[1]), [TILTED_CORNERS + [2.0, 0.0]], atol=1e-6
+    )
+    np.testing.assert_allclose(
+        xyxy_of(outputs[1]), [TILTED_BOUNDS + [2.0, 0.0, 2.0, 0.0]], atol=1e-5
+    )
+    # Frame 2: missing. The measured motion is 10 px per frame; the box is the
+    # last seen one (at +10) moved by 0.2 * 10, so +12. Size and angle are kept.
+    np.testing.assert_allclose(
+        native_corners(outputs[2]), [TILTED_CORNERS + [12.0, 0.0]], atol=1e-6
+    )
+    np.testing.assert_allclose(
+        xyxy_of(outputs[2]), [TILTED_BOUNDS + [12.0, 0.0, 12.0, 0.0]], atol=1e-5
+    )
+    restored = serialise_native_obb(outputs[2])["predictions"][0]
+    assert restored["obb"] == pytest.approx([212.0, 150.0, 120.0, 40.0, np.pi / 6])
+    for output in outputs[:3]:
+        assert tracker_ids_of(output) == [7]
+        assert [bool(value) for value in rows_of(output, "heading")] == [True]
+        assert [str(value) for value in rows_of(output, "class_name")] == ["forklift"]
+        assert [str(v) for v in rows_of(output, "detection_id")] == ["forklift-0"]
+        assert header_of(output)["class_heading"] == CLASS_HEADING
+    # Frame 3: one measurement keeps a missing track for one frame only. The
+    # empty output is still an oriented prediction.
+    assert len(outputs[3]) == 0
+    assert is_native_obb(outputs[3])
+    assert tracker_ids_of(outputs[3]) == []
+    assert header_of(outputs[3])["class_heading"] == CLASS_HEADING
+    assert header_of(outputs[3])["image_dimensions"] == [300, 400]
+
+
+def test_stabilizer_v3_keeps_the_header_of_an_empty_oriented_prediction() -> None:
+    # An empty prediction on the first frame: no state, no tracker ids.
+    output = run(block(CURRENT), image=image(), detections=oriented())[OUTPUT]
+
+    assert len(output) == 0
+    assert is_native_obb(output)
+    assert_native_invariants(output)
+    assert native_corners(output).shape == (0, 4, 2)
+    assert header_of(output)["class_heading"] == CLASS_HEADING
+    assert header_of(output)["image_dimensions"] == [300, 400]
+
+
+def test_stabilizer_v3_bounds_match_v2_bounds_for_a_box_that_does_not_turn() -> None:
+    # For a box that only moves, blending its corners and blending its upright
+    # bounds give the same bounds. v2 on the bounds is the reference.
+    def positions(frame: int):
+        return oriented_row(cx=200.0 + 9 * frame, cy=150.0 - 4 * frame)
+
+    oriented_frames, upright_frames = [], []
+    for frame in range(8):
+        seen = frame not in (3, 4, 7)
+        tilted = oriented(positions(frame), tracker_ids=[7]) if seen else oriented()
+        oriented_frames.append(tilted)
+        bounds = xyxy_of(oriented(positions(frame))).tolist()
+        upright_frames.append(
+            upright(bounds, tracker_ids=[7]) if seen else upright([], tracker_ids=[])
+        )
+
+    current = _stabilize(CURRENT, oriented_frames)
+    reference = _stabilize(PREVIOUS, upright_frames)
+
+    assert [len(output) for output in current] == [1, 1, 1, 1, 1, 1, 1, 1]
+    for output, expected in zip(current, reference):
+        assert_native_invariants(output)
+        assert tracker_ids_of(output) == tracker_ids_of(expected)
+        np.testing.assert_allclose(xyxy_of(output), xyxy_of(expected), atol=1e-3)
+
+
+def test_stabilizer_v3_blends_a_turn_corner_by_corner() -> None:
+    # 120x40 at (200, 150): upright, then turned by 90 degrees. alpha = 0.5
+    # gives the midpoints of matching corners:
+    #   (140,130)+(220, 90) -> (180,110)    (260,130)+(220,210) -> (240,170)
+    #   (260,170)+(180,210) -> (220,190)    (140,170)+(180, 90) -> (160,130)
+    # That is a rectangle at 45 degrees with sides 60*sqrt(2) and 20*sqrt(2).
+    frames = [
+        oriented(oriented_row(degrees=0.0), tracker_ids=[7]),
+        oriented(oriented_row(degrees=90.0), tracker_ids=[7]),
+    ]
+
+    output = _stabilize(CURRENT, frames, bbox_smoothing_coefficient=0.5)[-1]
+
+    assert_native_invariants(output)
+    np.testing.assert_allclose(
+        native_corners(output),
+        [[[180.0, 110.0], [240.0, 170.0], [220.0, 190.0], [160.0, 130.0]]],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        xyxy_of(output), [[160.0, 110.0, 240.0, 190.0]], atol=1e-5
+    )
+    row = serialise_native_obb(output)["predictions"][0]
+    assert row["obb"] == pytest.approx(
+        [200.0, 150.0, 60 * np.sqrt(2), 20 * np.sqrt(2), np.pi / 4]
+    )
+
+
+def test_stabilizer_v3_reports_a_parallelogram_as_a_quadrilateral() -> None:
+    # The same footprint, reported as 120x40 at 0 degrees and then as 40x120 at
+    # 90 degrees: the corner order shifts by one. alpha = 0.5 gives the
+    # midpoints of the four sides, a diamond. It is not a rectangle, so it
+    # serializes as a quadrilateral.
+    frames = [
+        oriented(oriented_row(degrees=0.0), tracker_ids=[7]),
+        oriented(oriented_row(width=40.0, height=120.0, degrees=90.0), tracker_ids=[7]),
+    ]
+    np.testing.assert_allclose(
+        native_corners(frames[1]),
+        [[[260.0, 130.0], [260.0, 170.0], [140.0, 170.0], [140.0, 130.0]]],
+        atol=1e-9,
+    )
+
+    output = _stabilize(CURRENT, frames, bbox_smoothing_coefficient=0.5)[-1]
+
+    assert_native_invariants(output)
+    diamond = [[200.0, 130.0], [260.0, 150.0], [200.0, 170.0], [140.0, 150.0]]
+    np.testing.assert_allclose(native_corners(output), [diamond], atol=1e-6)
+    np.testing.assert_allclose(
+        xyxy_of(output), [[140.0, 130.0, 260.0, 170.0]], atol=1e-5
+    )
+    row = serialise_native_obb(output)["predictions"][0]
+    assert row["geometry_type"] == "quadrilateral"
+    np.testing.assert_allclose(row["corners"], diamond, atol=1e-6)
+
+
+def test_stabilizer_v3_blends_and_moves_a_quadrilateral_corner_by_corner() -> None:
+    # A box that is not a rectangle (after a perspective warp), moved by
+    # (10, 5) and then missing. alpha is 0.2.
+    quadrilateral = np.array(
+        [[100.0, 80.0], [220.0, 90.0], [230.0, 150.0], [90.0, 140.0]]
+    )
+    frames = [
+        oriented(quadrilateral_row(quadrilateral.tolist()), tracker_ids=[7]),
+        oriented(
+            quadrilateral_row((quadrilateral + [10.0, 5.0]).tolist()), tracker_ids=[7]
+        ),
+        oriented(),
+    ]
+
+    outputs = _stabilize(CURRENT, frames)
+
+    for output, shift in zip(outputs, ([0.0, 0.0], [2.0, 1.0], [12.0, 6.0])):
+        assert_native_invariants(output)
+        np.testing.assert_allclose(
+            native_corners(output), [quadrilateral + shift], atol=1e-6
+        )
+        np.testing.assert_allclose(
+            xyxy_of(output), corners_to_xyxy(native_corners(output)), atol=1e-5
+        )
+        row = serialise_native_obb(output)["predictions"][0]
+        assert row["geometry_type"] == "quadrilateral"
+
+
+def test_stabilizer_v3_puts_a_restored_row_into_the_frame_of_the_current_prediction() -> (
+    None
+):
+    # Two tracks; the pallet is missing on frame 2, where the prediction's class
+    # table names the forklift only. The restored pallet row comes after the
+    # rows of the current frame and brings its class into the class table.
+    frames = [
+        oriented(oriented_row(), oriented_row(**PALLET), tracker_ids=[1, 2]),
+        oriented(
+            oriented_row(cx=203.0),
+            oriented_row(**dict(PALLET, cx=95.0)),
+            tracker_ids=[1, 2],
+        ),
+        oriented(
+            oriented_row(cx=206.0), tracker_ids=[1], class_heading={"forklift": True}
+        ),
+    ]
+    pallet_corners = native_corners(oriented(oriented_row(**PALLET)))[0]
+
+    outputs = _stabilize(CURRENT, frames)
+
+    output = outputs[-1]
+    assert_native_invariants(output)
+    assert tracker_ids_of(output) == [1, 2]
+    assert [str(v) for v in rows_of(output, "class_name")] == ["forklift", "pallet"]
+    assert [bool(v) for v in rows_of(output, "heading")] == [True, False]
+    assert [str(v) for v in rows_of(output, "detection_id")] == [
+        "forklift-0",
+        "pallet-1",
+    ]
+    assert header_of(output)["class_heading"] == {"forklift": True, "pallet": False}
+    # Forklift: 0.2 * (+6) + 0.8 * (+3). Pallet: last seen at +5, moved by 0.2 * 5.
+    np.testing.assert_allclose(
+        native_corners(output),
+        [TILTED_CORNERS + [3.6, 0.0], pallet_corners + [6.0, 0.0]],
+        atol=1e-6,
+    )
+    if hasattr(output, "image_metadata"):
+        assert output.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+
+
+def test_stabilizer_v3_requires_tracker_ids_on_oriented_detections() -> None:
+    with pytest.raises(ValueError, match="tracker_id not initialized"):
+        run(block(CURRENT), image=image(), detections=oriented(oriented_row()))
+
+
+def test_stabilizer_v3_manifest() -> None:
+    instance = block(CURRENT)
+    manifest = instance.get_manifest()
+    previous = block(PREVIOUS).get_manifest()
+    upright_kinds = ["object_detection_prediction", "instance_segmentation_prediction"]
+    oriented_kind = "oriented_object_detection_prediction"
+
+    assert typing.get_args(manifest.model_fields["type"].annotation) == (
+        "roboflow_core/stabilize_detections@v3",
+    )
+    assert typing.get_args(previous.model_fields["type"].annotation) == (
+        "roboflow_core/stabilize_detections@v2",
+    )
+    assert manifest.model_config["json_schema_extra"]["version"] == "v3"
+    assert input_kind_names(manifest) == upright_kinds + [oriented_kind]
+    assert input_kind_names(previous) == upright_kinds
+    outputs = manifest.describe_outputs()
+    assert [output.name for output in outputs] == [OUTPUT]
+    assert kind_names(outputs[0].kind) == upright_kinds + [oriented_kind]
+    assert kind_names(previous.describe_outputs()[0].kind) == upright_kinds
+    # Apart from the type and the accepted kinds, the inputs are those of v2.
+    properties = manifest.model_json_schema()["properties"]
+    previous_properties = previous.model_json_schema()["properties"]
+    assert list(properties) == list(previous_properties)
+    for name in properties:
+        if name not in ("type", "detections"):
+            assert properties[name] == previous_properties[name]
+    assert (
+        manifest.get_execution_engine_compatibility()
+        == previous.get_execution_engine_compatibility()
+    )
+    assert manifest.get_restrictions() == previous.get_restrictions()
+    assert type(instance) in loader.load_blocks()
+    assert type(block(PREVIOUS)) in loader.load_blocks()
+
+
+def test_stabilizer_v3_in_a_workflow_with_oriented_input() -> None:
+    workflow = {
+        "version": "1.0",
+        "inputs": ORIENTED_WORKFLOW_INPUTS,
+        "steps": [
+            {
+                "type": "roboflow_core/trackers_bytetrack@v2",
+                "name": "tracker",
+                "image": "$inputs.image",
+                "detections": "$inputs.predictions",
+            },
+            {
+                "type": "roboflow_core/stabilize_detections@v3",
+                "name": "stabilizer",
+                "image": "$inputs.image",
+                "detections": "$steps.tracker.tracked_detections",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "result",
+                "selector": "$steps.stabilizer.tracked_detections",
+            }
+        ],
+    }
+    # The box stands still for three frames, moves 10 px to the right, and is
+    # then missing for one frame.
+    payloads = [oriented_response(oriented_row())] * 3 + [
+        oriented_response(oriented_row(cx=210.0)),
+        oriented_response(),
+    ]
+
+    serialized, carriers = [], []
+    for serialize, results in ((True, serialized), (False, carriers)):
+        engine = ExecutionEngine.init(workflow_definition=workflow)
+        try:
+            for payload in payloads:
+                results.append(
+                    run_workflow(engine, payload, serialize=serialize)["result"]
+                )
+        finally:
+            engine.close()
+
+    for carrier in carriers:
+        assert_native_invariants(carrier)
+    assert len(tracker_ids_of(carriers[3])) == 1
+    assert tracker_ids_of(carriers[4]) == tracker_ids_of(carriers[3])
+    np.testing.assert_allclose(
+        native_corners(carriers[3]), [TILTED_CORNERS + [2.0, 0.0]], atol=1e-6
+    )
+    for result in serialized:
+        assert result["task_type"] == "oriented-object-detection"
+        assert result["image"] == {"height": 300, "width": 400}
+        assert result["class_heading"] == CLASS_HEADING
+    # Frame 3: 0.2 * 210 + 0.8 * 200 = 202; size and angle unchanged.
+    row = serialized[3]["predictions"][0]
+    assert row["obb"] == pytest.approx([202.0, 150.0, 120.0, 40.0, np.pi / 6])
+    assert (row["class"], row["class_id"], row["heading"]) == ("forklift", 0, True)
+    assert row["detection_id"] == "forklift-0"
+    # Frame 4: the tracker emits an empty oriented prediction; the stabilizer
+    # restores the missing box with its size and angle.
+    assert len(serialized[4]["predictions"]) == 1
+    restored = serialized[4]["predictions"][0]
+    assert restored["obb"][1:] == pytest.approx([150.0, 120.0, 40.0, np.pi / 6])
+    assert restored["obb"][0] > 210.0
+    assert (restored["class"], restored["heading"]) == ("forklift", True)

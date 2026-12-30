@@ -1190,12 +1190,28 @@ else:
         BoTSORTBlockV1 as TrackerBoTSORTBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.botsort.v2 import (
+        BoTSORTBlockV2 as TrackerBoTSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.botsort.v2_tensor import (
+        BoTSORTBlockV2 as TrackerBoTSORTBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.bytetrack.v1 import (
         ByteTrackBlockV1 as TrackerByteTrackBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.trackers.bytetrack.v1_tensor import (
         ByteTrackBlockV1 as TrackerByteTrackBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.bytetrack.v2 import (
+        ByteTrackBlockV2 as TrackerByteTrackBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.bytetrack.v2_tensor import (
+        ByteTrackBlockV2 as TrackerByteTrackBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.ocsort.v1 import (
@@ -1206,12 +1222,28 @@ else:
         OCSORTBlockV1 as TrackerOCSORTBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.ocsort.v2 import (
+        OCSORTBlockV2 as TrackerOCSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.ocsort.v2_tensor import (
+        OCSORTBlockV2 as TrackerOCSORTBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.sort.v1 import (
         SORTBlockV1 as TrackerSORTBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.trackers.sort.v1_tensor import (
         SORTBlockV1 as TrackerSORTBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.sort.v2 import (
+        SORTBlockV2 as TrackerSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.sort.v2_tensor import (
+        SORTBlockV2 as TrackerSORTBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.absolute_static_crop.v1 import (
@@ -1395,6 +1427,15 @@ else:
         StabilizeTrackedDetectionsBlockV2,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v3 import (
+        StabilizeTrackedDetectionsBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v3_tensor import (
+        StabilizeTrackedDetectionsBlockV3,
+    )
+
 from roboflow_workflows.core_steps.transformations.stitch_images.v1 import (
     StitchImagesBlockV1,
 )
@@ -1423,6 +1464,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.track_class_lock.v1_tensor import (
         TrackClassLockBlockV1,
+    )
+
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.track_class_lock.v2 import (
+        TrackClassLockBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.track_class_lock.v2_tensor import (
+        TrackClassLockBlockV2,
     )
 
 # Visualizers
@@ -2089,6 +2139,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
         StabilizeTrackedDetectionsBlockV2,
+        StabilizeTrackedDetectionsBlockV3,
         GeoTagDetectionBlockV1,
         StitchImagesBlockV1,
         StitchOCRDetectionsBlockV2,
@@ -2099,6 +2150,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TimeInZoneBlockV3,
         TimeInZoneBlockV4,
         TrackClassLockBlockV1,
+        TrackClassLockBlockV2,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
         ActionRecognitionVisualizationBlockV1,
@@ -2118,9 +2170,13 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ReferencePathVisualizationBlockV1,
         ByteTrackerBlockV3,
         TrackerByteTrackBlockV1,
+        TrackerByteTrackBlockV2,
         TrackerBoTSORTBlockV1,
+        TrackerBoTSORTBlockV2,
         TrackerSORTBlockV1,
+        TrackerSORTBlockV2,
         TrackerOCSORTBlockV1,
+        TrackerOCSORTBlockV2,
         WebhookSinkBlockV1,
         VelocityBlockV1,
         RoboflowInstanceSegmentationModelBlockV2,

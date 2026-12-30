@@ -16,6 +16,32 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- New versions of the tracking blocks accept oriented detections
+  (`oriented_object_detection_prediction`) and return them as oriented
+  detections. For other detections each new version returns what the previous
+  version returns. The previous versions are unchanged and stay available.
+  - `roboflow_core/trackers_bytetrack@v2`, `roboflow_core/trackers_sort@v2`,
+    `roboflow_core/trackers_ocsort@v2` and `roboflow_core/trackers_botsort@v2`
+    match oriented boxes by their upright bounds, as v1 does. Tracked boxes
+    keep their corners, heading and class table and get a tracker id. A frame
+    without detections now gives empty oriented detections on all three
+    outputs; with the default NumPy data representation v1 returns empty
+    ordinary detections there.
+  - `roboflow_core/stabilize_detections@v3` smooths the four corners of an
+    oriented box and restores a missing box by moving its last known corners.
+    v2 changes only the upright bounds, so its serialized oriented output is
+    its input. A box that turned or changed its proportions between two frames
+    is a parallelogram after smoothing and is returned as a quadrilateral.
+  - `roboflow_core/track_class_lock@v2` writes the locked class into an
+    oriented detection and rebuilds the class table (`class_heading`). The
+    detection keeps its own `heading`. When the locked class and the detected
+    class disagree on having a front, the step fails with an input error:
+    a class has a front for all of its detections or for none.
+  The Workflow JSON of oriented detections has no `tracker_id` field. The
+  tracker id is available to the blocks inside the Workflow.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object

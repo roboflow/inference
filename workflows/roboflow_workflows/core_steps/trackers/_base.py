@@ -11,8 +11,13 @@ from abc import abstractmethod
 from collections import deque
 from typing import Any, Dict, List, Type
 
+import numpy as np
 import supervision as sv
 from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.oriented import (
+    empty_native_like,
+    is_native_obb,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -21,6 +26,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     INSTANCE_SEGMENTATION_PREDICTION_KIND,
     KEYPOINT_DETECTION_PREDICTION_KIND,
     OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
 from roboflow_workflows.prototypes.block import (
@@ -177,5 +183,69 @@ def tracker_describe_outputs() -> List[OutputDefinition]:
         OutputDefinition(
             name="already_seen_instances",
             kind=TRACKER_PREDICTION_KINDS,
+        ),
+    ]
+
+
+#: Detection kinds of the tracker versions that also accept oriented detections
+#: (the v2 blocks). The v1 blocks keep ``TRACKER_PREDICTION_KINDS``.
+ORIENTED_TRACKER_PREDICTION_KINDS = TRACKER_PREDICTION_KINDS + [
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+]
+
+
+class OrientedAwareTrackerBlockBase(TrackerBlockBase):
+    """Run-loop of the tracker versions that accept oriented detections.
+
+    An oriented box is associated by its upright bounds (``xyxy``), like every
+    other detection. A tracked row is a row of the input, so its corners, its
+    heading and the header pass through unchanged.
+
+    One case differs from ``TrackerBlockBase``. The tracker library answers a
+    frame without detections with ``sv.Detections.empty()``, which has no
+    header, so the output would no longer be an oriented prediction. For an
+    oriented input without rows, the three outputs are empty copies of the
+    input that keep its columns and its header. The tracker still sees the
+    frame, so tracks age as before. Every other input gives exactly what
+    ``TrackerBlockBase._run_tracker`` gives.
+    """
+
+    def _run_tracker(
+        self,
+        image: WorkflowImageData,
+        detections: sv.Detections,
+        instances_cache_size: int,
+        **tracker_kwargs: Any,
+    ) -> BlockResult:
+        result = super()._run_tracker(
+            image=image,
+            detections=detections,
+            instances_cache_size=instances_cache_size,
+            **tracker_kwargs,
+        )
+        if len(detections) == 0 and is_native_obb(detections):
+            return {name: _empty_tracked_like(detections) for name in result}
+        return result
+
+
+def _empty_tracked_like(detections: sv.Detections) -> sv.Detections:
+    """Build an empty tracked output that keeps the header of ``detections``."""
+    result = empty_native_like(detections)
+    result.tracker_id = np.array([], dtype=int)
+    return result
+
+
+def oriented_tracker_describe_outputs() -> List[OutputDefinition]:
+    """Output definitions of the tracker versions that accept oriented detections.
+
+    The same three outputs as ``tracker_describe_outputs``; the kinds mirror
+    ``ORIENTED_TRACKER_PREDICTION_KINDS``.
+    """
+    return [
+        OutputDefinition(name=OUTPUT_KEY, kind=ORIENTED_TRACKER_PREDICTION_KINDS),
+        OutputDefinition(name="new_instances", kind=ORIENTED_TRACKER_PREDICTION_KINDS),
+        OutputDefinition(
+            name="already_seen_instances",
+            kind=ORIENTED_TRACKER_PREDICTION_KINDS,
         ),
     ]
