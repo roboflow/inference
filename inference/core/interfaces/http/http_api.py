@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import concurrent
 import logging
@@ -253,6 +254,7 @@ from inference.core.exceptions import (
     ModelDeploymentNotSupportedError,
     PayloadTooLargeError,
     RequestDataContradiction,
+    RoboflowAPIConnectionError,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
     WebRTCConfigurationError,
@@ -530,6 +532,25 @@ def _get_request_param(
     key: str,
 ) -> Optional[Any]:
     return json_params.get(key, req_params.get(key))
+
+
+def _segmentation_refused(error: requests.HTTPError) -> None:
+    """Preserve the status without forwarding the upstream body to the caller.
+
+    Args:
+        error: Refusal returned to a direct SAM3 route.
+
+    Raises:
+        WorkflowSegmentationError: A safe failure for the direct HTTP caller.
+    """
+    raise WorkflowSegmentationError(error.response.status_code) from None
+
+
+# Workflow blocks use the platform client's typed authorization exceptions.
+# Only direct SAM3 routes translate the response to a public HTTP status here.
+_SEGMENTATION_REFUSALS = {
+    status: _segmentation_refused for status in (400, 401, 402, 403, 404, 423, 429)
+}
 
 
 def _is_non_billable_internal_request(
@@ -1105,12 +1126,12 @@ class HttpInterface(BaseInterface):
 
                             # The Modal quota watchdog needs session callbacks. A scoped
                             # dispatch does not authorize those workspace-wide calls.
-                            if (
+                            modal_stream = (
                                 dispatch.operation == "stream"
-                                and WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED
                                 and WEBRTC_MODAL_TOKEN_ID
                                 and WEBRTC_MODAL_TOKEN_SECRET
-                            ):
+                            )
+                            if modal_stream and WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED:
                                 if auth_span is not None:
                                     auth_span.set_attribute("http.status_code", 503)
                                     auth_span.set_attribute(
@@ -1122,8 +1143,16 @@ class HttpInterface(BaseInterface):
 
                             if (
                                 dispatch.billable
-                                and not usage_collector.can_report_workflow_usage()
+                                and not modal_stream
+                                and not await asyncio.to_thread(
+                                    usage_collector.can_report_workflow_usage
+                                )
                             ):
+                                if auth_span is not None:
+                                    auth_span.set_attribute("http.status_code", 503)
+                                    auth_span.set_attribute(
+                                        "auth.result", "usage_reporting_unavailable"
+                                    )
                                 return _authorization_error_response(
                                     503, "Workflow usage reporting unavailable"
                                 )
@@ -3041,6 +3070,7 @@ class HttpInterface(BaseInterface):
                             context=worker_result.error_context,
                         )
                     expected_exceptions = {
+                        "RoboflowAPIConnectionError": RoboflowAPIConnectionError,
                         "Exception": Exception,
                         "KeyError": KeyError,
                         "MissingApiKeyError": MissingApiKeyError,
@@ -4273,6 +4303,7 @@ class HttpInterface(BaseInterface):
                                     endpoint="inferenceproxy/seg-preview",
                                     api_key=inference_request.api_key,
                                     payload=segmentation_payload(payload),
+                                    http_errors_handlers=_SEGMENTATION_REFUSALS,
                                 )
                                 return Sam3SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}
@@ -4428,6 +4459,7 @@ class HttpInterface(BaseInterface):
                                     endpoint="inferenceproxy/sam3-pvs",
                                     api_key=inference_request.api_key,
                                     payload=segmentation_payload(payload),
+                                    http_errors_handlers=_SEGMENTATION_REFUSALS,
                                 )
                                 return Sam2SegmentationResponse(**result)
                             headers = {"Content-Type": "application/json"}

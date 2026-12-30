@@ -1155,12 +1155,19 @@ def test_dispatch_with_redis_does_not_use_the_local_sender(
     client, platform, dispatcher, monkeypatch
 ):
     monkeypatch.setattr(configuration, "REDIS_HOST", "redis")
-    client.app.state.usage_collector = UsageCollector(redis_client=object())
+    from unittest.mock import Mock
+
+    redis_client = Mock()
+    redis_client.ping.return_value = True
+    client.app.state.usage_collector = UsageCollector(redis_client=redis_client)
     monkeypatch.setattr(
         configuration, "TELEMETRY_API_USAGE_ENDPOINT_URL", "https://telemetry.example"
     )
     platform.answer = (200, _approval())
     assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
+    assert len(platform.calls) == 1
+    redis_client.ping.side_effect = ConnectionError()
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
     assert len(platform.calls) == 1
 
 

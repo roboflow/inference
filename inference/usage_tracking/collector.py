@@ -276,16 +276,13 @@ class UsageCollector:
         """Check direct delivery before admitting a billable workflow.
 
         Returns:
-            Whether this queue offloads reporting to Redis or both direct
-            endpoints accept delegated credentials.
+            Whether the queue can reach Redis or the direct sender accepts grants.
+            Optional plan metadata is checked separately by the quota watchdog.
         """
-        return isinstance(self._queue, RedisQueue) or (
-            direct_workflow_endpoint(
-                API_BASE_URL, self._settings.api_usage_endpoint_url, "usage/inference"
-            )
-            and direct_workflow_endpoint(
-                API_BASE_URL, self._settings.api_plan_endpoint_url, "usage/plan"
-            )
+        if isinstance(self._queue, RedisQueue):
+            return self._queue.is_available()
+        return direct_workflow_endpoint(
+            API_BASE_URL, self._settings.api_usage_endpoint_url, "usage/inference"
         )
 
     @staticmethod

@@ -411,9 +411,12 @@ async def _authorize_dispatch(
     if dispatch is None:
         return Denial(401, UNAUTHORIZED_MESSAGE), None, True
 
-    if dispatch.billable:
+    # Streams are metered by the remote Modal worker, with its own collector.
+    if dispatch.operation == "run":
         collector = getattr(request.scope["app"].state, "usage_collector", None)
-        if collector is None or not collector.can_report_workflow_usage():
+        if collector is None or not await asyncio.to_thread(
+            collector.can_report_workflow_usage
+        ):
             return Denial(503, "Workflow usage reporting unavailable"), None, True
 
     denial, entry = await asyncio.to_thread(_check_workflow_dispatch, dispatch)

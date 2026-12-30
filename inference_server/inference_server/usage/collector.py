@@ -179,7 +179,9 @@ class UsageCollector:
         Returns:
             Whether Redis handles delivery or the direct endpoint accepts grants.
         """
-        return isinstance(self._delivery.queue, RedisQueue) or direct_workflow_endpoint(
+        if isinstance(self._delivery.queue, RedisQueue):
+            return self._delivery.queue.is_available()
+        return direct_workflow_endpoint(
             configuration.API_BASE_URL,
             platform_http.wrap_url(configuration.TELEMETRY_API_USAGE_ENDPOINT_URL),
             "usage/inference",

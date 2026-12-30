@@ -44,6 +44,7 @@ _REPORTED_FAILURES: Dict[str, Tuple[int, str]] = {
     "WorkflowSyntaxError": (400, "Workflow definition is invalid."),
     "WorkflowError": (500, "Workflow could not be started."),
     "MissingApiKeyError": (400, MISSING_API_KEY_MESSAGE),
+    "RoboflowAPIConnectionError": (503, "Workflow usage reporting unavailable."),
     "RoboflowAPINotAuthorizedError": (401, UNAUTHORIZED_MESSAGE),
     "RoboflowAPINotNotFoundError": (404, NOT_FOUND_MESSAGE),
     "WebRTCConfigurationError": (400, "WebRTC configuration is invalid."),

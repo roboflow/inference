@@ -652,6 +652,8 @@ class SegmentAnything3BlockV2(WorkflowBlock):
                     payload,
                 )
             except Exception:
+                if self._api_key and self._api_key.startswith("wfgr_"):
+                    raise
                 raise Exception(f"SAM3 request failed: {Exception}")
 
             class_predictions: List[InstanceSegmentationPrediction] = []

@@ -472,6 +472,8 @@ class SegmentAnything3BlockV1(WorkflowBlock):
                     payload,
                 )
             except Exception as exc:
+                if self._api_key and self._api_key.startswith("wfgr_"):
+                    raise
                 raise Exception(f"SAM3 request failed: {exc}")
             results.append(
                 self._build_from_polygon_response(

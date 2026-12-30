@@ -43,6 +43,7 @@ REPORTED_FAILURES = {
         "to learn how to retrieve one.",
     ),
     "NotImplementedError": WORKER_FAILED,
+    "RoboflowAPIConnectionError": (503, "Workflow usage reporting unavailable."),
     "RoboflowAPINotAuthorizedError": (
         401,
         "Unauthorized access to roboflow API - check API key and make sure the key "

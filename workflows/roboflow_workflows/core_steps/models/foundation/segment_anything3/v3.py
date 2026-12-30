@@ -777,6 +777,8 @@ class SegmentAnything3BlockV3(WorkflowBlock):
                     payload,
                 )
             except Exception as e:
+                if self._api_key and self._api_key.startswith("wfgr_"):
+                    raise
                 raise Exception(f"SAM3 request failed: {e}")
 
             image_width = single_image.numpy_image.shape[1]

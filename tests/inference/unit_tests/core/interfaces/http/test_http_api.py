@@ -3057,17 +3057,15 @@ def test_serverless_dispatch_requires_approval(
     execution.init.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "invalid", ["gateway", "secret", "http", "tls", "usage", "plan"]
-)
+@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls", "usage"])
 def test_serverless_dispatch_requires_direct_authenticated_issuer(
     serverless_dispatch, monkeypatch, invalid
 ):
     client, issuer, execution = serverless_dispatch
-    if invalid in {"usage", "plan"}:
+    if invalid == "usage":
         monkeypatch.setattr(
             http_api.usage_collector._settings,
-            f"api_{invalid}_endpoint_url",
+            "api_usage_endpoint_url",
             "https://telemetry.example",
         )
     elif invalid == "http":
@@ -3259,15 +3257,58 @@ def test_serverless_raw_image_does_not_decode_sdk_bytes(monkeypatch):
 def test_serverless_dispatch_with_redis_does_not_use_the_local_sender(
     serverless_dispatch, monkeypatch
 ):
-    client, issuer, execution = serverless_dispatch
     from inference.usage_tracking.redis_queue import RedisQueue
 
+    client, issuer, execution = serverless_dispatch
+    from inference.core.cache.redis import RedisCache
+
+    backend = MagicMock(spec=RedisCache)
+    backend.client = MagicMock()
+    backend.client.ping.return_value = True
     monkeypatch.setattr(
-        http_api.usage_collector, "_queue", RedisQueue(redis_cache=MagicMock())
+        http_api.usage_collector, "_queue", RedisQueue(redis_cache=backend)
     )
     monkeypatch.setattr(
         http_api.usage_collector._settings,
         "api_usage_endpoint_url",
+        "https://telemetry.example",
+    )
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true",
+        payload=_dispatch_approval(),
+    )
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
+    execution.init.assert_called_once()
+
+    backend.client.ping.side_effect = ConnectionError()
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    execution.init.assert_called_once()
+    assert len(next(iter(issuer.requests.values()))) == 1
+
+
+def test_serverless_dispatch_rejects_redis_after_startup_fallback(
+    serverless_dispatch, monkeypatch
+):
+    from inference.core.cache.memory import MemoryCache
+    from inference.usage_tracking.redis_queue import RedisQueue
+
+    client, issuer, execution = serverless_dispatch
+    monkeypatch.setattr(
+        "inference.usage_tracking.redis_queue.cache", MagicMock(spec=MemoryCache)
+    )
+    monkeypatch.setattr(http_api.usage_collector, "_queue", RedisQueue())
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    execution.init.assert_not_called()
+    assert not issuer.requests
+
+
+def test_serverless_dispatch_does_not_require_optional_plan_metadata(
+    serverless_dispatch, monkeypatch
+):
+    client, issuer, execution = serverless_dispatch
+    monkeypatch.setattr(
+        http_api.usage_collector._settings,
+        "api_plan_endpoint_url",
         "https://telemetry.example",
     )
     issuer.get(

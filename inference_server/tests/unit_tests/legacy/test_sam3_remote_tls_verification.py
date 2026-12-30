@@ -116,8 +116,20 @@ def test_delegated_sam3_remote_request(monkeypatch, endpoint):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [400, 401, 402, 403])
-async def test_delegated_segmentation_preserves_refusals(monkeypatch, status):
+@pytest.mark.parametrize(
+    "status,inline",
+    [
+        (400, False),
+        (400, True),
+        (401, True),
+        (402, True),
+        (403, True),
+        (404, True),
+        (423, True),
+        (429, True),
+    ],
+)
+async def test_delegated_segmentation_preserves_refusals(monkeypatch, status, inline):
     from fastapi import HTTPException
 
     from inference_server.legacy import router
@@ -135,13 +147,11 @@ async def test_delegated_segmentation_preserves_refusals(monkeypatch, status):
         return SimpleNamespace(status_code=status, text="private")
 
     monkeypatch.setattr(platform_http.requests, "post", post)
-    image = (
-        {"type": "url", "value": "https://other.example"} if status == 400 else _IMAGE
-    )
+    image = {"type": "url", "value": "https://other.example"} if not inline else _IMAGE
     with pytest.raises(HTTPException) as exc:
         await router._sam3_remote(
             "sam3-pvs", {"image": image}, "wfgr_test", dict, "Segmentation failed"
         )
     assert exc.value.status_code == status
     assert exc.value.detail == "Segmentation failed"
-    assert len(calls) == int(status != 400)
+    assert len(calls) == int(inline)

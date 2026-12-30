@@ -616,6 +616,8 @@ class SegmentAnything3InteractiveBlockV1(WorkflowBlock):
                         payload,
                     )
                 except Exception as e:
+                    if self._api_key and self._api_key.startswith("wfgr_"):
+                        raise
                     raise Exception(f"SAM3 interactive request failed: {e}")
 
                 for masks_payload, confidence in _parse_segmentation_predictions(

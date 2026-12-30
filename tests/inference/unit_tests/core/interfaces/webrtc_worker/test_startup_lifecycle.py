@@ -517,3 +517,23 @@ def test_modal_worker_rechecks_the_issuer_deadline_before_startup():
     method(_instance(), request, MagicMock(), workflow_grant_expires_at=4_000_000_000)
     run.assert_called_once()
     assert request._workflow_grant_expires_at == 4_000_000_000
+
+
+def test_modal_worker_checks_its_own_usage_destination_before_startup():
+    run = MagicMock()
+    namespace = _modal_method(run)
+    namespace["usage_collector"].can_report_workflow_usage.return_value = False
+    request = _request()
+    request.api_key = "wfgr_example"
+    queue = MagicMock()
+    namespace["rtc_peer_connection_modal"](
+        _instance(), request, queue, workflow_grant_expires_at=4_000_000_000
+    )
+    queue.put.assert_called_once_with(
+        WebRTCWorkerResult(
+            exception_type="RoboflowAPIConnectionError",
+            error_message="Workflow usage reporting unavailable",
+        ).model_dump(),
+        timeout=1,
+    )
+    run.assert_not_called()

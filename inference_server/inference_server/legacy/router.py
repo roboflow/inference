@@ -2476,7 +2476,7 @@ def _post_sam3_remote(
         verify=True,
         **({"allow_redirects": False} if grant else {}),
     )
-    if grant and response.status_code in (400, 401, 402, 403):
+    if grant and response.status_code in (400, 401, 402, 403, 404, 423, 429):
         raise WorkflowSegmentationError(response.status_code)
     if response.status_code >= (300 if grant else 400):
         raise RuntimeError(f"platform answered {response.status_code}")

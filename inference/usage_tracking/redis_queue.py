@@ -27,6 +27,22 @@ class RedisQueue:
         self._increment: int = 0
         self._lock: Lock = Lock()
 
+    def is_available(self) -> bool:
+        """Probe the selected client before accepting a billable workflow.
+
+        Returns:
+            Whether Redis answers now. Delivery can still fail after admission.
+        """
+        # On a failed startup ping the cache module selects MemoryCache.
+        # That cache has no Redis pipeline to accept this queue's writes.
+        if not isinstance(self._redis_cache, RedisCache):
+            return False
+        try:
+            return self._redis_cache.client.ping() is True
+        except Exception as error:
+            logger.warning("Usage queue unavailable: %s", type(error).__name__)
+            return False
+
     def put(self, payload: Any):
         if not isinstance(payload, str):
             try:

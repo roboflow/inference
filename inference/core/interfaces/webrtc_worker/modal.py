@@ -293,6 +293,15 @@ if modal is not None:
                         timeout=1,
                     )
                     return
+                if not usage_collector.can_report_workflow_usage():
+                    q.put(
+                        WebRTCWorkerResult(
+                            exception_type="RoboflowAPIConnectionError",
+                            error_message="Workflow usage reporting unavailable",
+                        ).model_dump(),
+                        timeout=1,
+                    )
+                    return
             _workspace_id = reuse_resolved_workspace_id_for_webrtc_request(
                 webrtc_request
             )
