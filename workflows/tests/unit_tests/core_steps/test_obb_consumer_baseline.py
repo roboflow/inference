@@ -60,7 +60,10 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-from roboflow_workflows.execution_engine.constants import PREDICTION_TYPE_KEY
+from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAME_KEY,
+    PREDICTION_TYPE_KEY,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     VideoMetadata,
@@ -329,6 +332,27 @@ def _detection_ids(detections) -> list:
     if isinstance(detections, sv.Detections):
         return [str(value) for value in detections.data["detection_id"]]
     return [str(entry["detection_id"]) for entry in detections.bboxes_metadata or []]
+
+
+def _stored(detections, key: str):
+    """Read one per-row text value as it is stored, not as it serializes.
+
+    Returns ``None`` when no row holds the key.
+    """
+    if isinstance(detections, sv.Detections):
+        column = detections.data.get(key)
+        return None if column is None else [str(value) for value in column]
+    entries = detections.bboxes_metadata or []
+    if not any(key in entry for entry in entries):
+        return None
+    return [str(entry[key]) if key in entry else None for entry in entries]
+
+
+def _numbers(values) -> list:
+    """Read ``confidence`` or ``class_id`` of either carrier as Python numbers."""
+    if hasattr(values, "detach"):
+        values = values.detach().cpu().numpy()
+    return [round(value, 6) for value in np.asarray(values).tolist()]
 
 
 def _overlaps_of(first, second) -> tuple:
@@ -697,7 +721,14 @@ def _track_class_lock() -> dict:
             min_votes=1,
             lead_margin=1,
         )["tracked_detections"]
-    observed = {"output": _raises(lambda: serialise_native_obb(result))}
+    observed = {
+        "output": _raises(lambda: serialise_native_obb(result)),
+        # What the block stored, whatever the serializer reads.
+        "stored class_name": _stored(result, "class_name"),
+        "stored class id": _numbers(result.class_id),
+    }
+    if TENSOR:
+        observed["stored per-row class override"] = _stored(result, CLASS_NAME_KEY)
     if observed["output"] == "does not raise":
         row = serialise_native_obb(result)["predictions"][0]
         observed["serialized row"] = (row["class"], row["class_id"], row["heading"])
@@ -870,13 +901,34 @@ def _detections_classes_replacement() -> dict:
         )["predictions"]
 
     # "pallet" has no front; the replaced row keeps `heading` True.
+    source = _obb()
     replaced, unmatched = run(["pallet"]), run([])
+    assert len(replaced) == 1
+    new_ids = _detection_ids(replaced)
     observed = {
         "class replaced": _raises(lambda: serialise_native_obb(replaced)),
         "no classification": (
             "keeps the OBB header" if is_native_obb(unmatched) else LOSES_HEADER
         ),
+        "rows without classification": len(unmatched),
+        # What the block stored in the replaced row, whatever the serializer
+        # reads. A block that returned its input would show the input values:
+        # the id "forklift-0", a confidence of 0.9, the class name "forklift".
+        "detection id": (
+            "a new one"
+            if new_ids != _detection_ids(source) and all(new_ids)
+            else f"kept: {new_ids}"
+        ),
+        "stored confidence": _numbers(replaced.confidence),
+        "stored class id": _numbers(replaced.class_id),
+        "stored class_name": _stored(replaced, "class_name"),
     }
+    assert _numbers(source.confidence) == [0.9]
+    if TENSOR:
+        observed["stored per-row class override"] = _stored(replaced, CLASS_NAME_KEY)
+        observed["header class_names"] = dict(replaced.image_metadata["class_names"])
+        assert _stored(source, CLASS_NAME_KEY) is None
+        assert source.image_metadata["class_names"] == {0: "forklift"}
     if observed["class replaced"] == "does not raise":
         row = serialise_native_obb(replaced)["predictions"][0]
         observed["serialized row"] = (row["class"], row["heading"])
@@ -1184,9 +1236,20 @@ CASES = {
     "track_class_lock@v1": (
         _track_class_lock,
         {
-            "numpy": {"output": _HEADING_CONFLICT},
+            # The detector said "pallet" with class id 1; the block wrote the
+            # locked class "forklift" with class id 0.
+            "numpy": {
+                "output": _HEADING_CONFLICT,
+                "stored class_name": ["forklift"],
+                "stored class id": [0],
+            },
             "tensor": {
                 "output": "does not raise",
+                # The locked class goes into the per-row `class` override; the
+                # per-row `class_name`, which the serializer reads, stays.
+                "stored class_name": ["pallet"],
+                "stored class id": [0],
+                "stored per-row class override": ["forklift"],
                 # The class id of "forklift" with the name and flag of "pallet".
                 "serialized row": ("pallet", 0, False),
             },
@@ -1229,10 +1292,25 @@ CASES = {
             "numpy": {
                 "class replaced": _HEADING_CONFLICT,
                 "no classification": LOSES_HEADER,
+                "rows without classification": 0,
+                "detection id": "a new one",
+                "stored confidence": [1.0],
+                "stored class id": [0],
+                "stored class_name": ["pallet"],
             },
             "tensor": {
                 "class replaced": "does not raise",
                 "no classification": "keeps the OBB header",
+                "rows without classification": 0,
+                "detection id": "a new one",
+                "stored confidence": [1.0],
+                "stored class id": [0],
+                # The new class goes into the per-row `class` override and into
+                # the header map; the per-row `class_name`, which the
+                # serializer reads, stays.
+                "stored class_name": ["forklift"],
+                "stored per-row class override": ["pallet"],
+                "header class_names": {0: "pallet"},
                 "serialized row": ("forklift", True),
             },
         },
