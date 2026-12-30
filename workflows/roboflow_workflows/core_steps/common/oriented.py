@@ -57,9 +57,12 @@ NATIVE_OBB = "native_obb"
 # * a NumPy carrier, per row, in the data columns `prediction_type` and
 #   `inference_id`. Never in its header: `sv.Detections.merge` needs equal
 #   headers, and two predictions have two inference ids;
-# * a tensor carrier, per row as well, and once per image in its header, where
-#   the tensor siblings of the sink blocks read them. A carrier without rows
-#   has no row to take the id from, so its header states the type only;
+# * a tensor carrier, per row as well, and once per image in its header. A
+#   carrier without rows has no row to take the id from, so its header states
+#   the type only. The header id is the id of the first row when the carrier
+#   is built, and a block that removes rows keeps the header. So a block that
+#   needs the inference of a row reads the row (the tensor siblings of Custom
+#   Metadata and Model Monitoring Inference Aggregator do);
 # * a prediction without an inference id (a VLM answer, a workflow input
 #   without one, a carrier built outside this module) gets a fresh uuid4, as
 #   the outputs of the VLM detection formatters do. Every carrier then has the

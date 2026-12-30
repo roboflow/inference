@@ -92,10 +92,11 @@ for contributor and maintainer responsibilities.
   Detections Filter) and reads the `prediction_type` property gets
   `oriented-object-detection` where it got no value. Detections List Roll-Up v1
   labels its output `instance-segmentation`, as it does for every input that
-  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
-  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
-  report the inference id of the first input for all rows, as they do for
-  other detections.
+  states a type. After Detections Combine, Custom Metadata and Model
+  Monitoring Inference Aggregator use the inference id of each oriented
+  detection that reaches them, in both data representations: a detection that
+  a filter removed adds no inference id, and when no detection is left Custom
+  Metadata sends nothing.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the

@@ -1,9 +1,12 @@
 import json
 import math
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 import supervision as sv
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     annotate_native_obb,
     native_obb_from_inference,
@@ -18,6 +21,26 @@ from roboflow_workflows.core_steps.common.utils import (
     scale_sv_detections,
     sv_detections_to_root_coordinates,
 )
+from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
+    v1 as custom_metadata_v1,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
+    v1_tensor as custom_metadata_v1_tensor,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
+    v1 as model_monitoring_v1,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
+    v1_tensor as model_monitoring_v1_tensor,
+)
+from roboflow_workflows.core_steps.transformations.detections_combine import (
+    v1 as detections_combine_v1,
+)
+from roboflow_workflows.core_steps.transformations.detections_combine import (
+    v1_tensor as detections_combine_v1_tensor,
+)
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
 
 
 def response():
@@ -3082,6 +3105,333 @@ def test_model_monitoring_receives_model_type_and_inference_id(tensor):
             "model_type": ORIENTED,
             "model_id": "workspace/project/1",
         },
+    ]
+
+
+def _two_model_runs_combined(tensor):
+    """Join two oriented model runs with Detections Combine v1.
+
+    Row 0 (plane, 0.9) comes from ``inference-1`` and row 1 (stone, 0.8) from
+    ``inference-2``. The tensor header states ``inference-1``, the id of row 0.
+    """
+    first = _model_prediction(rows=slice(0, 1), inference_id="inference-1")
+    second = _model_prediction(rows=slice(1, 2), inference_id="inference-2")
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+    return module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+
+def _keep_rows(carrier, rows):
+    """Keep the given rows, as Detections Filter does."""
+    if isinstance(carrier, sv.Detections):
+        return carrier[rows]
+    return take_detections_by_indices(carrier, rows)
+
+
+def _sink_platform_client():
+    platform_client = MagicMock()
+    platform_client.get_roboflow_workspace.return_value = "workspace"
+    platform_client.get_system_info.return_value = {}
+    return platform_client
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize(
+    "kept_rows, expected_ids",
+    [
+        ([0, 1], ["inference-1", "inference-2"]),
+        ([0], ["inference-1"]),
+        ([1], ["inference-2"]),
+        ([], None),
+    ],
+)
+def test_custom_metadata_tags_the_inference_of_every_kept_oriented_row(
+    tensor, kept_rows, expected_ids
+):
+    # Finding R01: the tensor block read the header id, which is the id of the
+    # first row before the filter. It tagged a model run whose detection the
+    # filter had removed, also when no row was left.
+    predictions = _keep_rows(_two_model_runs_combined(tensor), kept_rows)
+    platform_client = _sink_platform_client()
+    module = custom_metadata_v1_tensor if tensor else custom_metadata_v1
+    block = module.RoboflowCustomMetadataBlockV1(
+        cache=_DictCache(),
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        platform_client=platform_client,
+    )
+
+    result = block.run(
+        fire_and_forget=False,
+        field_name="location",
+        field_value="toronto",
+        predictions=predictions,
+    )
+
+    if expected_ids is None:
+        assert result["error_status"] is True
+        assert "no inference_ids were received" in result["message"]
+        platform_client.add_custom_metadata.assert_not_called()
+        return
+    assert result == {
+        "error_status": False,
+        "message": "Custom metadata upload was successful",
+    }
+    [call] = platform_client.add_custom_metadata.call_args_list
+    assert sorted(call.kwargs.pop("inference_ids")) == expected_ids
+    assert call.kwargs == {
+        "api_key": "key",
+        "workspace_id": "workspace",
+        "field_name": "location",
+        "field_value": "toronto",
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize(
+    "kept_rows, expected",
+    [
+        ([0, 1], [("plane", 0.9, "inference-1"), ("stone", 0.8, "inference-2")]),
+        ([0], [("plane", 0.9, "inference-1")]),
+        ([1], [("stone", 0.8, "inference-2")]),
+        ([], []),
+    ],
+)
+def test_model_monitoring_reports_the_inference_of_every_kept_oriented_row(
+    tensor, kept_rows, expected
+):
+    # Finding R01: the tensor block paired every row with the header id.
+    predictions = _keep_rows(_two_model_runs_combined(tensor), kept_rows)
+    platform_client = _sink_platform_client()
+    module = model_monitoring_v1_tensor if tensor else model_monitoring_v1
+    block = module.ModelMonitoringInferenceAggregatorBlockV1(
+        cache=_DictCache(),
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        platform_client=platform_client,
+    )
+
+    result = block.run(
+        fire_and_forget=False,
+        frequency=0,
+        predictions=predictions,
+        unique_aggregator_key="oriented-model-monitoring",
+        model_id="workspace/project/1",
+    )
+
+    assert result == {"error_status": False, "message": "Data sent successfully"}
+    [call] = platform_client.send_inference_results_to_model_monitoring.call_args_list
+    reported = sorted(
+        call.args[2]["inference_results"], key=lambda row: row["class_name"]
+    )
+    assert reported == [
+        {
+            "class_name": class_name,
+            "confidence": pytest.approx(confidence),
+            "inference_id": inference_id,
+            "model_type": ORIENTED,
+            "model_id": "workspace/project/1",
+        }
+        for class_name, confidence, inference_id in expected
+    ]
+
+
+class _TwoModelRuns:
+    """Stands in for the model manager: one plane per run, at 0.7 and at 0.95.
+
+    Model ``forklifts/1`` answers with inference id ``run-forklifts/1`` and
+    confidence 0.7, model ``forklifts/2`` with ``run-forklifts/2`` and 0.95.
+    """
+
+    def add_model(self, **_):
+        pass
+
+    def run_oriented_object_detection(self, **kwargs):
+        model_id = kwargs["model_id"]
+        payload = response()
+        payload["inference_id"] = f"run-{model_id}"
+        payload["predictions"] = payload["predictions"][:1]
+        payload["predictions"][0]["detection_id"] = f"plane-{model_id}"
+        payload["predictions"][0]["confidence"] = (
+            0.95 if model_id == "forklifts/2" else 0.7
+        )
+        return [payload]
+
+
+_MONITORING_KEY = "two-model-runs"
+_MONITORING_LAST_REPORT = (
+    "workflows:steps_cache:roboflow_core/model_monitoring_inference_aggregator@v1:"
+    f"{_MONITORING_KEY}:last_report_time"
+)
+
+
+def _run_two_models_filter_and_sinks(minimal_confidence):
+    """Run `two models -> Combine v1 -> Filter v1 -> both sinks` in the engine.
+
+    Returns the two step outputs and the platform client that took the calls.
+    """
+    detect = {
+        "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+        "name": "first",
+        "images": "$inputs.image",
+        "model_id": "forklifts/1",
+    }
+    steps = [
+        detect,
+        {**detect, "name": "second", "model_id": "forklifts/2"},
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combine",
+            "prediction_one": "$steps.first.predictions",
+            "prediction_two": "$steps.second.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_filter@v1",
+            "name": "filter",
+            "predictions": "$steps.combine.predictions",
+            "operations": [
+                {
+                    "type": "DetectionsFilter",
+                    "filter_operation": {
+                        "type": "StatementGroup",
+                        "statements": [
+                            {
+                                "type": "BinaryStatement",
+                                "left_operand": {
+                                    "type": "DynamicOperand",
+                                    "operations": [
+                                        {
+                                            "type": "ExtractDetectionProperty",
+                                            "property_name": "confidence",
+                                        }
+                                    ],
+                                },
+                                "comparator": {"type": "(Number) >="},
+                                "right_operand": {
+                                    "type": "StaticOperand",
+                                    "value": minimal_confidence,
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+        },
+        {
+            "type": "roboflow_core/first_non_empty_or_default@v1",
+            "name": "model_id",
+            "data": ["$inputs.model_id"],
+            "default": "forklifts/1",
+        },
+        {
+            "type": "roboflow_core/roboflow_custom_metadata@v1",
+            "name": "metadata",
+            "predictions": "$steps.filter.predictions",
+            "field_name": "location",
+            "field_value": "dock-3",
+            "fire_and_forget": False,
+        },
+        {
+            "type": "roboflow_core/model_monitoring_inference_aggregator@v1",
+            "name": "monitoring",
+            "predictions": "$steps.filter.predictions",
+            "model_id": "$steps.model_id.output",
+            "frequency": 1,
+            "unique_aggregator_key": _MONITORING_KEY,
+            "fire_and_forget": False,
+        },
+    ]
+    platform_client = _sink_platform_client()
+    cache = InMemoryWorkflowsCache()
+    # The last report is a minute old, so this run reports.
+    cache.set(
+        _MONITORING_LAST_REPORT, (datetime.now() - timedelta(seconds=60)).isoformat()
+    )
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {"type": "WorkflowParameter", "name": "model_id"},
+            ],
+            "steps": steps,
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "metadata",
+                    "selector": "$steps.metadata.*",
+                },
+                {
+                    "type": "JsonField",
+                    "name": "monitoring",
+                    "selector": "$steps.monitoring.*",
+                },
+            ],
+        },
+        init_parameters={
+            "workflows_core.model_manager": _TwoModelRuns(),
+            "workflows_core.api_key": "key",
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+            "workflows_core.platform_client": platform_client,
+            "workflows_core.cache": cache,
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={
+                "image": np.zeros((79, 101, 3), dtype=np.uint8),
+                "model_id": "forklifts/1",
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+    return result, platform_client
+
+
+@pytest.mark.parametrize(
+    "minimal_confidence, tagged_runs, reported",
+    [
+        (0.1, ["run-forklifts/1", "run-forklifts/2"], [(0.95, "run-forklifts/2")]),
+        (0.9, ["run-forklifts/2"], [(0.95, "run-forklifts/2")]),
+        (0.99, None, []),
+    ],
+)
+def test_workflow_sinks_follow_the_oriented_rows_that_pass_the_filter(
+    minimal_confidence, tagged_runs, reported
+):
+    # Finding R01, in the representation the environment selects. Both
+    # representations must send the same calls.
+    result, platform_client = _run_two_models_filter_and_sinks(minimal_confidence)
+
+    if tagged_runs is None:
+        assert result["metadata"]["error_status"] is True
+        platform_client.add_custom_metadata.assert_not_called()
+    else:
+        assert result["metadata"] == {
+            "error_status": False,
+            "message": "Custom metadata upload was successful",
+        }
+        [call] = platform_client.add_custom_metadata.call_args_list
+        assert sorted(call.kwargs["inference_ids"]) == tagged_runs
+    assert result["monitoring"] == {
+        "error_status": False,
+        "message": "Data sent successfully",
+    }
+    [call] = platform_client.send_inference_results_to_model_monitoring.call_args_list
+    assert call.args[2]["inference_results"] == [
+        {
+            "class_name": "plane",
+            "confidence": pytest.approx(confidence),
+            "inference_id": inference_id,
+            "model_type": ORIENTED,
+            "model_id": "forklifts/1",
+        }
+        for confidence, inference_id in reported
     ]
 
 
