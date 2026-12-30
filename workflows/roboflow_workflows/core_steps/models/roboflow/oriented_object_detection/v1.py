@@ -235,6 +235,8 @@ class NativeOBBVisualizationManifest(WorkflowBlockManifest):
             "short_description": "Draw rotated bounding boxes and highlight the "
             "front edge when available.",
             "license": "Apache-2.0",
+            "deprecated": True,
+            "deprecation_message": "This block is deprecated. Use the [Bounding Box Visualization](bounding_box_visualization.md) block in version 2 instead: it draws oriented boxes and can mark their front edge.",
             "search_keywords": [
                 "obb",
                 "annotator",

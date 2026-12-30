@@ -49,6 +49,14 @@ for contributor and maintainer responsibilities.
   - `roboflow_core/stability_ai_inpainting@v2` accepts oriented detections
     in `segmentation_mask` and inpaints the rotated boxes.
 
+### Deprecated
+
+- Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`)
+  is deprecated. Use `roboflow_core/bounding_box_visualization@v2`, which
+  draws oriented boxes with a color palette and can mark their front edge.
+  The block stays registered and draws what it drew, so existing Workflows
+  keep running.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object
