@@ -60,6 +60,41 @@ PALLET = dict(
     class_name="pallet",
     detection_id="pallet-1",
 )
+# A rename in an earlier step gives a row a new class name; the row keeps its
+# front. The class table of a renamed frame has no entry for the old name of
+# its rows, and none for a new name that no row of the frame holds.
+VEHICLE_HAS_A_FRONT = {"pallet": False, "truck": True, "vehicle": True}
+VEHICLE_HAS_NO_FRONT = {"forklift": True, "truck": True, "vehicle": False}
+STABILIZER_WORKFLOW = {
+    "version": "1.0",
+    "inputs": ORIENTED_WORKFLOW_INPUTS,
+    "steps": [
+        {
+            "type": "roboflow_core/trackers_bytetrack@v2",
+            "name": "tracker",
+            "image": "$inputs.image",
+            "detections": "$inputs.predictions",
+        },
+        {
+            "type": "roboflow_core/stabilize_detections@v3",
+            "name": "stabilizer",
+            "image": "$inputs.image",
+            "detections": "$steps.tracker.tracked_detections",
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "result",
+            "selector": "$steps.stabilizer.tracked_detections",
+        }
+    ],
+}
+
+
+def _renamed(name: str, **changes) -> dict:
+    """An oriented row after a rename to ``name``; it keeps its front."""
+    return dict(oriented_row(**changes), **{"class": name})
 
 
 def _stabilize(path: str, frames: list, **parameters) -> list:
@@ -375,6 +410,119 @@ def test_stabilizer_v3_puts_a_restored_row_into_the_frame_of_the_current_predict
         assert output.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
 
 
+def test_stabilizer_v3_omits_a_restored_row_that_contradicts_the_class_table_of_the_frame() -> (
+    None
+):
+    # Track 7 is a "vehicle" with a front, seen at x = 200 and x = 210. Then it
+    # is missing, and the class table of that frame says that "vehicle" has no
+    # front: once with no detections, once with such a "vehicle" on track 8.
+    seen = [
+        oriented(
+            _renamed("vehicle", cx=cx),
+            tracker_ids=[7],
+            class_heading=VEHICLE_HAS_A_FRONT,
+        )
+        for cx in (200.0, 210.0)
+    ]
+    other = _renamed("vehicle", **dict(PALLET, cx=300.0))
+    for missing, tracker_ids in (
+        (oriented(class_heading=VEHICLE_HAS_NO_FRONT), []),
+        (oriented(other, tracker_ids=[8], class_heading=VEHICLE_HAS_NO_FRONT), [8]),
+    ):
+        untouched = deepcopy(missing)
+
+        output = _stabilize(CURRENT, seen + [missing])[-1]
+
+        # The output is the current frame: the "vehicle" with a front is not
+        # restored into it.
+        assert_native_invariants(output)
+        assert is_native_obb(output)
+        assert tracker_ids_of(output) == tracker_ids
+        assert header_of(output)["class_heading"] == VEHICLE_HAS_NO_FRONT
+        np.testing.assert_allclose(
+            native_corners(output), native_corners(untouched), atol=1e-9
+        )
+        serialized = serialise_native_obb(output)
+        assert [row["detection_id"] for row in serialized["predictions"]] == [
+            "pallet-1"
+        ] * len(tracker_ids)
+
+    # The same missing frame with a class table that does not contradict the
+    # row: the row is restored and brings its class into the class table.
+    output = _stabilize(CURRENT, seen + [oriented(class_heading={"load": False})])[-1]
+    assert_native_invariants(output)
+    assert tracker_ids_of(output) == [7]
+    assert header_of(output)["class_heading"] == {"load": False, "vehicle": True}
+
+
+def test_stabilizer_v3_moves_an_omitted_row_on_as_a_restored_one() -> None:
+    # Track 7 moves 10 px per frame for four frames and is then missing twice.
+    # On the first missing frame the class table says that "vehicle" has no
+    # front (the row is omitted) or does not say it (the row is restored).
+    seen = [
+        oriented(
+            _renamed("vehicle", cx=200.0 + 10.0 * frame),
+            tracker_ids=[7],
+            class_heading=VEHICLE_HAS_A_FRONT,
+        )
+        for frame in range(4)
+    ]
+    last = oriented(class_heading=VEHICLE_HAS_A_FRONT)
+
+    omitted = _stabilize(
+        CURRENT, seen + [oriented(class_heading=VEHICLE_HAS_NO_FRONT), last]
+    )
+    restored = _stabilize(
+        CURRENT, seen + [oriented(class_heading={"truck": True}), last]
+    )
+
+    assert len(omitted[4]) == 0 and tracker_ids_of(restored[4]) == [7]
+    # On the second missing frame the row is restored in the same place.
+    assert tracker_ids_of(omitted[5]) == [7]
+    assert_native_invariants(omitted[5])
+    assert differences(omitted[5], restored[5]) == []
+    restored_x = [
+        serialise_native_obb(o)["predictions"][0]["obb"][0] for o in restored[4:]
+    ]
+    assert 230.0 < restored_x[0] < restored_x[1]
+
+
+def test_stabilizer_v3_omits_the_later_of_two_restored_rows_that_contradict_each_other() -> (
+    None
+):
+    # Track 1 is a "vehicle" with a front for four frames. Then it is missing,
+    # and track 2 is a "vehicle" without a front for two frames. On the last
+    # frame both are missing and the class table does not list "vehicle".
+    frames = [
+        oriented(
+            _renamed("vehicle", cx=200.0 + 3.0 * frame),
+            tracker_ids=[1],
+            class_heading=VEHICLE_HAS_A_FRONT,
+        )
+        for frame in range(4)
+    ] + [
+        oriented(
+            _renamed("vehicle", **dict(PALLET, cx=90.0 + 3.0 * frame)),
+            tracker_ids=[2],
+            class_heading=VEHICLE_HAS_NO_FRONT,
+        )
+        for frame in range(2)
+    ]
+    frames.append(oriented(class_heading={"truck": True}))
+
+    outputs = _stabilize(CURRENT, frames)
+
+    for output in outputs:
+        assert_native_invariants(output)
+    # Frames 4 and 5: track 1 would contradict the class table of track 2.
+    assert [tracker_ids_of(output) for output in outputs[4:6]] == [[2], [2]]
+    # Frame 6: track 1 is restored first and states the front of "vehicle";
+    # track 2 contradicts it.
+    assert tracker_ids_of(outputs[6]) == [1]
+    assert [bool(v) for v in rows_of(outputs[6], "heading")] == [True]
+    assert header_of(outputs[6])["class_heading"] == {"truck": True, "vehicle": True}
+
+
 def test_stabilizer_v3_requires_tracker_ids_on_oriented_detections() -> None:
     with pytest.raises(ValueError, match="tracker_id not initialized"):
         run(block(CURRENT), image=image(), detections=oriented(oriented_row()))
@@ -492,3 +640,53 @@ def test_stabilizer_v3_in_a_workflow_with_oriented_input() -> None:
     assert restored["obb"][1:] == pytest.approx([150.0, 120.0, 40.0, np.pi / 6])
     assert restored["obb"][0] > 210.0
     assert (restored["class"], restored["heading"]) == ("forklift", True)
+
+
+@pytest.mark.parametrize("new_name, restored", [("vehicle", False), ("load", True)])
+def test_stabilizer_v3_in_a_workflow_omits_a_restored_row_that_contradicts_the_class_table(
+    new_name: str, restored: bool
+) -> None:
+    # The frames are those of a rename in an earlier step. Four frames of a
+    # "vehicle" with a front at x = 100. Then a box without a front at x = 300,
+    # named "vehicle" or "load": the tracker does not report it yet, and the
+    # stabilizer finds the first box missing.
+    last_frame = {"forklift": True, "truck": True, new_name: False}
+    payloads = [
+        oriented_response(
+            _renamed("vehicle", cx=100.0), class_heading=VEHICLE_HAS_A_FRONT
+        )
+    ] * 4 + [
+        oriented_response(
+            _renamed(new_name, **dict(PALLET, cx=300.0)), class_heading=last_frame
+        )
+    ]
+
+    serialized, carriers = [], []
+    for serialize, results in ((True, serialized), (False, carriers)):
+        engine = ExecutionEngine.init(workflow_definition=STABILIZER_WORKFLOW)
+        try:
+            for payload in payloads:
+                results.append(
+                    run_workflow(engine, payload, serialize=serialize)["result"]
+                )
+        finally:
+            engine.close()
+
+    for carrier in carriers:
+        assert_native_invariants(carrier)
+    assert len(serialized[3]["predictions"]) == 1
+    assert serialized[4]["task_type"] == "oriented-object-detection"
+    if not restored:
+        # "vehicle" has no front on this frame: the box with a front is left out.
+        assert serialized[4]["predictions"] == []
+        assert serialized[4]["class_heading"] == last_frame
+        assert tracker_ids_of(carriers[4]) == []
+        return
+    # "vehicle" is not in the class table of this frame: the box is restored.
+    assert serialized_tracker_ids(serialized[4]) == serialized_tracker_ids(
+        serialized[3]
+    )
+    row = serialized[4]["predictions"][0]
+    assert (row["class"], row["heading"]) == ("vehicle", True)
+    assert row["detection_id"] == "forklift-0"
+    assert serialized[4]["class_heading"] == dict(last_frame, vehicle=True)

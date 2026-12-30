@@ -53,7 +53,7 @@ Oriented detections are stabilized on their four corners, not on their upright b
 
 - Smoothing blends every corner with the same corner of the previous frame: smoothed_corner = alpha * current + (1 - alpha) * previous. The upright bounds are then recomputed from the smoothed corners.
 - Motion is measured between the centers of the boxes (the mean of the four corners).
-- A missing detection is restored by moving its last known corners by the predicted motion. The box keeps its size and its angle.
+- A missing detection is restored by moving its last known corners by the predicted motion. The box keeps its size and its angle. It is not restored on a frame whose class table says the opposite about the front of its class.
 - A box that turned, or changed its proportions, between two frames is a parallelogram after smoothing. Such a box is reported as a quadrilateral with four corners.
 - When the blended corners do not form a convex box (a box that made exactly half a turn, blended with alpha 0.5, is a single point), the box of the current frame is returned without smoothing.
 - Oriented detections keep their own stabilization state per video, separate from the state of other detections. A frame without detections keeps the class table and the image size of the prediction.
@@ -297,9 +297,13 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
             cached[tracker_id] = (curr_frame_detection, corners[i])
         # The header of the current frame, extended by the classes of the
         # restored rows: a row restored from an earlier frame must find its
-        # class in the class table of the output.
+        # class in the class table of the output. A class has a front for all
+        # of its rows or for none, so a restored row that says the opposite of
+        # that table is left out of the output (`contradicting`). Its state
+        # moves on as for every restored row.
         header = dict(detections.metadata)
         class_heading = dict(header.get("class_heading") or {})
+        contradicting: List[Union[int, str]] = []
         for tracker_id, predicted_velocity in predicted_velocities.items():
             if tracker_id in predicted_detections:
                 continue
@@ -318,16 +322,23 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
             cached[tracker_id] = (prev_frame_detection, restored_corners)
             predicted_detections[tracker_id] = prev_frame_detection
             predicted_corners[tracker_id] = restored_corners
-            class_heading.setdefault(
-                str(prev_frame_detection.data["class_name"][0]),
-                bool(prev_frame_detection.data["heading"][0]),
-            )
+            heading = bool(prev_frame_detection.data["heading"][0])
+            if (
+                class_heading.setdefault(
+                    str(prev_frame_detection.data["class_name"][0]), heading
+                )
+                != heading
+            ):
+                contradicting.append(tracker_id)
         for tracker_id in list(cached.keys()):
             if (
                 tracker_id not in kalman_filter.tracked_vectors
                 and tracker_id not in predicted_detections
             ):
                 del cached[tracker_id]
+        for tracker_id in contradicting:
+            del predicted_detections[tracker_id]
+            del predicted_corners[tracker_id]
         if not predicted_detections:
             empty_detections = empty_native_like(detections)
             if empty_detections.tracker_id is None:
