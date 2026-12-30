@@ -6,7 +6,8 @@ from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Set, Union
 import requests
 
 # NOTE: This module is used in isolation, no imports from inference are allowed
-# NOTE: Any change made to this file should be matched to changes in redis offloader
+# NOTE: Any change made to this file should be matched to changes in redis offloader,
+#       except the drop on 401 in send_usage_payload (see the note there)
 
 _OFFLINE_MODE_PROCESS_LATCH_ENV = "_ROBOFLOW_INFERENCE_OFFLINE_MODE_AT_PROCESS_START"
 # This module is also reused by an isolated offloader and must not import
@@ -295,6 +296,11 @@ def send_usage_payload(
             # The key itself is unknown, revoked or disabled. Re-sending these
             # rows under it can never succeed, so settle them instead of
             # re-enqueuing them on every flush for the life of the process.
+            # NOTE: This holds only for /usage/inference, which authenticates
+            # with the API key of the rows. Do not copy it to the redis
+            # offloader: /usage/inference_batched authenticates with a shared
+            # secret, so a 401 there says nothing about any API key and its
+            # rows must be retried.
             logger.warning(
                 "Usage endpoint %s rejected the API key with HTTP 401; dropping "
                 "%s usage rows instead of retrying them",
