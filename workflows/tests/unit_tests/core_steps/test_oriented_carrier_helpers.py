@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common import oriented
+from roboflow_workflows.core_steps.common import oriented, tensor_native
 from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
     assert_native_invariants,
@@ -307,6 +307,121 @@ def test_native_corners_rejects_rows_without_corners(kind: str) -> None:
 
     with pytest.raises(ValueError, match="corners are required"):
         native_corners(detections)
+
+
+def with_stored_corners(detections, rows: list):
+    """Store one value per row in the corner column, without any check."""
+    assert len(rows) == len(detections)
+    rows = [np.asarray(row, dtype=np.float64) for row in rows]
+    if not isinstance(detections, sv.Detections):
+        for entry, row in zip(detections.bboxes_metadata, rows):
+            entry[CORNERS] = row
+        return detections
+    if len({row.shape for row in rows}) == 1:
+        detections.data[CORNERS] = np.array(rows)
+    else:
+        column = np.empty(len(rows), dtype=object)
+        column[:] = rows
+        detections.data[CORNERS] = column
+    return detections
+
+
+RECTANGLE = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [0.0, 2.0]]
+# Corner columns that do not hold four points per detection: the number of
+# rows of the carrier, then the stored value of each row.
+MALFORMED_CORNERS = {
+    "a row without points": [np.empty((0, 2))],
+    "a row of 8 points": [np.zeros((8, 2))],
+    "a row of 3 points": [np.zeros((3, 2))],
+    "2 rows of 2 points": [np.zeros((2, 2)), np.ones((2, 2))],
+    "rows of unequal size": [RECTANGLE, np.zeros((3, 2))],
+    "one row of 8 points and one without": [np.zeros((8, 2)), np.empty((0, 2))],
+}
+
+
+@pytest.mark.parametrize("name", list(MALFORMED_CORNERS))
+def test_native_corners_rejects_rows_that_do_not_hold_four_points(
+    kind: str, name: str
+) -> None:
+    """A reshape to ``(-1, 4, 2)`` gave these carriers 0, 2 or 1 boxes.
+
+    The corners of a detection would then be read as those of another one.
+    """
+    stored = MALFORMED_CORNERS[name]
+    detections = with_stored_corners(
+        build(kind, *(FORKLIFT, PALLET)[: len(stored)]), stored
+    )
+
+    with pytest.raises(ValueError):
+        native_corners(detections)
+    with pytest.raises(ValueError):
+        sync_xyxy_from_corners(detections)
+    # The stored corners are no valid new corners either.
+    column = (
+        detections.data[CORNERS]
+        if kind == "numpy"
+        else [entry[CORNERS] for entry in detections.bboxes_metadata]
+    )
+    with pytest.raises(ValueError):
+        replace_native_corners(detections, column)
+    with pytest.raises(AssertionError):
+        assert_native_invariants(detections)
+
+
+@pytest.mark.parametrize(
+    "name", ["a row without points", "a row of 8 points", "2 rows of 2 points"]
+)
+def test_native_corners_names_the_shape_it_rejects(kind: str, name: str) -> None:
+    stored = MALFORMED_CORNERS[name]
+    detections = with_stored_corners(
+        build(kind, *(FORKLIFT, PALLET)[: len(stored)]), stored
+    )
+
+    with pytest.raises(ValueError, match="exactly four points per detection"):
+        native_corners(detections)
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["(4, 2) rows", "flat rows"])
+def test_native_corners_accepts_four_points_per_row_also_as_8_numbers(
+    kind: str, flat: bool
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    expected = native_corners(detections)
+    stored = [row.reshape(8) if flat else row for row in expected.copy()]
+
+    corners = native_corners(with_stored_corners(detections, stored))
+
+    assert corners.shape == (2, 4, 2) and corners.dtype == np.float64
+    assert np.array_equal(corners, expected)
+    # One box: the smallest carrier with rows.
+    single = build(kind, FORKLIFT)
+    single = with_stored_corners(single, [np.array(RECTANGLE).reshape(8)])
+    assert native_corners(single).tolist() == [RECTANGLE]
+
+
+def test_native_corners_of_an_empty_carrier_with_an_empty_corner_column() -> None:
+    # A zero-row NumPy carrier keeps its columns: the corner column is empty.
+    empty = build("numpy", FORKLIFT)[:0]
+    assert CORNERS in empty.data and len(empty) == 0
+
+    assert native_corners(empty).shape == (0, 4, 2)
+    empty.data[CORNERS] = np.empty((0, 8))
+    assert native_corners(empty).shape == (0, 4, 2)
+
+
+def test_replace_native_corners_overwrites_malformed_corners(kind: str) -> None:
+    """``replace_native_corners`` does not read the stored corners.
+
+    Given valid new corners it returns a well-formed carrier, also when the
+    stored ones were malformed. Pinned as it is; not a rule for callers.
+    """
+    detections = with_stored_corners(build(kind, FORKLIFT), [np.zeros((8, 2))])
+    corners = native_corners(build(kind, FORKLIFT))
+
+    result = replace_native_corners(detections, corners)
+
+    assert np.array_equal(native_corners(result), corners)
+    assert_native_invariants(result)
 
 
 def test_replace_native_corners_writes_corners_and_bounds(kind: str) -> None:
@@ -706,6 +821,109 @@ def test_empty_native_like_of_an_empty_carrier(kind: str) -> None:
 
     assert len(empty) == 0 and is_native_obb(empty)
     assert_native_invariants(empty)
+
+
+@pytest.mark.parametrize("dtype", ["uint16", "uint32", "uint64"])
+def test_empty_native_like_of_a_relabelled_carrier_with_unsigned_class_ids(
+    kind: str, dtype: str
+) -> None:
+    """``empty_native_like`` raised for these tensor carriers.
+
+    torch 2.6.0 cannot select rows of a ``uint16``, ``uint32`` or ``uint64``
+    tensor with an index tensor (``"index_cpu" not implemented``), which is
+    how the tensor row selection works. A zero-length slice has no such
+    limit. ``relabel_native`` keeps these dtypes, so its result could not be
+    emptied.
+    """
+    detections = with_class_id_dtype(build(kind, FORKLIFT, PALLET), dtype)
+    relabelled = relabel_native(detections, ["truck", "crate"], new_class_ids=[5, 9])
+    assert class_id_dtype(relabelled) == (dtype if kind == "tensor" else "int64")
+
+    for carrier in (relabelled, detections):
+        empty = empty_native_like(carrier)
+
+        assert type(empty) is type(carrier)
+        assert len(empty) == 0 and len(carrier) == 2
+        assert class_id_dtype(empty) == class_id_dtype(carrier)
+        assert header(empty) == header(carrier)
+        assert header(empty) is not header(carrier)
+        assert is_native_obb(empty)
+        assert_native_invariants(empty)
+        assert serialise_native_obb(empty)["predictions"] == []
+    assert header(empty_native_like(relabelled))["class_heading"] == {
+        "truck": True,
+        "crate": False,
+    }
+
+
+@pytest.mark.parametrize("dtype", ["int64", "int32", "uint8", "float32"])
+def test_empty_native_like_of_a_tensor_carrier_equals_an_empty_row_selection(
+    dtype: str,
+) -> None:
+    detections = with_class_id_dtype(build("tensor", FORKLIFT, PALLET), dtype)
+    detections = with_host_mirror(detections)
+    before = deepcopy(detections)
+    expected = take_detections_by_indices(detections, [])
+
+    empty = empty_native_like(detections)
+
+    assert type(empty) is type(expected)
+    for field in ("xyxy", "class_id", "confidence"):
+        ours, theirs = getattr(empty, field), getattr(expected, field)
+        assert ours.dtype == theirs.dtype == getattr(detections, field).dtype, field
+        assert ours.device == theirs.device, field
+        assert ours.shape == theirs.shape, field
+    assert empty.xyxy.shape == (0, 4)
+    assert empty.bboxes_metadata == expected.bboxes_metadata == []
+    assert empty.image_metadata == expected.image_metadata
+    assert expected.image_metadata is detections.image_metadata
+    assert empty.image_metadata is not detections.image_metadata
+    # The input is not modified.
+    assert_same_carrier(detections, before)
+
+
+def test_empty_native_like_of_a_tensor_carrier_without_row_metadata() -> None:
+    detections = build("tensor", FORKLIFT)
+    detections.bboxes_metadata = None
+
+    empty = empty_native_like(detections)
+
+    assert len(empty) == 0 and empty.bboxes_metadata == []
+    assert detections.bboxes_metadata is None
+
+
+def test_empty_native_like_selects_rows_only_for_a_carrier_with_masks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A carrier with a ``mask`` field keeps the row selection it always used."""
+    selected = []
+    real_take = tensor_native.take_detections_by_indices
+
+    def recording_take(detections, indices):
+        selected.append(type(detections).__name__)
+        return real_take(detections, indices)
+
+    monkeypatch.setattr(tensor_native, "take_detections_by_indices", recording_take)
+    plain = build("tensor", FORKLIFT, PALLET)
+    with_masks = tensor_native.InstanceDetections(
+        xyxy=plain.xyxy,
+        class_id=plain.class_id,
+        confidence=plain.confidence,
+        mask=torch.zeros((2, HEIGHT, WIDTH), dtype=torch.bool),
+        image_metadata={"image_dimensions": [HEIGHT, WIDTH]},
+        bboxes_metadata=[{}, {}],
+    )
+
+    assert len(empty_native_like(plain)) == 0
+    assert selected == []
+    empty = empty_native_like(with_masks)
+
+    assert selected == ["InstanceDetections"]
+    assert type(empty) is tensor_native.InstanceDetections
+    assert len(empty) == 0 and empty.mask.shape == (0, HEIGHT, WIDTH)
+    assert empty.bboxes_metadata == []
+    assert empty.image_metadata == with_masks.image_metadata
+    assert empty.image_metadata is not with_masks.image_metadata
 
 
 def test_supervision_empty_is_not_an_oriented_carrier() -> None:

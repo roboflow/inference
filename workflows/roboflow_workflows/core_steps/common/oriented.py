@@ -823,22 +823,43 @@ def native_corners(detections) -> np.ndarray:
             or ``inference_models`` ``Detections`` (tensor mode).
 
     Returns:
-        A new ``float64`` array of shape ``(N, 4, 2)``; ``(0, 4, 2)`` when empty.
+        A new ``float64`` array of shape ``(N, 4, 2)``, one box per detection;
+        ``(0, 4, 2)`` when empty.
 
     Raises:
-        ValueError: If a row has no corners.
+        ValueError: If a row has no corners, or if the rows do not hold exactly
+            four points each (8 numbers per detection, as ``(4, 2)`` or flat).
     """
     if isinstance(detections, sv.Detections):
         if CORNERS not in detections.data:
             if len(detections):
                 raise ValueError("Native OBB corners are required")
             return np.empty((0, 4, 2), dtype=np.float64)
-        return np.array(detections.data[CORNERS], dtype=np.float64).reshape(-1, 4, 2)
+        return _one_box_per_row(
+            np.array(detections.data[CORNERS], dtype=np.float64), len(detections)
+        )
 
     entries = detections.bboxes_metadata or []
     if len(entries) != len(detections) or any(CORNERS not in e for e in entries):
         raise ValueError("Native OBB corners are required")
-    return np.array([e[CORNERS] for e in entries], dtype=np.float64).reshape(-1, 4, 2)
+    return _one_box_per_row(
+        np.array([e[CORNERS] for e in entries], dtype=np.float64), len(detections)
+    )
+
+
+def _one_box_per_row(corners: np.ndarray, count: int) -> np.ndarray:
+    """Shape the stored corners as ``(count, 4, 2)``, or raise ``ValueError``.
+
+    A plain reshape to ``(-1, 4, 2)`` would turn a row of 8 points into two
+    boxes and a row of 0 points into no box: the corners would then belong to
+    the wrong detections.
+    """
+    if corners.size != 8 * count:
+        raise ValueError(
+            "Native OBB corners must hold exactly four points per detection; "
+            f"got shape {corners.shape} for {count} detections."
+        )
+    return corners.reshape(count, 4, 2)
 
 
 def replace_native_corners(detections, corners):
@@ -938,6 +959,14 @@ def empty_native_like(detections):
     the header and with it the native identity, the class table and the image
     frame.
 
+    A tensor carrier keeps the dtype and the device of ``xyxy``, ``class_id``
+    and ``confidence``: the result holds zero-length slices of them. This works
+    for every class-id dtype, also for those PyTorch cannot select rows from
+    with an index tensor (``uint16``, ``uint32`` and ``uint64`` in torch
+    2.6.0). A tensor carrier that has a ``mask`` field (instance segmentation;
+    never an oriented carrier) is emptied by ``take_detections_by_indices``
+    instead, which also empties the masks and has that dtype limit.
+
     Args:
         detections: Native oriented detections in either representation.
 
@@ -948,6 +977,16 @@ def empty_native_like(detections):
         result = detections[:0]
         result.metadata = deepcopy(detections.metadata)
         return result
+
+    if not hasattr(detections, "mask"):
+        return replace(
+            detections,
+            xyxy=detections.xyxy[:0],
+            class_id=detections.class_id[:0],
+            confidence=detections.confidence[:0],
+            image_metadata=deepcopy(detections.image_metadata),
+            bboxes_metadata=[],
+        )
 
     from roboflow_workflows.core_steps.common.tensor_native import (
         take_detections_by_indices,
