@@ -229,18 +229,35 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
 ) -> Set[APIKeyHash]:
+    """Post the usage rows of one payload, one request per API key.
+
+    Args:
+        payload: Usage rows keyed by API key hash, then by usage key.
+        api_usage_endpoint_url: URL the rows are posted to.
+        hashes_to_api_keys: API keys by their hash. A hash missing from the map
+            is not sent, also when the map is empty. Pass None only when the
+            payload is keyed by the API keys themselves.
+        ssl_verify: Whether TLS certificates are verified.
+        extra_headers: Headers added to the request; they take precedence over
+            the authorization header built from the API key.
+
+    Returns:
+        API key hashes whose rows must be kept and sent again later.
+    """
     if OFFLINE_MODE:
         # Report every hash as failed so callers that delete on "no failures"
         # (including the Redis usage offloader) retain the payload instead of
         # treating the offline no-op as a successful delivery.
         return set(payload.keys())
-    hashes_to_api_keys = hashes_to_api_keys or {}
     api_keys_hashes_failed = set()
     for api_key_hash, workflow_payloads in payload.items():
-        if hashes_to_api_keys and api_key_hash not in hashes_to_api_keys:
-            api_keys_hashes_failed.add(api_key_hash)
-            continue
-        api_key = hashes_to_api_keys.get(api_key_hash) or api_key_hash
+        if hashes_to_api_keys is None:
+            api_key = api_key_hash
+        else:
+            # Rows persisted by an earlier process stay unresolved until their
+            # key is seen again. Never post the hash in place of the key: the
+            # endpoint would refuse it as an unknown key.
+            api_key = hashes_to_api_keys.get(api_key_hash)
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue

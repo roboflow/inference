@@ -3514,3 +3514,69 @@ def test_push_usage_payloads_waits_for_payload_being_persisted(
     # then
     assert not pushed_early
     assert "fake" in offload_to_api.call_args.kwargs["payloads"][0]
+
+
+@mock.patch("inference.usage_tracking.payload_helpers.requests.post")
+def test_send_usage_payload_without_a_hash_map_posts_under_the_payload_key(post_mock):
+    post_mock.return_value.status_code = 200
+
+    failed_hashes = send_usage_payload(
+        payload={"plain-api-key": {"model:model-1": {"processed_frames": 1}}},
+        api_usage_endpoint_url="https://example.com/usage",
+    )
+
+    assert failed_hashes == set()
+    post_mock.assert_called_once()
+    sent_headers = post_mock.call_args.kwargs["headers"]
+    assert sent_headers["Authorization"] == "Bearer plain-api-key"
+
+
+def test_flush_keeps_persisted_usage_until_its_api_key_is_seen_again(
+    usage_collector_with_mocked_threads,
+):
+    """Regression: after a restart the hash-to-key map is empty, and the hash
+    itself was posted as the API key. The endpoint answers 401 for it, which
+    dropped usage persisted under a valid key.
+    """
+    # given
+    collector = usage_collector_with_mocked_threads
+    collector._queue = Queue()
+
+    def post(*args, headers, **kwargs):
+        is_known_key = headers["Authorization"] == "Bearer valid-api-key"
+        return mock.MagicMock(status_code=200 if is_known_key else 401)
+
+    with mock.patch.object(
+        collector, "_api_keys_hashing_enabled", True
+    ), mock.patch.object(
+        collector._plan_details,
+        "get_api_key_plan",
+        return_value={collector._plan_details._is_enterprise_col_name: False},
+    ), mock.patch(
+        "inference.usage_tracking.payload_helpers.requests.post", side_effect=post
+    ) as post_mock:
+        collector.record_usage(
+            source="test",
+            category="model",
+            frames=6,
+            api_key="valid-api-key",
+            resource_id="model-1",
+        )
+        collector._enqueue_usage_payload()
+
+        # when: a restarted process has not seen any API key yet
+        collector._hashed_api_keys.clear()
+        collector._flush_queue()
+
+        # then
+        post_mock.assert_not_called()
+
+        # when: the key is used again
+        collector._calculate_api_key_hash(api_key="valid-api-key")
+        collector._flush_queue()
+
+    # then
+    post_mock.assert_called_once()
+    delivered_rows = post_mock.call_args.kwargs["json"]
+    assert sum(row["processed_frames"] for row in delivered_rows) == 6
+    assert collector._queue.empty()
