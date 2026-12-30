@@ -1279,24 +1279,33 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
 
     1. the value is a native oriented carrier, also when it has zero rows;
     2. the header holds ``class_heading`` (class name to bool) and
-       ``image_dimensions`` (a sequence of two numbers);
+       ``image_dimensions``: a sequence of two numbers, each positive and
+       without a fractional part (the serializer would turn ``[300.5, 400]``
+       into a height of 300 and would write ``[-1, 0]`` as it is);
     3. every row has finite corners of shape ``(4, 2)``, a boolean ``heading``,
        its own ``class_name`` and its own ``detection_id``. These are checked on
        the stored values, before any conversion: flattened ``(N, 8)`` corners
        and a tensor row that takes its class name from the header
        ``class_names`` map are reported, because ``serialise_native_obb``
        rejects both. In NumPy mode every data column has one value per row. In
-       tensor mode every per-row entry is a dict. Three more checks name the
-       row that keeps the serialized output from being valid JSON or from
-       being read back (rule 7 reports the same carriers once more, through
-       the serialized payload):
+       tensor mode every per-row entry is a dict. Four more checks name the
+       row whose stored value the serializer would not write as it is. Rule 7
+       reports some of these carriers once more, through the serialized
+       payload; it cannot see the others, because the serializer converts the
+       value first (``str(None)`` is the id ``"None"``, ``int(0.5)`` is the
+       class id 0):
 
        a. every row has a ``confidence`` that is finite and within ``[0, 1]``;
           a carrier that has rows and no confidences, or another number of
           confidences than rows, is reported;
-       b. every row's ``detection_id`` is non-empty after ``str()``;
+       b. every row's ``detection_id`` is a ``str`` (``np.str_`` counts) and is
+          not empty;
        c. in tensor mode, a per-row ``class`` entry (the class name override of
           Track Class Lock), when present, equals the row's ``class_name``;
+       d. every row's class id is finite and has no fractional part. Any
+          number type is accepted (``1.0`` passes, ``0.5`` does not). A
+          carrier that has rows and no class ids, or another number of class
+          ids than rows, is reported;
     4. ``xyxy`` equals the upright bounds of the corners, within ``atol`` pixels;
     5. every row's ``heading`` equals ``class_heading`` of its class;
     6. in tensor mode, a per-box host mirror of ``xyxy``, when present, equals
@@ -1389,12 +1398,23 @@ def _collect_native_invariant_problems(detections, problems: list, atol: float) 
         problems.append("header `image_dimensions` is missing")
     else:
         try:
-            is_pair = _host_float64(dimensions).shape == (2,)
+            sizes = _host_float64(dimensions)
         except (TypeError, ValueError):
-            is_pair = False
-        if not is_pair:
+            sizes = None
+        if sizes is None or sizes.shape != (2,):
             problems.append(
                 "header `image_dimensions` is not a sequence of two numbers: "
+                f"{dimensions!r}"
+            )
+        elif not (
+            np.isfinite(sizes).all()
+            and (sizes > 0).all()
+            and (sizes == np.floor(sizes)).all()
+        ):
+            # The serializer applies `int()`: it would hide a fraction and
+            # write a size of zero or below as it is.
+            problems.append(
+                "header `image_dimensions` are not two positive whole numbers: "
                 f"{dimensions!r}"
             )
 
@@ -1475,8 +1495,7 @@ def _collect_native_row_problems(
         except TypeError:
             identities = []  # reported above: not a sequence of rows
         for index, identity in enumerate(identities[:count]):
-            if not str(identity):
-                problems.append(f"row {index}: `detection_id` is empty")
+            _collect_detection_id_problems(identity, index, problems)
         entries = []
     else:
         entries = detections.bboxes_metadata or []
@@ -1507,8 +1526,8 @@ def _collect_native_row_problems(
             for key in ("class_name", "detection_id"):
                 if key not in entry:
                     problems.append(f"row {index}: no `{key}`")
-            if "detection_id" in entry and not str(entry["detection_id"]):
-                problems.append(f"row {index}: `detection_id` is empty")
+            if "detection_id" in entry:
+                _collect_detection_id_problems(entry["detection_id"], index, problems)
             if (
                 CLASS_NAME_KEY in entry
                 and "class_name" in entry
@@ -1550,6 +1569,27 @@ def _collect_native_row_problems(
                     problems.append(
                         f"row {index}: `confidence` is {value}; expected a "
                         "finite number in [0, 1]"
+                    )
+
+    # The serializer applies `int()`, so a class id of 0.5 would leave as 0.
+    class_id = getattr(detections, "class_id", None)
+    if class_id is None:
+        if count:
+            problems.append("`class_id` is missing")
+    else:
+        try:
+            class_id = _host_float64(class_id).reshape(-1)
+        except (TypeError, ValueError, RuntimeError) as error:
+            problems.append(f"`class_id` cannot be read: {error}")
+            class_id = None
+    if class_id is not None:
+        if len(class_id) != count:
+            problems.append(f"{len(class_id)} `class_id` values for {count} rows")
+        else:
+            for index, value in enumerate(class_id):
+                if not np.isfinite(value) or value != np.floor(value):
+                    problems.append(
+                        f"row {index}: `class_id` is {value}; expected a whole number"
                     )
 
     # The row readers index every entry, so they run only on well-formed rows.
@@ -1613,3 +1653,15 @@ def _collect_native_row_problems(
                 continue
             if not np.allclose(mirror, xyxy[index], rtol=0.0, atol=atol):
                 problems.append(f"row {index}: stale host mirror of `xyxy`")
+
+
+def _collect_detection_id_problems(identity, index: int, problems: list) -> None:
+    """Append what is wrong with one stored ``detection_id`` (rule 3b)."""
+    # The serializer applies `str()`, so `None` would leave as the id "None".
+    if not isinstance(identity, str):
+        problems.append(
+            f"row {index}: `detection_id` is a {type(identity).__name__}, "
+            "not a string"
+        )
+    if not str(identity):
+        problems.append(f"row {index}: `detection_id` is empty")

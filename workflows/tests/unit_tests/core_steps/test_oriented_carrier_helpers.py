@@ -1540,6 +1540,156 @@ def test_assert_native_invariants_rejects_an_empty_detection_id(kind: str) -> No
     assert message.count("\n- ") == 2
 
 
+def set_detection_id(detections, index: int, value):
+    if isinstance(detections, sv.Detections):
+        column = detections.data["detection_id"].astype(object)
+        column[index] = value
+        detections.data["detection_id"] = column
+    else:
+        detections.bboxes_metadata[index]["detection_id"] = value
+    return detections
+
+
+@pytest.mark.parametrize(
+    "value, type_name, serialized_as",
+    [(None, "NoneType", "None"), (5, "int", "5")],
+)
+def test_assert_native_invariants_rejects_a_detection_id_that_is_not_a_string(
+    kind: str, value, type_name: str, serialized_as: str
+) -> None:
+    detections = set_detection_id(build(kind, FORKLIFT, PALLET), 1, value)
+    # The serializer applies `str()`: the payload holds a made-up id that every
+    # payload check of rule 7 accepts. Only the stored value shows the problem.
+    serialized = serialise_native_obb(detections)
+    assert serialized["predictions"][1]["detection_id"] == serialized_as
+    native_obb_from_inference(serialized)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert f"row 1: `detection_id` is a {type_name}, not a string" in message
+    assert "row 0" not in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_accepts_detection_ids_of_both_string_types(
+    kind: str,
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    set_detection_id(detections, 0, "plain")
+    set_detection_id(detections, 1, np.str_("numpy"))
+
+    assert_native_invariants(detections)
+
+
+def set_class_id(detections, values):
+    if isinstance(detections, sv.Detections):
+        detections.class_id = None if values is None else np.asarray(values)
+    else:
+        detections.class_id = None if values is None else torch.tensor(values)
+    return detections
+
+
+def test_assert_native_invariants_rejects_a_fractional_class_id(kind: str) -> None:
+    detections = set_class_id(build(kind, FORKLIFT, PALLET), [0.0, 0.5])
+    # The serializer applies `int()`: the payload holds class id 0, which every
+    # payload check of rule 7 accepts.
+    serialized = serialise_native_obb(detections)
+    assert serialized["predictions"][1]["class_id"] == 0
+    native_obb_from_inference(serialized)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "row 1: `class_id` is 0.5; expected a whole number" in message
+    assert "row 0" not in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_rejects_a_class_id_that_is_not_a_number(
+    kind: str,
+) -> None:
+    detections = set_class_id(build(kind, FORKLIFT, PALLET), [0.0, math.nan])
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    assert "row 1: `class_id` is nan; expected a whole number" in str(error.value)
+
+
+@pytest.mark.parametrize("values", [[0.0, 1.0], [0, 1], [-1, 7]])
+def test_assert_native_invariants_accepts_whole_class_ids_of_any_number_type(
+    kind: str, values: list
+) -> None:
+    # The dtype is not checked: a float column of whole numbers passes. So does
+    # a negative id; the rule is about a fraction the serializer would cut off.
+    detections = set_class_id(build(kind, FORKLIFT, PALLET), values)
+
+    assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_missing_class_ids(kind: str) -> None:
+    detections = set_class_id(build(kind, FORKLIFT, PALLET), None)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    assert "`class_id` is missing" in str(error.value)
+    # A carrier with zero rows needs no class ids.
+    assert_native_invariants(set_class_id(build("numpy"), None))
+
+
+def test_assert_native_invariants_rejects_a_wrong_number_of_class_ids(
+    kind: str,
+) -> None:
+    detections = set_class_id(build(kind, FORKLIFT, PALLET), [0])
+
+    with pytest.raises(AssertionError, match="1 `class_id` values for 2 rows"):
+        assert_native_invariants(detections)
+
+
+@pytest.mark.parametrize(
+    "dimensions, serialized_as",
+    [
+        ([-1, 0], {"height": -1, "width": 0}),
+        ([0, 400], {"height": 0, "width": 400}),
+        ([300.5, 400], {"height": 300, "width": 400}),
+    ],
+)
+def test_assert_native_invariants_rejects_image_dimensions_that_are_no_image_size(
+    kind: str, dimensions: list, serialized_as: dict
+) -> None:
+    detections = build(kind, FORKLIFT)
+    header(detections)["image_dimensions"] = dimensions
+    # The serializer applies `int()` and checks no range: the payload passes
+    # every payload check of rule 7.
+    serialized = serialise_native_obb(detections)
+    assert serialized["image"] == serialized_as
+    native_obb_from_inference(serialized)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert (
+        "header `image_dimensions` are not two positive whole numbers: "
+        f"{dimensions!r}"
+    ) in message
+    assert message.count("\n- ") == 1
+
+
+@pytest.mark.parametrize("dimensions", [[300.0, 400.0], [1, 1]])
+def test_assert_native_invariants_accepts_whole_image_dimensions_of_any_number_type(
+    kind: str, dimensions: list
+) -> None:
+    detections = build(kind, FORKLIFT)
+    header(detections)["image_dimensions"] = dimensions
+
+    assert_native_invariants(detections)
+
+
 def test_assert_native_invariants_reports_a_class_id_of_infinity(kind: str) -> None:
     detections = build(kind, FORKLIFT)
     if kind == "numpy":
