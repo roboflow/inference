@@ -799,3 +799,81 @@ async def test_active_playback_loss_while_predictions_continue(client, recover, 
     for peer in peers:
         peer.close.assert_awaited_once()
     client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["watch", "negotiation", "renewal"])
+@pytest.mark.parametrize(
+    "state", ["completed", "stopped", "cancelled", "running", "error"]
+)
+async def test_playback_rejection_while_draining_results(client, failure, state):
+    pytest.importorskip("aiortc")
+    from aiortc.mediastreams import MediaStreamError
+
+    from inference_sdk import _cloud_media as media
+
+    session = client.stream("camera", workflow="detect", results_transport="polling")
+    session.on_frame(Mock())
+    delivered = []
+    playing = asyncio.Event()
+    rechecked = asyncio.Event()
+    delayed = False
+
+    async def buffered(*args, **kwargs):
+        for seq in range(12):
+            yield {"type": "result", "seq": seq, "result": {"outputs": {}}}
+
+    @session.on_data()
+    async def receive(outputs, event):
+        # Keep the last three callbacks pending until the rejected request
+        # has been reconciled with the job state.
+        if event["seq"] == 9:
+            await rechecked.wait()
+        delivered.append(event["seq"])
+
+    async def tick(seconds):
+        nonlocal delayed
+        if seconds == 30 and failure != "renewal":
+            await asyncio.Future()
+        assert seconds == (30 if failure == "renewal" else 2)
+        await playing.wait()
+        delayed = True
+
+    async def watch(*args):
+        if delayed and failure != "negotiation":
+            raise CloudStreamingError("watch rejected", status_code=400)
+        return {"whepUrl": "https://relay.invalid/watch"}
+
+    async def recv():
+        playing.set()
+        if failure == "renewal":
+            await asyncio.Future()
+        raise MediaStreamError
+
+    async def play(*args):
+        if delayed:
+            raise CloudStreamingError("negotiation rejected", status_code=400)
+        return Mock(recv=recv)
+
+    async def status(job_id):
+        if delayed:
+            if state in {"completed", "stopped", "cancelled"}:
+                rechecked.set()
+            return {"job": {"state": state}}
+        return {"job": {"state": "running"}}
+
+    client.iter_live_results_async = buffered
+    client._get_cloud_video_job_async = status
+    client._watch_cloud_video_job_async = AsyncMock(side_effect=watch)
+    with patch.object(
+        media, "_peer", side_effect=lambda: Mock(close=AsyncMock())
+    ), patch.object(media, "_play", play), patch("asyncio.sleep", tick):
+        if state in {"running", "error"}:
+            message = "rejected" if state == "running" else "job failed"
+            with pytest.raises(CloudStreamingError, match=message):
+                await asyncio.wait_for(session.run_async(), 2)
+        else:
+            await asyncio.wait_for(session.run_async(), 2)
+            assert delivered == list(range(12))
+    assert client._watch_cloud_video_job_async.await_count == 2
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")

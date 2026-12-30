@@ -1065,17 +1065,31 @@ class CloudStreamingSession:
         async def renew():
             while True:
                 await asyncio.sleep(30)
-                await watch()
+                try:
+                    await watch()
+                except CloudStreamingError:
+                    if await job_state() in terminal:
+                        return
+                    raise
 
-        async def play_once():
+        async def play_once(*, reconnecting: bool) -> bool:
+            """Return False if the job finished before playback could start."""
             # The processor may still be starting the selected video output.
             for attempt in range(6):
                 peer = media._peer()
                 try:
-                    url = await watch()
+                    url = None
                     try:
+                        url = await watch()
                         track = await media._play(peer, url)
                     except CloudStreamingError as exc:
+                        # A job can finish during backoff. Only confirmed completion
+                        # lets the results reader drain after a rejected reconnect.
+                        if reconnecting and await job_state() in terminal:
+                            return False
+                        if url is None:
+                            # watch() already retried transient grant failures.
+                            raise
                         if exc.status_code in (404, 409, 503):
                             if attempt == 5:
                                 raise
@@ -1086,7 +1100,7 @@ class CloudStreamingSession:
                         continue
 
                     await self._deliver_frames(track)
-                    return
+                    return True
                 finally:
                     await peer.close()
 
@@ -1094,7 +1108,8 @@ class CloudStreamingSession:
             # A track can end independently of its metered preview. Bound the
             # total reconnects even if each new peer delivers a few frames.
             for attempt in range(3):
-                await play_once()
+                if not await play_once(reconnecting=attempt > 0):
+                    return
                 if self._close_requested.is_set() or await job_state() in terminal:
                     return
 
