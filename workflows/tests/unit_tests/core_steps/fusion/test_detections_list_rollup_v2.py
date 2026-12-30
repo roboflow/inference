@@ -602,6 +602,35 @@ def test_parent_crop_at_the_image_origin_gives_the_header_of_before() -> None:
     assert header_of(rolled_up)["parent_id"] == "image"
 
 
+def test_upright_parent_grown_by_offset_names_one_parent_in_both_representations() -> (
+    None
+):
+    # given: an upright box on the outer crop, grown by Detection Offset v2 from
+    # (32, 32)-(128, 128) to the inner crop (30, 30)-(130, 130). Its row then
+    # names the detection it grew from ("det-0") as its parent. A NumPy carrier
+    # keeps the parent in that row only; a tensor carrier also keeps the crop
+    # in its header.
+    plain = carrier(upright([[32, 32, 128, 128]], image=_outer_crop()))
+    after_offset = grown(plain, offset=4)
+
+    def rolled_up(parent):
+        child = oriented(IN_INNER_CROP, image=_inner_crop())
+        return _rolled_up([child], parent=parent)
+
+    # when
+    saved = serialise_native_obb(rolled_up(after_offset))
+    saved_without_offset = serialise_native_obb(rolled_up(plain))
+
+    # then: the parent the row of the grown box names, in NumPy and in tensor
+    (row,) = saved["predictions"]
+    assert row["parent_id"] == "det-0"
+    assert row["obb"] == pytest.approx([80.0, 80.0, 20.0, 10.0, np.radians(30)])
+    assert saved["image"] == {"height": 200, "width": 200}
+    # and without Detection Offset the parent is the outer crop
+    assert saved_without_offset["predictions"][0]["parent_id"] == "crop-100-50"
+    assert saved_without_offset["image"] == saved["image"]
+
+
 @pytest.mark.parametrize(
     "strategy,expected_confidence", [("max", 0.9), ("mean", 0.85), ("min", 0.8)]
 )

@@ -1613,7 +1613,10 @@ def _frame_of_parent_on_crop(parent_prediction) -> Optional[dict]:
     ``root_parent_coordinates``.
 
     The values are read from the header (``image_metadata``), where the
-    tensor carrier keeps the frame of oriented and of other detections.
+    tensor carrier keeps the frame of oriented and of other detections. One
+    value differs: for detections that are not oriented, ``parent_id`` is the
+    one the first row states, when it states one. The NumPy block reads that
+    row, and Detection Offset writes the source detection there.
 
     Args:
         parent_prediction: Detections whose boxes are the crops.
@@ -1624,6 +1627,9 @@ def _frame_of_parent_on_crop(parent_prediction) -> Optional[dict]:
         image. For ``None`` the header is built as for crops of the root image.
     """
     metadata = parent_prediction.image_metadata or {}
+    rows = parent_prediction.bboxes_metadata
+    if not is_native_obb(parent_prediction) and rows and PARENT_ID_KEY in rows[0]:
+        metadata = {**metadata, PARENT_ID_KEY: rows[0][PARENT_ID_KEY]}
     frame = {}
     for key in _PARENT_FRAME_KEYS:
         value = metadata.get(key)
