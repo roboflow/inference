@@ -427,17 +427,27 @@ def _collimate_text(
         key=lambda member: frame.along[member],
         reverse=frame.backward,
     )
-    lines = [[remaining.pop(0)]]
+    # A new line starts only after a pass with no matches. Earlier tails
+    # cannot match later because the candidate set only shrinks.
+    lines = []
     while remaining:
-        extended = False
-        for line in lines:
-            for member in list(remaining):
+        candidates = iter(remaining)
+        line = [next(candidates)]
+        lines.append(line)
+        while True:
+            previous_length = len(line)
+            remaining = []
+            for member in candidates:
                 if _follows(frame, line[-1], member, tolerance=tolerance):
                     line.append(member)
-                    remaining.remove(member)
-                    extended = True
-        if not extended and remaining:
-            lines.append([remaining.pop(0)])
+                else:
+                    remaining.append(member)
+
+            if len(line) == previous_length or not remaining:
+                break
+
+            # A changed tail can now accept a skipped box at the same position.
+            candidates = iter(remaining)
 
     lines.sort(
         key=lambda line: sum(frame.across[member] for member in line) / len(line),

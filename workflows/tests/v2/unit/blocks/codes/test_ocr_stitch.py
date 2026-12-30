@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pytest
 import torch
+from roboflow_workflows.v2.blocks.codes.stitch_ocr_detections import v2 as stitch
 from roboflow_workflows.v2.blocks.codes.stitch_ocr_detections.v2 import StitchOCRDetectionsBlock
 
 from inference_models.models.base.object_detection import Detections
@@ -224,6 +225,44 @@ def test_collimate_follows_skewed_text_as_one_line() -> None:
 
     # then
     assert text == "abcde"
+
+
+@pytest.mark.parametrize("direction", ["left_to_right", "right_to_left"])
+def test_collimate_reconsiders_tied_boxes_after_the_tail_moves(direction):
+    layout = {
+        "A": (0, 0, 10, 10),
+        "B": (0, 8, 10, 18),
+        "C": (0, 4, 10, 14),
+    }
+
+    text = read(
+        detections(layout),
+        algorithm="collimate",
+        direction=direction,
+        collimate_tolerance=0,
+    )
+
+    assert text == "ACB"
+
+
+def test_collimate_never_rescans_completed_singleton_lines(monkeypatch):
+    count = 40
+    layout = {str(i): (0, i * 20, 10, i * 20 + 10) for i in range(count)}
+    comparisons = 0
+    follows = stitch._follows
+
+    def counted(frame, parent, child, *, tolerance):
+        nonlocal comparisons
+        comparisons += 1
+        result = follows(frame, parent, child, tolerance=tolerance)
+
+        return result
+
+    monkeypatch.setattr(stitch, "_follows", counted)
+    text = read(detections(layout), algorithm="collimate", collimate_tolerance=0)
+
+    assert text == "\n".join(layout)
+    assert comparisons <= count * (count - 1) // 2
 
 
 def test_otsu_splits_words_at_the_wide_gap() -> None:

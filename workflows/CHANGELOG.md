@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Reduce worst-case comparisons in V2 OCR stitching's `collimate` mode
+  from cubic to quadratic by skipping completed lines. Preserve reading
+  order, including ties.
 - Add `roboflow_core/rate_limiter@v2` to Workflows V2. Choose automatic,
   observation, media or capture timing for shared or per-source cooldowns.
   Existing `@v1` workflows retain their timing behavior.
