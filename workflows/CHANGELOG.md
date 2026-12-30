@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add `roboflow_core/json_parser@v2`. It reads everything v1 reads, with the same result, and also an LLM / VLM answer whose JSON object is in a code block without the `json` tag, next to a stray ```` ``` ```` line, or has text around it. In v1 these answers set `error_status` to `True` and every field to `None`. Answers that are cut off, contain a list, or contain several objects outside code blocks are still errors. Existing v1 workflows are not affected.
+
 ## `0.10.0`
 
 Bundled execution engine: `1.22.0`.
