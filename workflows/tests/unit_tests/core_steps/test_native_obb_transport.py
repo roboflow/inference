@@ -5319,3 +5319,43 @@ def test_combine_v1_workflow_gives_the_same_for_such_an_input_and_its_json():
         assert _parent_ids(result["own"]) == ["image", "image", "src1", "src2"], carrier
         assert _parent_ids(result["parent"]) == _parent_ids(result["own"]), carrier
     assert FRAME_PARENT_ID not in saved
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_input_whose_frame_parent_is_the_text_none_is_saved_with_frame_parent_id(
+    monkeypatch, tensor
+):
+    # The parent of the image frame is the text "None" and the first row states
+    # no source detection. Before, a row without a source was read as a row
+    # whose source is "None": the response was saved without the key, and the
+    # first row came back with the source detection "None".
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    frame_named_none = deserialize_native_obb(
+        "a",
+        {
+            **_json_input_with_row_parents("a", ["None", "src2"]),
+            FRAME_PARENT_ID: "None",
+        },
+    )
+    whole_image = deserialize_native_obb("b", _whole_image_json("b"))
+    module = detections_combine_v1_tensor if tensor else detections_combine_v1
+    combine = module.DetectionsCombineBlockV1().run
+
+    # Detections Filter passes both rows on; the result goes through JSON.
+    saved = json.loads(
+        json.dumps(serialise_native_obb(_keep_rows(frame_named_none, [0, 1])))
+    )
+    direct = combine(whole_image, frame_named_none)["predictions"]
+    replayed = combine(whole_image, deserialize_native_obb("a", saved))["predictions"]
+
+    assert saved[FRAME_PARENT_ID] == "None"
+    assert _parent_ids(saved) == ["None", "src2"]
+    assert _parent_ids(serialise_native_obb(direct)) == [
+        "image",
+        "image",
+        "image",
+        "src2",
+    ]
+    assert _parent_ids(serialise_native_obb(replayed)) == _parent_ids(
+        serialise_native_obb(direct)
+    )

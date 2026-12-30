@@ -594,7 +594,8 @@ def serialise_native_obb(detections):
         # row and as the source of a row (see `native_obb_from_inference`).
         # It stays without the key: with it, that row would lose its source.
         if rows[0].get("parent_id") != frame_parent_id or all(
-            str(values.get(SOURCE_DETECTION_ID_KEY)) != frame_parent_id
+            SOURCE_DETECTION_ID_KEY not in values
+            or str(values[SOURCE_DETECTION_ID_KEY]) != frame_parent_id
             for values in optional
         ):
             result[FRAME_PARENT_ID_KEY] = frame_parent_id
