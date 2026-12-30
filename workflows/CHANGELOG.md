@@ -18,7 +18,7 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
-- Seg Preview and remote SAM3 blocks use the hosted platform client for delegated Workflow requests. Seg Preview reports authorization failures to the caller. Ordinary API keys retain the previous behavior.
+- Seg Preview and remote SAM3 blocks use the hosted platform client for delegated Workflow requests. Both preserve platform authorization errors so callers can distinguish a refusal from an empty prediction. Ordinary API keys retain the previous behavior.
 
 ### Added
 

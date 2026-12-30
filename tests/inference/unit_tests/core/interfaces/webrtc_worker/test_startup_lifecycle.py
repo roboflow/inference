@@ -531,9 +531,33 @@ def test_modal_worker_checks_its_own_usage_destination_before_startup():
     )
     queue.put.assert_called_once_with(
         WebRTCWorkerResult(
-            exception_type="RoboflowAPIConnectionError",
+            exception_type="WorkflowUsageReportingUnavailable",
             error_message="Workflow usage reporting unavailable",
         ).model_dump(),
         timeout=1,
     )
+    run.assert_not_called()
+
+
+def test_cpu_worker_checks_its_own_usage_destination_before_startup(monkeypatch):
+    from inference.core.interfaces.webrtc_worker import cpu
+    from inference.usage_tracking.collector import usage_collector
+
+    run = MagicMock()
+    monkeypatch.setattr(cpu, "init_rtc_peer_connection_with_loop", run)
+    monkeypatch.setattr(cpu, "Watchdog", MagicMock())
+    monkeypatch.setattr(cpu.os, "_exit", MagicMock())
+    monkeypatch.setattr(usage_collector, "can_report_workflow_usage", lambda: False)
+    request = _request()
+    request.api_key = "wfgr_example"
+    assert request.bind_workflow_grant(4_000_000_000)
+    pipe = MagicMock()
+    cpu.rtc_peer_connection_process(webrtc_request=request, answer_conn=pipe)
+    pipe.send.assert_called_once_with(
+        WebRTCWorkerResult(
+            exception_type="WorkflowUsageReportingUnavailable",
+            error_message="Workflow usage reporting unavailable",
+        )
+    )
+    pipe.close.assert_called_once()
     run.assert_not_called()

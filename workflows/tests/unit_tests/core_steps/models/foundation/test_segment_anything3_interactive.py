@@ -990,3 +990,25 @@ def _assert_rle_output_of_a_crop_is_in_root_coordinates(
         mask_utils.decode(prediction["rle_mask"]).astype(bool), root_mask
     )
     assert serialized["image"] == {"width": 50, "height": 30}
+
+
+def test_delegated_interactive_sam3_preserves_platform_refusal(
+    mock_model_manager, mock_workflow_image_data
+):
+    client = MagicMock()
+    client.post.side_effect = PermissionError("denied")
+    block = SegmentAnything3InteractiveBlockV1(
+        model_manager=mock_model_manager,
+        api_key="wfgr_test",
+        step_execution_mode=StepExecutionMode.LOCAL,
+        platform_client=client,
+    )
+    with pytest.raises(PermissionError, match="denied"):
+        block.run_via_request(
+            images=[mock_workflow_image_data],
+            points=[[150, 125]],
+            boxes=None,
+            threshold=0.0,
+            multimask_output=True,
+        )
+    client.post.assert_called_once()

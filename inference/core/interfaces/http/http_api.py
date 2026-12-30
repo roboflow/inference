@@ -254,7 +254,6 @@ from inference.core.exceptions import (
     ModelDeploymentNotSupportedError,
     PayloadTooLargeError,
     RequestDataContradiction,
-    RoboflowAPIConnectionError,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
     WebRTCConfigurationError,
@@ -1141,9 +1140,10 @@ class HttpInterface(BaseInterface):
                                     503, "Delegated stream admission unavailable"
                                 )
 
+                            # Stream workers check their own queue before starting.
+                            # Stopping a pipeline needs approval but creates no usage.
                             if (
-                                dispatch.billable
-                                and not modal_stream
+                                dispatch.operation == "run"
                                 and not await asyncio.to_thread(
                                     usage_collector.can_report_workflow_usage
                                 )
@@ -3038,6 +3038,14 @@ class HttpInterface(BaseInterface):
                     raise RoboflowAPINotAuthorizedError("Stream authorization expired")
 
                 if worker_result.exception_type is not None:
+                    if (
+                        worker_result.exception_type
+                        == "WorkflowUsageReportingUnavailable"
+                    ):
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Workflow usage reporting unavailable.",
+                        )
                     if worker_result.exception_type == "WorkflowSyntaxError":
                         # Reconstruct exception from serialized worker result.
                         # We dynamically create an exception class to preserve
@@ -3070,7 +3078,6 @@ class HttpInterface(BaseInterface):
                             context=worker_result.error_context,
                         )
                     expected_exceptions = {
-                        "RoboflowAPIConnectionError": RoboflowAPIConnectionError,
                         "Exception": Exception,
                         "KeyError": KeyError,
                         "MissingApiKeyError": MissingApiKeyError,

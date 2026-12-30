@@ -315,3 +315,17 @@ def test_v3_proxy_polygon_path_converts_through_supervision() -> None:
         )
     assert len(result[0]["predictions"]) == 1
     assert result[0]["predictions"].xyxy.tolist() == [[0.0, 0.0, 8.0, 6.0]]
+
+
+def test_delegated_sam3_preserves_platform_refusal():
+    client = MagicMock()
+    client.post.side_effect = PermissionError("denied")
+    block = SegmentAnything3BlockV3(
+        model_manager=MagicMock(),
+        api_key="wfgr_test",
+        step_execution_mode=StepExecutionMode.LOCAL,
+        platform_client=client,
+    )
+    with pytest.raises(PermissionError, match="denied"):
+        block.run_via_request(images=_one_polygon_image_batch(), **_POLYGON_RUN_KWARGS)
+    client.post.assert_called_once()

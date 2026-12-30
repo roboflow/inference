@@ -296,7 +296,7 @@ if modal is not None:
                 if not usage_collector.can_report_workflow_usage():
                     q.put(
                         WebRTCWorkerResult(
-                            exception_type="RoboflowAPIConnectionError",
+                            exception_type="WorkflowUsageReportingUnavailable",
                             error_message="Workflow usage reporting unavailable",
                         ).model_dump(),
                         timeout=1,

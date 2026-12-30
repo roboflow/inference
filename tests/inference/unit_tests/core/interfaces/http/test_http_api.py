@@ -3142,6 +3142,8 @@ def test_delegated_stream_passes_issuer_deadline_to_worker(
     serverless_dispatch, monkeypatch, expires_during_startup
 ):
     client, issuer, _ = serverless_dispatch
+    probe = MagicMock(return_value=False)
+    monkeypatch.setattr(http_api.usage_collector, "can_report_workflow_usage", probe)
     expiry = int(time.time()) + 60
 
     async def start_worker(*, webrtc_request):
@@ -3179,15 +3181,14 @@ def test_delegated_stream_passes_issuer_deadline_to_worker(
     else:
         assert response.status_code == 200
         assert response.json()["sdp"] == "answer"
+    probe.assert_not_called()
     payload = worker.await_args.kwargs["webrtc_request"]
     assert payload._workflow_grant_expires_at == expiry
     assert payload.processing_timeout == 3600
     assert payload.processing_session_started is None
 
 
-def test_serverless_dispatch_modal_quota_requires_session_callbacks(
-    monkeypatch, direct_workflow_usage
-):
+def test_serverless_dispatch_modal_quota_requires_session_callbacks(monkeypatch):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
     monkeypatch.setattr(http_api, "WEBRTC_WORKER_ENABLED", False)
     monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
@@ -3317,3 +3318,60 @@ def test_serverless_dispatch_does_not_require_optional_plan_metadata(
     )
     assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
     execution.init.assert_called_once()
+
+
+def test_serverless_dispatch_termination_requires_issuer_but_not_usage_queue(
+    monkeypatch,
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
+    monkeypatch.setattr(roboflow_api, "API_BASE_URL", "https://api.example")
+    monkeypatch.setattr(http_api, "ENABLE_STREAM_API", True)
+    probe = MagicMock(return_value=False)
+    monkeypatch.setattr(http_api.usage_collector, "can_report_workflow_usage", probe)
+    interface, _, _, _ = _build_serverless_interface(monkeypatch, None)
+    terminate = AsyncMock(return_value={"status": "success", "context": {}})
+    monkeypatch.setattr(
+        interface.stream_manager_client, "terminate_pipeline", terminate
+    )
+    path = "/inference_pipelines/pipe-1/terminate"
+    headers = {**_dispatch_request()["headers"], "Authorization": "Bearer wfgr_example"}
+    with TestClient(interface.app) as client, aioresponses() as issuer:
+        url = "https://api.example/serverless/usage-check?nocache=true"
+        issuer.get(url, payload=_dispatch_approval(operation="terminate"))
+        issuer.get(url, payload=_dispatch_approval(operation="run"))
+        assert client.post(path, headers=headers).status_code == 200
+        assert client.post(path, headers=headers).status_code == 401
+        assert len(next(iter(issuer.requests.values()))) == 2
+    terminate.assert_awaited_once_with(pipeline_id="pipe-1")
+    probe.assert_not_called()
+
+
+def test_serverless_dispatch_worker_usage_refusal_is_sanitized(
+    serverless_dispatch, monkeypatch
+):
+    client, issuer, _ = serverless_dispatch
+    answer = http_api.WebRTCWorkerResult(
+        exception_type="WorkflowUsageReportingUnavailable",
+        error_message="private marker",
+    )
+    monkeypatch.setattr(http_api, "start_worker", AsyncMock(return_value=answer))
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true",
+        payload=_dispatch_approval(operation="stream"),
+    )
+    request = _dispatch_request()
+    request["json"] = {
+        "api_key": "wfgr_example",
+        "workflow_configuration": {
+            "type": "WorkflowConfiguration",
+            "workflow_specification": {"steps": []},
+        },
+        "webrtc_offer": {"type": "offer", "sdp": "offer"},
+    }
+    response = client.post("/initialise_webrtc_worker", **request)
+    assert response.status_code == 503
+    assert (
+        "Workflow usage reporting unavailable" in response.text
+        and "private marker" not in response.text
+    )

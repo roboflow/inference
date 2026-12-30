@@ -177,7 +177,7 @@ class UsageCollector:
         """Check the selected queue, including fallback to in-memory delivery.
 
         Returns:
-            Whether Redis handles delivery or the direct endpoint accepts grants.
+            Whether the active Redis client answers or the direct endpoint accepts grants.
         """
         if isinstance(self._delivery.queue, RedisQueue):
             return self._delivery.queue.is_available()

@@ -111,6 +111,18 @@ def rtc_peer_connection_process(
         )
 
     try:
+        if (webrtc_request.api_key or "").startswith("wfgr_"):
+            # A spawned CPU worker initializes its own queue and Redis client.
+            from inference.usage_tracking.collector import usage_collector
+
+            if not usage_collector.can_report_workflow_usage():
+                send_answer(
+                    WebRTCWorkerResult(
+                        exception_type="WorkflowUsageReportingUnavailable",
+                        error_message="Workflow usage reporting unavailable",
+                    )
+                )
+                return
         asyncio.run(run_session())
         logger.info("WebRTC process terminated")
     except Exception:
