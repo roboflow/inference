@@ -1,6 +1,6 @@
 # Live inference with Cloud Streaming
 
-Use this branch's `inference-sdk` build until the release is available. For predictions from a connected camera, the base package includes both WebSocket and HTTP polling support. Once released, choose the installation that matches your use case.
+The base package supports WebSocket and HTTP polling for predictions from a connected camera. Install the `webrtc` extra to publish a webcam or receive processed video.
 
 ```bash
 # Connected camera, predictions only
@@ -9,8 +9,6 @@ pip install inference-sdk
 # Local webcam input or processed video playback
 pip install "inference-sdk[webrtc]"
 ```
-
-The optional `webrtc` dependencies handle media transport. They work with Cloud Streaming independently of the legacy hosted WebRTC API.
 
 Set `ROBOFLOW_API_KEY` and `ROBOFLOW_WORKSPACE` on a trusted machine. For the EU platform, set `ROBOFLOW_REGION=eu` before importing the SDK.
 
@@ -101,7 +99,7 @@ finally:
     cv2.destroyAllWindows()
 ```
 
-The SDK allocates a temporary source, publishes webcam video directly to the assigned media relay over WebRTC (WHIP), and starts a preview on that source. Registering a frame callback opens a separate WebRTC connection (WHEP) for processed video. Predictions and decoded BGR frames arrive independently. Video metadata contains playback time in seconds when available. Do not assume a frame matches the latest prediction.
+The SDK allocates a temporary source, publishes webcam video directly to the assigned media relay over WebRTC (WHIP), and starts a preview on that source. Registering a frame callback opens a separate WebRTC connection (WHEP) for processed video. Predictions and decoded BGR frames arrive independently. While a frame callback runs, only the newest pending frame is kept. Keep synchronous callbacks short. For blocking work, use `await asyncio.to_thread(...)` inside an async callback. Video metadata contains playback time in seconds when available. Do not assume a frame matches the latest prediction.
 
 A webcam session requires a workspace credential eligible for temporary sources. Folder-scoped keys cannot allocate them. The SDK renews the preview lease while running. Sessions end after at most one hour. Closing a session cancels its preview and releases its temporary source. A connected camera and its other deployments remain in place. If network access fails during cleanup, verify the job in the web app.
 

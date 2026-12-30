@@ -206,6 +206,8 @@ class _Feed:
         if grant.get("ended"):
             successor = grant.get("successorJobId")
             if not successor:
+                if grant.get("state") == "error":
+                    raise CloudStreamingError("Cloud Streaming job failed")
                 self.ended = True
                 return 0
 
@@ -301,6 +303,8 @@ class _Feed:
                     not isinstance(hello, dict)
                     or hello.get("type") != "hello"
                     or hello.get("protocol") != 1
+                    or type(hello.get("nextSeq")) is not int
+                    or hello["nextSeq"] < 0
                     or hello.get("jobId") != self.job_id
                     or (
                         self.generation is not None
@@ -308,6 +312,10 @@ class _Feed:
                     )
                 ):
                     raise CloudStreamingError("Unexpected live results handshake")
+
+                # Preserve replay even if the connection drops before the first result.
+                if self.cursor is None:
+                    self.cursor = hello["nextSeq"]
 
                 async for message in ws:
                     if message.type == aiohttp.WSMsgType.ERROR:
@@ -318,6 +326,8 @@ class _Feed:
                     if not isinstance(event, dict):
                         raise CloudStreamingError("Invalid live result")
                     if event.get("type") == "end":
+                        if event.get("reason") == "error":
+                            raise CloudStreamingError("Cloud Streaming job failed")
                         return
                     if (
                         event.get("type") == "result"
@@ -908,7 +918,9 @@ class CloudStreamingSession:
             if state == "running":
                 break
 
-            if state in {"cancelled", "completed", "error", "stopped"}:
+            if state == "error":
+                raise CloudStreamingError("Cloud Streaming job failed")
+            if state in {"cancelled", "completed", "stopped"}:
                 return
 
             await asyncio.sleep(1)
@@ -939,20 +951,38 @@ class CloudStreamingSession:
                         await asyncio.sleep(2)
                         continue
 
-                    while True:
-                        try:
-                            frame = await asyncio.wait_for(track.recv(), timeout=30)
-                        except TimeoutError:
-                            raise CloudStreamingError(
-                                "Timed out waiting for processed video"
-                            ) from None
-                        image = frame.to_ndarray(format="bgr24")
-                        for callback in self._frame_handlers:
-                            await _invoke(callback, image, {"time": frame.time})
+                    await self._deliver_frames(track)
+                    return
                 finally:
                     await peer.close()
 
         await _until_first(consume(), renew())
+
+    async def _deliver_frames(self, track) -> None:
+        # Drain the decoder while async handlers run. Only the newest frame waits.
+        pending = asyncio.Queue(maxsize=1)
+
+        async def receive():
+            while True:
+                try:
+                    async with asyncio.timeout(30):
+                        frame = await track.recv()
+                except TimeoutError:
+                    raise CloudStreamingError(
+                        "Timed out waiting for processed video"
+                    ) from None
+                if pending.full():
+                    pending.get_nowait()
+                pending.put_nowait(frame)
+
+        async def dispatch():
+            while True:
+                frame = await pending.get()
+                image = frame.to_ndarray(format="bgr24")
+                for callback in self._frame_handlers:
+                    await _invoke(callback, image, {"time": frame.time})
+
+        await _until_first(receive(), dispatch())
 
 
 async def _invoke(callback, data, metadata):

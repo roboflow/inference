@@ -482,7 +482,7 @@ def test_sync_bearer_credentials_take_precedence_over_netrc(
 _WS_GRANT = {**_GRANT, "eventsUrl": "wss://processor.example/events/ws?job=test"}
 
 
-def _socket(*messages, generation=2, job="test"):
+def _socket(*messages, generation=2, job="test", next_seq=0):
     context = MagicMock()
     ws = context.__aenter__.return_value
     ws.receive = AsyncMock(
@@ -492,6 +492,7 @@ def _socket(*messages, generation=2, job="test"):
                 return_value={
                     "type": "hello",
                     "protocol": 1,
+                    "nextSeq": next_seq,
                     "jobId": job,
                     "executionGeneration": generation,
                 }
@@ -655,3 +656,51 @@ def test_sync_socket_early_close_releases_feed(client):
         assert next(reader)["seq"] == 0
         reader.close()
         socket.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "next_seq,after,expected", [(0, None, -1), (1, None, 0), (15, 3, 3)]
+)
+def test_resume_before_first_result(client, next_seq, after, expected):
+    first = _socket(next_seq=next_seq)
+    second = _socket(
+        *(
+            {"type": "result", "seq": n, "result": {}}
+            for n in (expected + 1, expected + 2)
+        ),
+        next_seq=expected + 1,
+    )
+    with patch.object(
+        client,
+        "_subscribe_cloud_video_job_results_async",
+        side_effect=[_WS_GRANT, _WS_GRANT, {"ended": True}],
+    ), patch(
+        "aiohttp.ClientSession.ws_connect", side_effect=[first, second]
+    ) as connect, patch(
+        "asyncio.sleep"
+    ):
+        events = list(client.iter_live_results("test", after=after))
+    assert connect.call_args_list[1].args[0].query["after"] == str(expected)
+    assert [e["seq"] for e in events] == [expected + 1, expected + 2]
+
+
+@pytest.mark.parametrize("invalid", [None, -1, True, "1"])
+def test_socket_validates_next_sequence(client, invalid):
+    with patch.object(
+        client, "_subscribe_cloud_video_job_results_async", return_value=_WS_GRANT
+    ), patch(
+        "aiohttp.ClientSession.ws_connect", return_value=_socket(next_seq=invalid)
+    ):
+        with pytest.raises(CloudStreamingError, match="handshake"):
+            next(client.iter_live_results("test"))
+
+
+def test_websocket_reports_terminal_error(client):
+    with patch.object(
+        client, "_subscribe_cloud_video_job_results_async", return_value=_WS_GRANT
+    ), patch(
+        "aiohttp.ClientSession.ws_connect",
+        return_value=_socket({"type": "end", "reason": "error"}),
+    ):
+        with pytest.raises(CloudStreamingError, match="job failed"):
+            next(client.iter_live_results("test"))

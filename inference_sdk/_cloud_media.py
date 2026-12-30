@@ -87,9 +87,12 @@ async def _connected(peer: _MediaPeer) -> None:
 
 async def _monitor(peer: _MediaPeer) -> None:
     while peer.connectionState == "connected":
-        for sender in peer.getSenders():
-            if sender.track is not None and sender.track.readyState == "ended":
-                raise CloudStreamingError("Webcam capture ended")
+        # aiortc can clear the sender track before the next monitor tick.
+        if not any(
+            sender.track is not None and sender.track.readyState == "live"
+            for sender in peer.getSenders()
+        ):
+            raise CloudStreamingError("Webcam capture ended")
 
         await asyncio.sleep(1)
 
