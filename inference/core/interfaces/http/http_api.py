@@ -1488,7 +1488,7 @@ class HttpInterface(BaseInterface):
                         pass
                 api_key = json_params.get("api_key", api_key)
 
-                if api_key is None:
+                if api_key is None or is_workflow_grant(api_key):
                     return _unauthorized_response("Unauthorized api_key")
 
                 cache_entry = cached_api_keys.get(api_key)

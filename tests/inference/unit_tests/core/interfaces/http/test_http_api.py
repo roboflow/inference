@@ -256,6 +256,16 @@ def _build_dedicated_deployment_interface(
     return interface, model_manager, workspace_lookup_mock
 
 
+def test_dedicated_auth_refuses_workflow_grants_before_lookup(monkeypatch):
+    interface, _, lookup = _build_dedicated_deployment_interface(monkeypatch)
+    with TestClient(interface.app) as client:
+        response = client.get(
+            "/model/registry", headers={"Authorization": "Bearer wfgr_scoped"}
+        )
+    assert response.status_code == 401
+    lookup.assert_not_awaited()
+
+
 def test_owlv2_text_request_loads_the_workspace_model(monkeypatch):
     from inference.models.owlv2.owlv2_inference_models import (
         InferenceModelsOwlV2Adapter,

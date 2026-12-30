@@ -6,9 +6,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from inference_models.weights_providers import roboflow as roboflow_provider
 
 import inference_server.auth as auth_mod
+from inference_models.weights_providers import roboflow as roboflow_provider
 from inference_server import configuration
 from inference_server.errors import AuthBackendUnavailable
 from inference_server.hosted import dedicated_auth, serverless_auth
@@ -58,6 +58,17 @@ def gateway(monkeypatch):
 @pytest.fixture
 def no_gateway(monkeypatch):
     monkeypatch.setattr(roboflow_provider, "SECURE_GATEWAY", None)
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_dedicated_auth_refuses_workflow_grants_before_lookup(
+    session, gateway, wrapped
+):
+    assert asyncio.run(
+        auth_mod.validate_api_key("wfgr_scoped", through_secure_gateway=wrapped)
+    ) == (False, None)
+    assert not session.requests
+    assert not auth_mod._cache
 
 
 def test_default_lookup_is_the_direct_call_even_with_a_gateway(session, gateway):
