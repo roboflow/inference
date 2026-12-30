@@ -2125,12 +2125,26 @@ def test_errors_that_do_not_refuse_the_credential_are_still_recorded(
     def no_platform_body(api_key="valid-key"):
         raise RoboflowAPINotAuthorizedError("API key does not have access to model")
 
+    @usage_collector(category="request")
+    def unreadable_401_body(api_key="valid-key"):
+        response = requests.Response()
+        response.status_code = 401
+        response._content = b"<html>401 Unauthorized</html>"
+        try:
+            raise requests.exceptions.HTTPError(response=response)
+        except requests.exceptions.HTTPError as http_error:
+            raise RoboflowAPINotAuthorizedError(
+                "Unauthorized access to roboflow API"
+            ) from http_error
+
     with pytest.raises(RoboflowAPIForbiddenError):
         forbidden()
     with pytest.raises(RoboflowAPINotAuthorizedError):
         workspace_billing_restricted()
     with pytest.raises(RoboflowAPINotAuthorizedError):
         no_platform_body()
+    with pytest.raises(RoboflowAPINotAuthorizedError):
+        unreadable_401_body()
     token = assume_identity_authorised_workspace_db_id.set("workspace-db-id")
     try:
         with pytest.raises(RoboflowAPINotAuthorizedError):
@@ -2147,7 +2161,7 @@ def test_errors_that_do_not_refuse_the_credential_are_still_recorded(
         "RoboflowAPINotAuthorizedError",
     ]
     rows = list(usage_collector._usage["valid-key"].values())
-    assert sum(row["processed_frames"] for row in rows) == 4
+    assert sum(row["processed_frames"] for row in rows) == 5
 
 
 def test_wrapped_remote_http_errors_are_partitioned_by_status_code(
@@ -2978,6 +2992,52 @@ def test_send_usage_payload_retries_401_when_another_credential_was_sent(
 
     assert failed_hashes == {"fake_hash"}
     # A retried batch is not dropped, so the drop warning must not appear.
+    assert warnings.records == []
+
+
+@mock.patch("inference.usage_tracking.payload_helpers.requests.post")
+def test_send_usage_payload_still_drops_401_with_internal_service_secret_header(
+    post_mock,
+):
+    post_mock.side_effect = lambda *args, headers, **kwargs: _usage_endpoint_response(
+        401, headers=headers
+    )
+
+    with _payload_helpers_warnings() as warnings:
+        failed_hashes = send_usage_payload(
+            payload={"revoked_hash": {"model:model-1": {"processed_frames": 1}}},
+            api_usage_endpoint_url="https://example.com/usage",
+            hashes_to_api_keys={"revoked_hash": "revoked-api-key"},
+            extra_headers={
+                payload_helpers.INTERNAL_SERVICE_SECRET_HEADER: "internal-s3cret"
+            },
+        )
+
+    assert failed_hashes == set()
+    assert post_mock.call_args.kwargs["allow_redirects"] is False
+    assert len(warnings.records) == 1
+    message = warnings.records[0].getMessage()
+    assert "revoked-api-key" not in message
+    assert "internal-s3cret" not in message
+
+
+@mock.patch("inference.usage_tracking.payload_helpers.requests.post")
+def test_send_usage_payload_retries_401_when_response_has_no_request(post_mock):
+    response = requests.Response()
+    response.status_code = 401
+    response._content = json.dumps(
+        {"error": {"message": "refused", "type": "OAuthException"}}
+    ).encode()
+    post_mock.return_value = response
+
+    with _payload_helpers_warnings() as warnings:
+        failed_hashes = send_usage_payload(
+            payload={"fake_hash": {"model:model-1": {"processed_frames": 1}}},
+            api_usage_endpoint_url="https://example.com/usage",
+            hashes_to_api_keys={"fake_hash": "fake-api-key"},
+        )
+
+    assert failed_hashes == {"fake_hash"}
     assert warnings.records == []
 
 

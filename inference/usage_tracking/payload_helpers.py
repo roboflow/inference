@@ -304,9 +304,11 @@ def send_usage_payload(
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)
             continue
+        sent_headers = getattr(getattr(response, "request", None), "headers", None)
         if (
             response.status_code == 401
-            and _api_key_is_only_credential(response.request.headers, api_key=api_key)
+            and sent_headers is not None
+            and _api_key_is_only_credential(sent_headers, api_key=api_key)
             and response_names_refused_credential(response)
         ):
             # The key itself is unknown, revoked or disabled. Re-sending these
