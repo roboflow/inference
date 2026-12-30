@@ -574,37 +574,68 @@ def _tracker(path: str):
     return case
 
 
+STABILIZED_FRAMES = 4
+
+
+def _moving_fast(frame: int):
+    row = (200.0 + 10 * frame, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f", "forklift")
+    return _obb(row, frame=frame)
+
+
+def _turning_last(frame: int):
+    """A thin box that stays at +45 degrees and is at -45 degrees in the last frame.
+
+    The centre does not move, so its upright bounds are the same on every frame.
+    """
+    last = frame == STABILIZED_FRAMES - 1
+    return _thin(frame, degrees=-45.0 if last else 45.0)
+
+
 def _stabilize_detections() -> dict:
     module = _module("transformations.stabilize_detections.v2")
 
-    def run(prepare):
+    def run(scenario, frames, prepare=lambda value: value):
         block, result = _block(module), None
-        for frame in range(3):
-            row = (
-                200.0 + 10 * frame,
-                150.0,
-                120.0,
-                40.0,
-                30.0,
-                0.9,
-                0,
-                True,
-                "f",
-                "forklift",
-            )
+        for frame in range(frames):
             result = _run(
                 block,
                 image=_image(frame),
-                detections=_with_tracker_ids(prepare(_obb(row, frame=frame)), [7]),
+                detections=_with_tracker_ids(prepare(scenario(frame)), [7]),
             )
         return result["tracked_detections"]
 
-    last = _obb((220.0, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f", "forklift"))
-    oriented, upright = run(lambda value: value), run(_upright_twin)
+    # A box that moves without turning. Smoothing its corners and smoothing its
+    # bounds give the same bounds, so this scenario shows that the block smooths
+    # and what it stores, not which of the two it smooths.
+    last = _moving_fast(2)
+    oriented, upright = run(_moving_fast, 3), run(_moving_fast, 3, _upright_twin)
     assert _xyxy(oriented) != _xyxy(last), "the block did not smooth the box"
+
+    # A box that turns in place. Its bounds never change, so smoothed bounds
+    # stay where they are, while a mean of the corners of the two poses is a
+    # far smaller box. The output bounds tell the two apart.
+    poses = [_turning_last(frame) for frame in range(STABILIZED_FRAMES)]
+    constant_bounds = _xyxy(poses[0])
+    assert all(_xyxy(pose) == constant_bounds for pose in poses)
+    before, after = native_corners(poses[-2]), native_corners(poses[-1])
+    assert not np.allclose(before, after, atol=1.0)
+    mean_of_corners = corners_to_xyxy((before + after) / 2)
+    assert np.abs(mean_of_corners - np.array(constant_bounds)).min() > 1.0
+    turned = run(_turning_last, STABILIZED_FRAMES)
+    turned_upright = run(_turning_last, STABILIZED_FRAMES, _upright_twin)
+    if _xyxy(turned) == constant_bounds and _xyxy(turned) == _xyxy(turned_upright):
+        turn_smoothing = UPRIGHT_BOUNDS
+    else:
+        turn_smoothing = f"differs: xyxy {_xyxy(turned)}"
     return {
         "smoothing": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
         "output": _classify(oriented, last),
+        "smoothing of a turn in place": turn_smoothing,
+        "stored corners after a turn in place": (
+            "those of the last input frame"
+            if np.allclose(native_corners(turned), after, atol=1e-6)
+            else "not those of the last input frame"
+        ),
     }
 
 
@@ -1097,7 +1128,14 @@ CASES = {
     "trackers_botsort@v1": (_tracker("trackers.botsort.v1"), _TRACKER),
     "stabilize_detections@v2": (
         _stabilize_detections,
-        {"smoothing": UPRIGHT_BOUNDS, "output": NO_EFFECT},
+        {
+            "smoothing": UPRIGHT_BOUNDS,
+            "output": NO_EFFECT,
+            # Bounds that never change come out unchanged, in both modes: the
+            # block smooths `xyxy` and never reads the corners.
+            "smoothing of a turn in place": UPRIGHT_BOUNDS,
+            "stored corners after a turn in place": "those of the last input frame",
+        },
     ),
     "track_class_lock@v1": (
         _track_class_lock,
