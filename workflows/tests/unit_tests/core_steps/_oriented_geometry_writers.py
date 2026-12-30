@@ -21,7 +21,6 @@ import numpy as np
 import supervision as sv
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     is_native_obb,
     native_obb_from_inference,
     native_obb_to_tensor,
@@ -37,6 +36,7 @@ from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
     compose_perspective_transform,
 )
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 HEIGHT, WIDTH = 300, 400

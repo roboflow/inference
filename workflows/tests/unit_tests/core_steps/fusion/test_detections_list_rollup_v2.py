@@ -5,7 +5,6 @@ import pytest
 import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     native_corners,
 )
 from roboflow_workflows.errors import RuntimeInputError
@@ -43,6 +42,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     stored,
     upright,
 )
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 V1 = block_module("fusion.detections_list_rollup.v1")
 V2 = block_module("fusion.detections_list_rollup.v2")
