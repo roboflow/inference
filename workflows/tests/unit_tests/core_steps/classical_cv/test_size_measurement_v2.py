@@ -450,6 +450,49 @@ def test_nearly_flat_quadrilateral_is_measured_the_same_at_any_position(
     assert result[0]["height"] == pytest.approx(0.008, rel=1e-6)
 
 
+# 10,000 x 0.0011 px near 44.29 degrees. The corner sums differ by 1e-5 px, so
+# it is not a rectangle, and as float32 its short side is lost.
+THIN_QUADRILATERAL = [
+    [516.927287733381, 604.547792062911],
+    [7675.073480386018, 7587.451420541008],
+    [7675.072712266619, 7587.452207937089],
+    [516.926526772128, 604.5485864418956],
+]
+
+
+def _thin_box_with_moved_corner() -> list:
+    # The 10,000 x 0.0011 px box at 30 degrees, last corner moved by 5e-6 px.
+    radians = np.radians(30.0)
+    along = np.array([np.cos(radians), np.sin(radians)]) * 5_000.0
+    across = np.array([-np.sin(radians), np.cos(radians)]) * 0.00055
+    corners = 4096.0 + np.array(
+        [-along - across, along - across, along + across, -along + across]
+    )
+    corners[3, 0] += 5e-6
+    return corners.tolist()
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("corners", [THIN_QUADRILATERAL, _thin_box_with_moved_corner()])
+def test_long_thin_quadrilateral_is_measured_along_both_sides(
+    corners: list, tensor: bool
+) -> None:
+    # A reference of 50 x 20 px that stands for 50 x 20 units: 1 unit per pixel.
+    reference = oriented((125.0, 110.0, 50.0, 20.0, 0.0, 0.8, "pallet"), tensor=tensor)
+
+    result = _run_v2(
+        tensor,
+        reference,
+        oriented_quadrilateral(corners, tensor=tensor),
+        [50.0, 20.0],
+    )
+
+    assert result[0] == pytest.approx(
+        {"width": 10_000.0, "height": 0.0011, "longer": 10_000.0, "shorter": 0.0011},
+        rel=1e-6,
+    )
+
+
 # ---------------------------------------------------------------------------
 # T4: inside a workflow, through the Execution Engine
 # ---------------------------------------------------------------------------
@@ -506,6 +549,26 @@ def test_workflow_with_empty_oriented_predictions() -> None:
 def test_workflow_measures_a_long_thin_oriented_box(degrees: float) -> None:
     reference = oriented_payload(REFERENCE)
     objects = oriented_payload(_thin(degrees))
+    reference["image"] = objects["image"] = {"width": 8192, "height": 8192}
+
+    result = run_oriented_workflow(
+        WORKFLOW_STEPS, WORKFLOW_OUTPUTS, reference=reference, objects=objects
+    )
+
+    assert len(result["dimensions"]) == 1
+    assert result["dimensions"][0] == pytest.approx(
+        {"width": 1000.0, "height": 0.00011, "longer": 1000.0, "shorter": 0.00011},
+        rel=1e-6,
+    )
+
+
+def test_workflow_measures_a_long_thin_quadrilateral() -> None:
+    reference = oriented_payload(REFERENCE)
+    objects = oriented_payload(TILTED)
+    row = objects["predictions"][0]
+    del row["obb"]
+    row["geometry_type"] = "quadrilateral"
+    row["corners"] = THIN_QUADRILATERAL
     reference["image"] = objects["image"] = {"width": 8192, "height": 8192}
 
     result = run_oriented_workflow(

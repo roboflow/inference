@@ -260,9 +260,8 @@ def get_oriented_dimensions(
 
     The side closer to horizontal is the width, as for a mask contour. A
     rectangle is measured by its two sides in float64. A quadrilateral that
-    is not a rectangle (an oriented box after a perspective correction) goes
-    through `compute_aligned_dimensions`, so it is measured as the smallest
-    rotated rectangle around it.
+    is not a rectangle (an oriented box after a perspective correction) is
+    measured as the smallest rotated rectangle around it, also in float64.
 
     Args:
         corners (np.ndarray): Ordered corners of one box, shape `(4, 2)`.
@@ -290,10 +289,29 @@ def get_oriented_dimensions(
             return len_edge1, len_edge2
         return len_edge2, len_edge1
 
-    # OpenCV takes float32 points. Centring them first keeps sub-pixel precision
-    # at large coordinates and does not change the side lengths.
-    centred = (corners - corners.mean(axis=0)).astype(np.float32)
-    return compute_aligned_dimensions(centred)
+    # The smallest rectangle around the corners has a side along one of the six
+    # lines through two corners. OpenCV would take float32 points and lose the
+    # short side of a long, thin quadrilateral.
+    centred = corners - corners.mean(axis=0)
+    best = None
+    for i in range(3):
+        for j in range(i + 1, 4):
+            direction = centred[j] - centred[i]
+            length = np.linalg.norm(direction)
+            if length == 0:
+                continue
+            direction = direction / length
+            normal = np.array([-direction[1], direction[0]])
+            along = float(np.ptp(centred @ direction))
+            across = float(np.ptp(centred @ normal))
+            if best is None or along * across < best[0]:
+                best = (along * across, direction, normal, along, across)
+    _, direction, normal, along, across = best
+    h_score1 = horizontal_score(np.degrees(np.arctan2(direction[1], direction[0])))
+    h_score2 = horizontal_score(np.degrees(np.arctan2(normal[1], normal[0])))
+    if h_score1 < h_score2:
+        return along, across
+    return across, along
 
 
 def get_polygon_dimensions(polygon: list) -> Tuple[Optional[float], Optional[float]]:
