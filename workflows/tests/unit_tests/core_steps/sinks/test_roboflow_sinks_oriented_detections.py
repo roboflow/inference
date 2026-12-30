@@ -24,10 +24,12 @@ import pytest
 import supervision as sv
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     is_native_obb,
     native_obb_from_inference,
     native_obb_to_tensor,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
@@ -56,6 +58,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     STRING_KIND,
 )
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 WIDTH, HEIGHT = 400, 300
@@ -578,6 +581,58 @@ def test_dataset_upload_keeps_scaling_upright_boxes_of_a_downscaled_image(
     # Bounds halved and rounded to whole pixels: (69, 51, 131, 99).
     assert (row["x"], row["y"]) == pytest.approx((100.0, 75.0))
     assert (row["width"], row["height"]) == pytest.approx((62.0, 48.0))
+
+
+def _two_model_runs_combined_and_filtered(kept_rows: list):
+    """Join two oriented model runs with Detections Combine v1 and keep some rows.
+
+    Row 0 comes from ``inference-1`` and row 1 from ``inference-2``. The tensor
+    header states ``inference-1``, the id of row 0, also when row 0 is removed.
+    """
+    second_response = {**_response(), "inference_id": "inference-2"}
+    second_response["predictions"] = [
+        {**second_response["predictions"][0], "detection_id": "forklift-1"}
+    ]
+    second = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(second_response), _image()
+    )
+    combine = importlib.import_module(
+        "roboflow_workflows.core_steps.transformations.detections_combine."
+        + ("v1_tensor" if TENSOR else "v1")
+    )
+    second = native_obb_to_tensor(second) if TENSOR else second
+    combined = combine.DetectionsCombineBlockV1().run(_oriented(), second)[
+        "predictions"
+    ]
+    if TENSOR:
+        return take_detections_by_indices(combined, kept_rows)
+    return combined[kept_rows]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "kept_rows, expected_id",
+    [([0, 1], "inference-1"), ([0], "inference-1"), ([1], "inference-2"), ([], None)],
+)
+def test_dataset_upload_registers_the_inference_of_the_first_kept_oriented_row(
+    version, kept_rows, expected_id
+) -> None:
+    # Same root cause as finding R01: the tensor blocks read the header id, the
+    # id of a row the filter may have removed. The NumPy blocks read row 0.
+    client = _platform_client()
+    predictions = _two_model_runs_combined_and_filtered(kept_rows)
+
+    result = _upload(version, predictions, client)
+
+    registered = client.register_image_at_roboflow.call_args.kwargs
+    assert registered["inference_id"] == expected_id
+    if kept_rows:
+        assert result == _REGISTERED
+    else:
+        assert result == [
+            {"error_status": False, "message": "Successfully registered image"}
+        ]
+        assert client.annotate_image_at_roboflow.call_count == 0
 
 
 # The rejection applies only to an item the block is about to upload. The

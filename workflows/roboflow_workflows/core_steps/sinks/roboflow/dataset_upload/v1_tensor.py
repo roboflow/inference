@@ -922,6 +922,15 @@ def register_datapoint(
         if len(detections) > 0:
             image_metadata = detections.image_metadata or {}
             inference_id = image_metadata.get(INFERENCE_ID_KEY)
+            if is_native_obb(detections):
+                # Oriented detections state the inference id in every row; the
+                # numpy sibling reads the first row. After Detections Combine
+                # and a filter the header keeps the id of a removed row. A row
+                # without an id takes the header one.
+                first_row = (detections.bboxes_metadata or [None])[0] or {}
+                row_inference_id = first_row.get(INFERENCE_ID_KEY)
+                if row_inference_id is not None:
+                    inference_id = str(row_inference_id)
     annotation_follows = not is_prediction_registration_forbidden(prediction=prediction)
     roboflow_image_id = safe_register_image_at_roboflow(
         target_project=target_project,

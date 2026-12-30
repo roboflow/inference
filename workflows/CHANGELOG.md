@@ -124,7 +124,10 @@ for contributor and maintainer responsibilities.
   Monitoring Inference Aggregator use the inference id of each oriented
   detection that reaches them, in both data representations: a detection that
   a filter removed adds no inference id, and when no detection is left Custom
-  Metadata sends nothing.
+  Metadata sends nothing. Dataset Upload v1 and v2 register the image with the
+  inference id of the first oriented detection that reaches them, in both
+  data representations; when no detection is left they register it without
+  an inference id.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the
