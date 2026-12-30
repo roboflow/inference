@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Optional, Union
+from urllib.parse import urlsplit
 
+from inference_sdk.config import InferenceSDKDeprecationWarning
 from inference_sdk.http.errors import InvalidParameterError
+from inference_sdk.regions import ROBOFLOW_SERVICE_URLS
 from inference_sdk.utils.decorators import experimental
 from inference_sdk.webrtc.config import StreamConfig
 from inference_sdk.webrtc.model_workflows import (
@@ -14,6 +18,14 @@ from inference_sdk.webrtc.model_workflows import (
 )
 from inference_sdk.webrtc.session import WebRTCSession
 from inference_sdk.webrtc.sources import StreamSource
+
+_SERVERLESS_HOSTS = {
+    urlsplit(urls["serverless"]).hostname for urls in ROBOFLOW_SERVICE_URLS.values()
+}
+
+
+class _HostedWebRTCWarning(InferenceSDKDeprecationWarning, FutureWarning):
+    """Visible future warning that honors the SDK warning opt-out."""
 
 
 class WebRTCClient:
@@ -47,6 +59,7 @@ class WebRTCClient:
         self._api_url = api_url
         self._api_key = api_key
         self._api_key_transport = api_key_transport
+        self._hosted_warning_shown = False
 
     def stream(
         self,
@@ -59,7 +72,10 @@ class WebRTCClient:
         workspace: Optional[str] = None,
         config: Optional[StreamConfig] = None,
     ) -> WebRTCSession:
-        """Create a WebRTC streaming session.
+        """Create a WebRTC streaming session on a self-hosted Inference Server.
+
+        The hosted Serverless Video Streaming API is deprecated. Use Cloud
+        Streaming for managed cameras and Cloud Jobs for stored files.
 
         Exactly one of ``workflow`` or ``model_id`` must be provided.
 
@@ -204,6 +220,22 @@ class WebRTCClient:
             # Use default config if not provided
             if config is None:
                 config = StreamConfig()
+
+        if (
+            not self._hosted_warning_shown
+            and urlsplit(self._api_url).hostname in _SERVERLESS_HOSTS
+        ):
+            warnings.warn(
+                "The hosted Serverless Video Streaming API is deprecated and will be "
+                "removed in a future release. Use Cloud Streaming for connected cameras "
+                "and webcams (https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming) "
+                "or Cloud Jobs for stored files (https://docs.roboflow.com/deployment/roboflow-cloud/cloud-jobs). "
+                "For MJPEGSource, ManualSource and LocalStreamSource, use WebRTC "
+                "with your own Inference Server. Self-hosted WebRTC is unaffected.",
+                category=_HostedWebRTCWarning,
+                stacklevel=2,
+            )
+            self._hosted_warning_shown = True
 
         # Create session
         return WebRTCSession(
