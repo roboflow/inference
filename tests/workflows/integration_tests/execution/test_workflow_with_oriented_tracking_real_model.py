@@ -282,6 +282,7 @@ def _by_class(result: dict, label: str) -> Dict[str, dict]:
 
 def _tracker_id(row: dict, label: str) -> int:
     assert type(row.get("tracker_id")) is int, f"{label}: no int tracker_id: {row}"
+    assert row["tracker_id"] >= 0, f"{label}: unassigned tracker_id: {row}"
     return row["tracker_id"]
 
 
@@ -334,6 +335,11 @@ def test_oriented_tracking_blocks_on_a_still_image(
                 # The model's row goes through: box, class, heading, confidence
                 # and detection id; the tracker adds an integer id.
                 _assert_model_row(row, label)
+                if name in TRACKERS:
+                    _assert_same_box(row, model[class_name], label)
+                    assert row["confidence"] == pytest.approx(
+                        model[class_name]["confidence"], abs=PASS_THROUGH_CONFIDENCE
+                    ), label
                 assert row["class_id"] == model[class_name]["class_id"], label
                 detection_id = model[class_name]["detection_id"]
                 assert row["detection_id"] == detection_id, label
@@ -440,6 +446,7 @@ def test_track_class_lock_keeps_a_relabelled_row_without_a_front(
         # No row was renamed, so no class left the class table.
         assert result["class_heading"] == CLASS_HEADING, label
         rows.append({row["detection_id"]: row for row in result["predictions"]})
+        assert len(rows[-1]) == len(result["predictions"]), f"{label}: a row twice"
         locked.append(dict(zip(rows[-1], _class_locked(outputs["lock"]))))
         _serialised(outputs["tracker"], f"tracker, frame {number}")
     # Frames 1 to 4: both tracks are locked on the class the model gives them.
