@@ -381,11 +381,12 @@ def offset_oriented_detections(
     """Grow oriented boxes along their own axes, without clipping to the image.
 
     The padding per side is the one upright boxes get: ``offset // 2`` pixels,
-    or the percentage of the side truncated to whole pixels. ``offset_width`` applies to the
-    side along the front (corner 0 to corner 1), ``offset_height`` to the side
-    across it (corner 0 to corner 3). Centre, angle, heading and corner order
-    are kept, and ``xyxy`` becomes the upright bounds of the grown corners on
-    the device of the input. The per-box host mirror is dropped.
+    or the percentage of the side truncated to whole pixels. ``offset_width``
+    applies to the side along the front (corner 0 to corner 1),
+    ``offset_height`` to the side across it (corner 0 to corner 3). Centre,
+    angle, heading and corner order are kept, and ``xyxy`` becomes the upright
+    bounds of the grown corners on the device of the input. The per-box host
+    mirror is dropped.
 
     A quadrilateral left by a perspective warp is scaled about the mean of its
     corners (see ``grow_obb``); its percentage is taken from the two sides that

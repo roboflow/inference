@@ -1259,7 +1259,7 @@ def roll_up_oriented_predictions(
         PARENT_DIMENSIONS_KEY,
         ROOT_PARENT_DIMENSIONS_KEY,
     ):
-        header[key] = list(parent_image_shape)
+        header[key] = [int(value) for value in parent_image_shape]
     # The header owns the image frame: its values become the frame columns.
     result = native_obb_in_frame(result, header)
     return result, crop_zones
