@@ -25,6 +25,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     carrier,
     checked,
     fixed_uuids,
+    grown,
     header_of,
     input_kinds,
     numbers,
@@ -205,6 +206,21 @@ def test_single_box_is_kept_and_loses_its_front() -> None:
     (row,) = serialized_rows(result)
     assert (row["class"], row["heading"]) == ("merged_detection", False)
     assert row["confidence"] == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("rows", [[TILTED, FURTHER], [TILTED]], ids=["two", "one"])
+def test_merged_box_does_not_name_the_source_detection_of_a_member(
+    rows: list,
+) -> None:
+    # given: grown boxes; each names the detection it grew from
+    predictions = grown(oriented(*rows))
+
+    # when
+    result = _run(predictions)
+
+    # then: the merged box is a new detection of the image
+    (row,) = serialized_rows(result)
+    assert row["parent_id"] == "image"
 
 
 def test_single_quadrilateral_is_kept_as_it_is() -> None:

@@ -28,6 +28,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     crop_of,
     downscaled_reference_image,
     fixed_uuids,
+    grown,
     header_of,
     input_kinds,
     oriented,
@@ -332,6 +333,25 @@ def test_without_filtering_every_row_is_kept_in_crop_order() -> None:
         atol=1e-9,
     )
     assert [row["detection_id"] for row in serialized_rows(result)] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "strategy,expected", [("none", ["a", "b"]), ("nms", ["a"])]
+)
+def test_kept_rows_still_name_their_source_detection(
+    strategy: str, expected: list
+) -> None:
+    # given: grown boxes; each names the detection it grew from
+    predictions = [
+        grown(oriented(IN_LEFT, image=LEFT)),
+        grown(oriented(AGAIN_IN_RIGHT, image=RIGHT)),
+    ]
+
+    # when
+    result = _run(predictions, strategy, iou_threshold=0.5)
+
+    # then: NMS drops a row and merges none; a kept row keeps its source
+    assert [row["parent_id"] for row in serialized_rows(result)] == expected
 
 
 @pytest.mark.parametrize("empty", [False, True])

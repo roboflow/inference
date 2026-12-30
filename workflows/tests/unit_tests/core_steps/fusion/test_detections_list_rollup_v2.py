@@ -28,6 +28,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     crop_of,
     downscaled_reference_image,
     fixed_uuids,
+    grown,
     header_of,
     input_kinds,
     numbers,
@@ -402,6 +403,21 @@ def test_box_found_in_two_crops_becomes_the_rotated_box_around_both(
     (row,) = serialized_rows(rolled_up)
     assert (row["class"], row["heading"]) == ("forklift", True)
     assert row["confidence"] == pytest.approx(expected_confidence)
+
+
+def test_merged_box_does_not_name_the_source_detection_of_a_member() -> None:
+    # given: the same grown box in two crops; each names the detection it grew from
+    children = [
+        grown(oriented(IN_LEFT, image=LEFT)),
+        grown(oriented(AGAIN_IN_RIGHT, image=RIGHT)),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: the merged box is a new detection of the image
+    (row,) = serialized_rows(rolled_up)
+    assert row["parent_id"] == "image"
 
 
 def test_merged_box_differs_from_the_union_of_upright_bounds() -> None:

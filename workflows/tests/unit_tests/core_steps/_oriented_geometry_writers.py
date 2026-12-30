@@ -251,6 +251,22 @@ def block_module(path: str):
     return importlib.import_module(name)
 
 
+def grown(prediction, offset: int = 2):
+    """Grow every box by ``offset`` px with Detection Offset v2.
+
+    Each row of the result is a new detection that names the detection it
+    grew from as its source (``parent_id`` in Workflow JSON).
+    """
+    block = block_module("transformations.detection_offset.v2")
+    (result,) = block.DetectionOffsetBlockV2().run(
+        predictions=[prediction],
+        offset_width=offset,
+        offset_height=offset,
+        units="Pixels",
+    )
+    return result["predictions"]
+
+
 def checked(output):
     """Check the carrier rules of an output that is an oriented prediction.
 
