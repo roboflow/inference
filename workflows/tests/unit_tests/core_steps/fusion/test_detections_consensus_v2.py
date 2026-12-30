@@ -46,7 +46,6 @@ from pydantic import ValidationError
 from roboflow_workflows.core_steps import loader
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     is_native_obb,
     native_corners,
     native_obb_from_inference,
@@ -84,8 +83,9 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
     describe_available_blocks,
 )
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
-TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
+TENSOR =ENABLE_TENSOR_DATA_REPRESENTATION
 _SUFFIX = "_tensor" if TENSOR else ""
 v1 = importlib.import_module(
     f"roboflow_workflows.core_steps.fusion.detections_consensus.v1{_SUFFIX}"
