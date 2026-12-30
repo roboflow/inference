@@ -4282,10 +4282,10 @@ def test_stated_source_detections_survive_a_workflow_input(monkeypatch, tensor):
     assert _without(again, "obb") == _without(payload, "obb")
     for row, expected in zip(again["predictions"], payload["predictions"]):
         assert row["obb"] == pytest.approx(expected["obb"], abs=1e-9)
-    # The image frame of an input has one parent: the input itself.
+    # The parent of the image frame is read as before, from the first row.
     as_numpy = native_obb_to_sv(carrier)
-    assert as_numpy.metadata["parent_id"] == "upload"
-    assert _row_values(as_numpy, "parent_id") == ["upload", "upload"]
+    assert as_numpy.metadata["parent_id"] == "plane0"
+    assert _row_values(as_numpy, "parent_id") == ["plane0", "plane0"]
     assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
 
 
@@ -4303,3 +4303,123 @@ def test_workflow_input_with_one_parent_for_every_row_is_read_as_before(
     as_numpy = native_obb_to_sv(carrier)
     assert as_numpy.metadata["parent_id"] == "image"
     assert SOURCE_DETECTION_ID_KEY not in as_numpy.data
+
+
+def _json_input_with_row_parents(prefix, parents):
+    """Build Workflow JSON of a model prediction whose rows name ``parents``.
+
+    Every row states the whole image ``image`` as its root parent, so two such
+    inputs are predictions of the same image.
+    """
+    payload = serialise_native_obb(_model_prediction())
+    whole_image = {"offset_x": 0, "offset_y": 0, "width": 101, "height": 79}
+    return {
+        **payload,
+        "predictions": [
+            {
+                **row,
+                "detection_id": f"{prefix}-{row['detection_id']}",
+                "parent_id": parent,
+                "parent_origin": whole_image,
+                "root_parent_id": "image",
+                "root_parent_origin": whole_image,
+            }
+            for row, parent in zip(payload["predictions"], parents)
+        ],
+    }
+
+
+def _run_two_json_inputs_through_filters(last_step, *, a, b):
+    """Run inputs ``a`` and ``b`` through a keep-all Detections Filter v1 each.
+
+    ``last_step`` reads ``$steps.filter_a.predictions`` and
+    ``$steps.filter_b.predictions``. The result has its predictions in own and
+    in parent coordinates, in the data representation the environment selects.
+    """
+    keep_all = [
+        {
+            "type": "DetectionsFilter",
+            "filter_operation": {
+                "type": "StatementGroup",
+                "statements": [
+                    {
+                        "type": "BinaryStatement",
+                        "left_operand": {
+                            "type": "DynamicOperand",
+                            "operations": [
+                                {
+                                    "type": "ExtractDetectionProperty",
+                                    "property_name": "confidence",
+                                }
+                            ],
+                        },
+                        "comparator": {"type": "(Number) >="},
+                        "right_operand": {"type": "StaticOperand", "value": 0.0},
+                    }
+                ],
+            },
+        }
+    ]
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": name,
+                "kind": ["oriented_object_detection_prediction"],
+            }
+            for name in ("a", "b")
+        ],
+        "steps": [
+            *(
+                {
+                    "type": "roboflow_core/detections_filter@v1",
+                    "name": f"filter_{name}",
+                    "predictions": f"$inputs.{name}",
+                    "operations": keep_all,
+                }
+                for name in ("a", "b")
+            ),
+            {**last_step, "name": "last"},
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": coordinates_system,
+                "selector": "$steps.last.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(
+            runtime_parameters={"a": [a], "b": [b]}, serialize_results=True
+        )
+    finally:
+        engine.close()
+    return result
+
+
+def test_consensus_v1_of_two_json_inputs_whose_rows_name_different_parents():
+    # Both inputs are boxes of the same image. Rows that name different parents
+    # must not change the image the inputs belong to, so Consensus still
+    # matches them.
+    result = _run_two_json_inputs_through_filters(
+        {
+            "type": "roboflow_core/detections_consensus@v1",
+            "predictions_batches": [
+                "$steps.filter_a.predictions",
+                "$steps.filter_b.predictions",
+            ],
+            "required_votes": 2,
+        },
+        a=_json_input_with_row_parents("a", ["image", "other"]),
+        b=_json_input_with_row_parents("b", ["image", "other"]),
+    )
+
+    assert len(result["own"]["predictions"]) == 2
+    assert len(result["parent"]["predictions"]) == 2
+    assert _parent_ids(result["own"]) == ["image", "image"]
+    assert _parent_ids(result["parent"]) == ["image", "image"]
