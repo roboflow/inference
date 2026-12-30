@@ -2953,6 +2953,36 @@ def test_send_usage_payload_retries_401_when_another_credential_was_sent(
     assert warnings.records == []
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "restricted", "type": "AccessException"}},
+        {"error": "proxy authentication required"},
+        ["unexpected"],
+        b"<html>401 Unauthorized</html>",
+        b"",
+    ],
+)
+@mock.patch("inference.usage_tracking.payload_helpers.requests.post")
+def test_send_usage_payload_retries_401_that_does_not_name_the_credential(
+    post_mock,
+    body,
+):
+    post_mock.side_effect = lambda *args, headers, **kwargs: _usage_endpoint_response(
+        401, headers=headers, body=body
+    )
+
+    with _payload_helpers_warnings() as warnings:
+        failed_hashes = send_usage_payload(
+            payload={"fake_hash": {"model:model-1": {"processed_frames": 1}}},
+            api_usage_endpoint_url="https://example.com/usage",
+            hashes_to_api_keys={"fake_hash": "fake-api-key"},
+        )
+
+    assert failed_hashes == {"fake_hash"}
+    assert warnings.records == []
+
+
 def test_flush_drops_usage_rejected_for_its_api_key_and_keeps_transient_failures(
     usage_collector_with_mocked_threads,
 ):

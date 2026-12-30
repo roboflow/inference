@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 SERVICE_CREDENTIAL_HEADERS = frozenset(
     {"x-assume-identity-access-token", "x-external-usage-reporter-access-token"}
 )
+# The error type the platform's validateToken / validateApiKey give a 401 for a
+# missing, unknown, revoked or disabled API key, or an invalid OAuth token.
+REFUSED_CREDENTIAL_ERROR_TYPE = "OAuthException"
 
 
 ResourceID = str
@@ -284,8 +287,10 @@ def send_usage_payload(
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)
             continue
-        if response.status_code == 401 and _api_key_is_only_credential(
-            response.request.headers, api_key=api_key
+        if (
+            response.status_code == 401
+            and _api_key_is_only_credential(response.request.headers, api_key=api_key)
+            and response_names_refused_credential(response)
         ):
             # The key itself is unknown, revoked or disabled. Re-sending these
             # rows under it can never succeed, so settle them instead of
@@ -317,6 +322,32 @@ def _api_key_is_only_credential(
     )
 
     return not has_service_credential
+
+
+def response_names_refused_credential(response: requests.Response) -> bool:
+    """Check whether an error body says the platform refused the credential.
+
+    The status alone does not say so: a 401 can also come from a proxy in front
+    of a configured endpoint, or be about the workspace of an accepted key.
+
+    Args:
+        response: Error response to inspect.
+
+    Returns:
+        True only when the body carries the platform's refused-credential error
+        type; False for any other or unreadable body.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return False
+
+    details = body.get("error") if isinstance(body, dict) else None
+
+    return (
+        isinstance(details, dict)
+        and details.get("type") == REFUSED_CREDENTIAL_ERROR_TYPE
+    )
 
 
 def sha256_hash(payload: str, length=5):

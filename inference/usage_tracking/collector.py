@@ -95,6 +95,7 @@ from .payload_helpers import (
     SystemDetails,
     UsagePayload,
     merge_megapixel_buckets,
+    response_names_refused_credential,
     send_usage_payload,
     sha256_hash,
     zip_usage_payloads,
@@ -114,9 +115,6 @@ UNKNOWN_ERROR_TYPE = "unknown"
 ERROR_TYPE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 ERROR_STATUS_CODE_KEY = "error_status_code"
 ERROR_TYPE_KEY = "error_type"
-# The error type the platform's validateToken / validateApiKey give a 401 for a
-# missing, unknown, revoked or disabled API key, or an invalid OAuth token.
-REFUSED_CREDENTIAL_ERROR_TYPE = "OAuthException"
 
 
 def _platform_refused_the_credential(error: Exception) -> bool:
@@ -130,15 +128,10 @@ def _platform_refused_the_credential(error: Exception) -> bool:
     response = getattr(error.__cause__, "response", None)
     if response is None:
         return False
-    try:
-        body = response.json()
-    except Exception:
-        return False
-    details = body.get("error") if isinstance(body, dict) else None
-    return (
-        isinstance(details, dict)
-        and details.get("type") == REFUSED_CREDENTIAL_ERROR_TYPE
-    )
+
+    credential_refused = response_names_refused_credential(response)
+
+    return credential_refused
 
 
 class UsageCollector:
