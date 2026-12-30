@@ -251,6 +251,34 @@ def test_registered_evidence_and_reviews_are_independent(
         writer.withdraw("c" * 64, reason="correction")
 
 
+def test_coverage_retains_larger_measurements_without_claiming_exact_evidence(
+    connection, client
+):
+    writer = MemoryProfilesClient.from_env(publisher=True)
+    row = {
+        "template_id": DIGEST,
+        "bounds": _band().model_dump(),
+        "case_hashes": [],
+        "structural_transfer": {"trainingWidth": 768, "classSlots": 91},
+    }
+    _reply(connection, {"status": "success", "ranges": [row]})
+    request = dict(
+        family_contract_id="seg",
+        structural_key={"trainingWidth": 384, "classSlots": 11},
+        environment={"gpuSku": "L40S"},
+        runtime={},
+        higher_axes=["trainingResolution", "classSlots"],
+    )
+    assert writer.coverage(**request) == [row]
+    body = json.loads(connection.return_value.request.call_args.kwargs["body"])
+    assert body == request
+
+    row["structural_transfer"] = {"inputChannels": 3}
+    _reply(connection, {"status": "success", "ranges": [row]})
+    with pytest.raises(MemoryProfileError):
+        writer.coverage(**request)
+
+
 def test_joint_boundary_and_range_integrity():
     rules = {"batch": "higher", "confidence": "lower", "mask": "exact"}
     band = _band()

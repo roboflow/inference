@@ -12,6 +12,7 @@ from inference_model_manager.memory_profiles.contracts import (
     Envelope,
     Evidence,
     Family,
+    HigherAxis,
     PublishedRange,
     Request,
     Template,
@@ -258,6 +259,7 @@ class MemoryProfilesClient:
         structural_key: dict,
         environment: dict,
         runtime: dict,
+        higher_axes: list[HigherAxis] | None = None,
     ) -> list[dict]:
         """Get approved measurement boundaries for an exact hardware and runtime target.
 
@@ -266,6 +268,7 @@ class MemoryProfilesClient:
             structural_key: Model structure without package identity.
             environment: Requested device facts.
             runtime: Measured software versions.
+            higher_axes: Reviewed axes for larger measurements. Omit for exact lookup.
 
         Returns:
             Published ranges and measurement fingerprints without raw evidence.
@@ -277,11 +280,12 @@ class MemoryProfilesClient:
                 "structural_key": structural_key,
                 "environment": environment,
                 "runtime": runtime,
+                "higher_axes": higher_axes or [],
             },
         )
         try:
             return [
-                PublishedRange.model_validate(item).model_dump()
+                PublishedRange.model_validate(item).model_dump(exclude_unset=True)
                 for item in result["ranges"]
             ]
         except (KeyError, TypeError, ValidationError):

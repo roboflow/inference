@@ -29,6 +29,10 @@ class Contract(BaseModel):
 
 WorkloadValue = str | int | FiniteFloat | bool
 Direction = Literal["exact", "higher", "lower"]
+HigherAxis = Literal["trainingResolution", "numQueries", "classSlots"]
+StructuralTransfer = dict[
+    Literal["trainingWidth", "trainingHeight", "numQueries", "classSlots"], Positive
+]
 
 
 def _equal_axis(left, right):
@@ -149,6 +153,10 @@ class PublishedRange(Contract):
     """Read-only measurement projection for offline coverage planning."""
 
     template_id: Digest = Field(description="Approved evidence digest.")
+    structural_transfer: StructuralTransfer = Field(
+        default_factory=dict,
+        description="Larger measured structural values, empty for exact coverage.",
+    )
     bounds: WorkloadRange = Field(description="One joint applicability range.")
     case_hashes: list[Digest] = Field(
         description="Case, dataset and package fingerprints."
@@ -201,6 +209,11 @@ class Template(Contract):
     validation_status: Literal["validated"] = Field(
         description="Successful evidence and applicability validation."
     )
+    higher_axes: list[HigherAxis] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Measured structural upper bounds requiring deployment opt-in.",
+    )
     transfer_levels: list[Literal["gpu-cc", "gpu-family"]] = Field(
         default_factory=list,
         max_length=2,
@@ -218,6 +231,9 @@ class Template(Contract):
         Raises:
             ValueError: If a tag is outside memory-limitations/v1.
         """
+        if len(set(self.higher_axes)) != len(self.higher_axes):
+            raise ValueError("Duplicate structural axis")
+
         if set(self.limitations) - LIMITATIONS:
             raise ValueError("Unknown limitation tag")
         return self

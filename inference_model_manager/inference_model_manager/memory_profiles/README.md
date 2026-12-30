@@ -20,11 +20,14 @@ deployment information. Model and package IDs, file hashes and labels stay outsi
 The response must echo the structural key. Authentication, provenance and evidence publication are separate.
 
 RF-DETR Torch FP32 segmentation uses the standard dedicated-worker layout. Read verified package metadata before
-loading weights. Match variant, batch policy, training dimensions, dynamic spatial support, resize mode, input
-channels, query count (including an explicit default marker) and unremapped class count exactly. Neither class
-labels nor weight identity affect lookup. Unknown facts cannot authorize an estimate. A different fine-tuning
-job can share a template only when its structural descriptor matches. Validate that assumption on held-out
-models before enabling enforcement.
+loading weights. Always send actual dimensions, query count or `"default"`, and unremapped class count.
+A measured structure may cover a smaller one on `higher_axes` enabled by both the template and deployment policy.
+For `trainingResolution` each measured dimension must cover its target. Only explicit numeric `numQueries` and
+`classSlots` can transfer. A default count only matches another default. All other fields match exactly.
+The response echoes the requested key and reports larger measured values in each applicable range's
+`structuralTransfer`. Check the assumption on held-out packages before enabling enforcement.
+Publisher coverage uses the requested axes in place of deployment policy and returns `structural_transfer`.
+Transferred coverage cannot establish a same-package measurement.
 
 ## What counts as coverage
 
