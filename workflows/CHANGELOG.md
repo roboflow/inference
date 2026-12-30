@@ -95,6 +95,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Remove the retired V2 Llama Vision and Qwen 3.5 and 3.6 OpenRouter
+  implementations. The default catalogue is unchanged. For direct imports,
+  migrate to `roboflow_core/openrouter@v3` with the provider's `model_id`.
+
 - Restore `roboflow_core/vlm_as_detector@v2` and
   `roboflow_core/vlm_as_classifier@v2` in the default V2 catalogue. Both
   accept JSON text or a decoded dictionary without another model call.

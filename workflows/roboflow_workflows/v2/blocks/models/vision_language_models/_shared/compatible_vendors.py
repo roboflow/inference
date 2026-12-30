@@ -1,19 +1,11 @@
-"""Request helpers used by the Gemma, SpaceXAI and Qwen OpenRouter blocks.
+"""Request helpers shared by Google Gemma and xAI.
 
-Gemma and SpaceXAI are active. Qwen 3.5 and 3.6 OpenRouter are retired and
-excluded from BLOCKS; current providers return native predictions. Each block
-owns its model table, Params and ``run``; the requests reuse the helpers
-below and the shared chat helpers::
+The blocks own their model tables and request loops::
 
     google_gemma@v4 (OpenRouterBlockBase, the request loop of openrouter@v3)
       model label ──▶ OpenRouter slug; openrouter@v3 task messages
       api_key rf_key:* ─▶ platform proxy;  sk-or-.. ─▶ OpenRouter directly
       answer ──▶ decode_vlm_output(named_normalized) ──▶ predictions
-
-    qwen3_5_openrouter@v1, qwen3_6_openrouter@v1 (own OpenRouter key only)
-      model label ──▶ OpenRouter slug; V1 Qwen messages
-      ──▶ chat.completions.create(model, messages, max_tokens, temperature)
-      raw answer only; no provider routing, quantization filter or reasoning
 
     spacexai@v3 (xAI Responses API)
       task ──▶ JPEG, detail "auto"
@@ -32,9 +24,6 @@ Differences from V1:
   After a failure, requests not yet started are skipped.
 * ``inference_id`` is a hex UUID, as in every V2 block; V1 used the dashed form.
 * Predictions are native V2 carriers; see ``decoding``.
-* Qwen: a Roboflow-managed ``rf_key:`` key fails before any request (V1 sent
-  it to OpenRouter as a bearer token). An answer without ``message.content``
-  fails with the OpenRouter message instead of returning ``None`` as output.
 """
 
 import base64
@@ -63,24 +52,15 @@ from roboflow_workflows.v2.blocks.models.vision_language_models._shared.openai i
     OCR_INSTRUCTIONS,
     STRUCTURED_ANSWERING_INSTRUCTIONS,
     VQA_INSTRUCTIONS,
-    chat_messages,
     read_responses_answer,
     responses_fields,
 )
 from roboflow_workflows.v2.blocks.models.vision_language_models.openrouter.v3 import (
     DETECTION_TASK,
-    LEGACY_DETECTION_BOX_FORMAT,
-    openrouter_task_messages,
 )
 from roboflow_workflows.v2.data.image import ImageData
 
 logger = logging.getLogger(__name__)
-
-QWEN_VQA_SYSTEM_PROMPT = (
-    "You act as Visual Question Answering model. Your task is to provide answer to "
-    "questionsubmitted by user. If this is open-question - answer with few "
-    "sentences, for ABCD question, return only the indicator of the answer."
-)
 
 XAI_DETECTION_BOX_FORMAT = "xyxy_percent"
 
@@ -105,7 +85,7 @@ def model_slug(label: str, *, models: Mapping[str, str]) -> str:
         The slug.
 
     Raises:
-        ValueError: With V1 Qwen's message when the label is unknown.
+        ValueError: When the model label is unknown.
     """
     slug = models.get(label)
     if slug is None:
@@ -114,49 +94,6 @@ def model_slug(label: str, *, models: Mapping[str, str]) -> str:
         )
 
     return slug
-
-
-def qwen_task_messages(
-    task_type: str,
-    *,
-    image: ImageData,
-    prompt: Optional[str],
-    output_structure: Optional[Dict[str, str]],
-    classes: Optional[List[str]],
-) -> List[Dict[str, Any]]:
-    """Build V1 Qwen's chat messages of one task; the image goes as JPEG, full size.
-
-    V1 Qwen's prompts are the OpenRouter ones except the VQA system prompt.
-
-    Args:
-        task_type: One of ``OPENROUTER_TASKS``.
-        image: The image to ask about.
-        prompt: Prompt or question.
-        output_structure: Fields of a structured answer.
-        classes: Class names.
-
-    Returns:
-        The ``messages`` list.
-
-    Raises:
-        ValueError: On an unknown task.
-    """
-    if task_type == "visual-question-answering":
-        upload = encode_image(image)
-        chat_prompt = ChatPrompt(QWEN_VQA_SYSTEM_PROMPT, f"Question: {prompt}")
-        messages = chat_messages(chat_prompt, [upload.data_url])
-        return messages
-
-    messages = openrouter_task_messages(
-        task_type,
-        image=image,
-        prompt=prompt,
-        output_structure=output_structure,
-        classes=classes,
-        detection_format=LEGACY_DETECTION_BOX_FORMAT,
-    )
-
-    return messages
 
 
 def xai_task_request(

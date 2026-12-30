@@ -1,19 +1,18 @@
 """OpenRouter vendor helpers: model records, capped image upload, image-first prompts.
 
-The Kimi, Meta Muse, Z.ai GLM and Llama blocks own their model tables,
+The Kimi, Meta Muse and Z.ai GLM blocks own their model tables,
 Params, outputs and requests. They send OpenRouter chat completions through
 ``OpenRouterBlockBase``, which owns keys, privacy routing, quantization
 filters, the reasoning retry and the Roboflow proxy::
 
     model_version label ──▶ VendorModel (slug, box format, reasoning rules)
     per image:
-      kimi, llama ─▶ openrouter_task_messages      (V1 system + text + image)
+      kimi        ─▶ openrouter_task_messages      (V1 system + text + image)
       meta, zai   ─▶ encode_capped_jpeg + image_first_task_messages
                      (one user message: image, text; JPEG shrunk 10% at a
                      time over 9.5 MB base64)
     OpenRouterBlockBase.ask_all ─▶ answers in image order
     kimi, meta, zai: answer ─▶ decode_vlm_output(model box format) ─▶ predictions
-    llama: raw answer only (V1 v2 decodes nothing)
 
 ``decode_answers`` and ``DECODED_PARSERS`` are used by the OpenRouter path of
 ``roboflow_core/qwen_vlm@v4`` (models/qwen_vlm/v4.py).
@@ -26,7 +25,7 @@ Differences from V1:
 * Every check runs again on the resolved values before any request: a key
   that resolved to ``None`` (V1 failed on it too; the shared OpenRouter base
   would send the ``OPENAI_API_KEY`` environment variable instead), an
-  unknown model label (V1 Kimi and Llama raised ``KeyError``), a reasoning
+  unknown model label (V1 Kimi raised ``KeyError``), a reasoning
   level the model rejects, a task field that resolved to ``None``, and
   invalid or duplicate ``classes`` of a decoding task (V1 sent the request
   first).
