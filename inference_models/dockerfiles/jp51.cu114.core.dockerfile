@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 FROM nvcr.io/nvidia/l4t-ml:r35.2.1-py3 AS builder
 
 # Tell apt that libopencv-dev is already satisfied (the CUDA OpenCV in
@@ -138,6 +139,15 @@ WORKDIR /build/onnxruntime
 RUN git clone https://github.com/microsoft/onnxruntime.git
 WORKDIR /build/onnxruntime/onnxruntime
 RUN git checkout v1.21.1
+# Registered source patches (docker/patches/manifest.toml). The build needs the
+# `patches` named context: --build-context patches=docker/patches. The script
+# refuses to run unless the checkout, the patch and the patched files match the
+# reviewed SHA-256 digests.
+RUN --mount=type=bind,from=patches,target=/tmp/patches,ro \
+    python3.12 /tmp/patches/apply_source_patches.py apply \
+        --manifest /tmp/patches/manifest.toml \
+        --source . \
+        --id onnxruntime-1.21.1-arm-cpuidinfo-bounds-check
 # Hash aligned with the source code that had this problem fixed on main branch - we need to stick to this version and patch, as our env is cuda 11 and the patched version do only support cuda 12
 RUN sed -i 's|eigen;https://gitlab.com/libeigen/eigen/-/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip;5ea4d05e62d7f954a46b3213f9b2535bdd866803|eigen;https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip;05b19b49e6fbb91246be711d801160528c135e34|' cmake/deps.txt
 RUN python3.12 -m pip install packaging setuptools "numpy==2.3.5"

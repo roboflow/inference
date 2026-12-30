@@ -266,6 +266,8 @@ from inference.core.interfaces.http.dependencies import (
     parse_body_content_for_legacy_request_handler,
 )
 from inference.core.interfaces.http.error_handlers import (
+    API_KEY_CHECK_FAILED_ERRORS,
+    api_key_check_failed_response,
     model_call_server_error_status,
     with_route_exceptions,
     with_route_exceptions_async,
@@ -1410,6 +1412,13 @@ class HttpInterface(BaseInterface):
                         )
                     except (RoboflowAPINotAuthorizedError, WorkspaceLoadError):
                         return _unauthorized_response("Unauthorized api_key")
+                    except API_KEY_CHECK_FAILED_ERRORS as error:
+                        # Fail closed: no route runs and nothing is cached, so
+                        # the next request checks the key again.
+                        failed_check_response = api_key_check_failed_response(error)
+                        if failed_check_response is None:
+                            raise
+                        return failed_check_response
 
                 response = (
                     await _call_next_with_assume_identity_authorised_workspace_db_id(

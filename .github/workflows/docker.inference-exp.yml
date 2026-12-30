@@ -210,3 +210,6 @@ jobs:
           platforms: ${{ matrix.build_platforms }}
           file: ./inference_models/dockerfiles/${{ matrix.dockerfile }}
           context: ./inference_models
+          # Source patches applied by jp51.cu114.core.dockerfile (docker/patches/README.md).
+          build-contexts: |
+            patches=./docker/patches

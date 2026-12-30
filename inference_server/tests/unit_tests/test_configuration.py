@@ -410,6 +410,18 @@ def test_usage_endpoint_follows_the_api_and_metrics_collector_base_urls():
     )
 
 
+@pytest.mark.parametrize("name", ["API_BASE_URL", "METRICS_COLLECTOR_BASE_URL"])
+def test_usage_endpoint_ignores_trailing_slash_of_base_url(name):
+    code = (
+        "from inference_server import configuration as c; "
+        "print(c.TELEMETRY_API_USAGE_ENDPOINT_URL)"
+    )
+
+    result = _run_with_usage_settings(code, **{name: "https://api.example.com/"})
+
+    assert result.stdout.strip() == "https://api.example.com/usage/inference"
+
+
 def test_usage_settings_read_the_legacy_telemetry_names():
     code = (
         "from inference_server import configuration as c; "

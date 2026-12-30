@@ -261,6 +261,141 @@ def test_from_pretrained_rejects_malformed_sam_configuration(
         )
 
 
+@pytest.fixture()
+def cuda_autocast_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Lets `torch.autocast("cuda")` set this thread's state without a GPU."""
+    monkeypatch.setattr(
+        torch.cuda.amp.common, "amp_definitely_not_available", lambda: False
+    )
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    before = _autocast_state()
+    yield
+    while _autocast_state()[-1] > before[-1]:
+        torch.autocast_decrement_nesting()
+    torch.set_autocast_enabled("cuda", before[0])
+    torch.set_autocast_dtype("cuda", before[1])
+    torch.set_autocast_cache_enabled(before[2])
+
+
+def _autocast_state() -> tuple:
+    torch.autocast_increment_nesting()
+    return (
+        torch.is_autocast_enabled("cuda"),
+        torch.get_autocast_dtype("cuda"),
+        torch.is_autocast_cache_enabled(),
+        torch.autocast_decrement_nesting(),
+    )
+
+
+def _enter_bf16_autocast() -> torch.autocast:
+    # what sam3's tracker does in its constructor, without ever exiting
+    context = torch.autocast("cuda", dtype=torch.bfloat16)
+    context.__enter__()
+    assert torch.is_autocast_enabled("cuda")
+    return context
+
+
+def _load_with_failing_build(
+    sam3_torch_module: ModuleType, package_dir, enter_autocast: bool
+) -> None:
+    (package_dir / "weights.pt").touch()
+    (package_dir / "bpe_simple_vocab_16e6.txt.gz").touch()
+    error = RuntimeError("build failed")
+
+    def failing_build(**kwargs) -> None:
+        if enter_autocast:
+            _enter_bf16_autocast()
+        raise error
+
+    with patch.object(sam3_torch_module, "build_sam3_image_model", failing_build):
+        with pytest.raises(RuntimeError) as raised:
+            sam3_torch_module.SAM3Torch.from_pretrained(
+                model_name_or_path=str(package_dir), device=torch.device("cpu")
+            )
+    assert raised.value is error
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_from_pretrained_leaves_autocast_as_it_was_when_build_fails(
+    sam3_torch_module: ModuleType,
+    cuda_autocast_state: None,
+    tmp_path,
+    enter_autocast: bool,
+) -> None:
+    # given
+    before = _autocast_state()
+    assert before[0] is False
+
+    # when
+    _load_with_failing_build(sam3_torch_module, tmp_path, enter_autocast=enter_autocast)
+
+    # then
+    assert _autocast_state() == before
+
+
+@pytest.mark.parametrize(
+    "enter_autocast", [True, False], ids=["after-tracker", "before-tracker"]
+)
+def test_from_pretrained_keeps_the_autocast_of_the_caller_when_build_fails(
+    sam3_torch_module: ModuleType,
+    cuda_autocast_state: None,
+    tmp_path,
+    enter_autocast: bool,
+) -> None:
+    # given
+    outside = _autocast_state()
+    with torch.autocast("cuda", dtype=torch.float16, cache_enabled=False):
+        inside = _autocast_state()
+        assert inside[:3] == (True, torch.float16, False)
+
+        # when
+        _load_with_failing_build(
+            sam3_torch_module, tmp_path, enter_autocast=enter_autocast
+        )
+
+        # then
+        assert _autocast_state() == inside
+    assert _autocast_state() == outside
+
+
+def test_from_pretrained_leaves_autocast_off_after_successful_build(
+    sam3_torch_module: ModuleType, cuda_autocast_state: None, tmp_path
+) -> None:
+    # given
+    (tmp_path / "weights.pt").touch()
+    (tmp_path / "bpe_simple_vocab_16e6.txt.gz").touch()
+    before = _autocast_state()
+    built_model = MagicMock()
+
+    def build(**kwargs) -> MagicMock:
+        tracker = built_model.inst_interactive_predictor.model
+        tracker.bf16_context = _enter_bf16_autocast()
+        return built_model
+
+    # when
+    with patch.object(sam3_torch_module, "build_sam3_image_model", build):
+        sam3_torch_module.SAM3Torch.from_pretrained(
+            model_name_or_path=str(tmp_path), device=torch.device("cpu")
+        )
+
+    # then
+    assert _autocast_state() == before
+    assert built_model.inst_interactive_predictor.model.bf16_context is None
+
+
+def test_from_pretrained_raises_the_build_error_when_autocast_state_is_not_queryable(
+    sam3_torch_module: ModuleType, tmp_path
+) -> None:
+    # given - torch without per-device autocast getters
+    with patch.object(
+        sam3_torch_module, "_autocast_state_queryable", return_value=False
+    ):
+        # when / then - the build error itself reaches the caller
+        _load_with_failing_build(sam3_torch_module, tmp_path, enter_autocast=False)
+
+
 def _bgr_image() -> np.ndarray:
     image = np.zeros((4, 4, 3), dtype=np.uint8)
     image[:, :, 0] = 255

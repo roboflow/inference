@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 import numpy as np
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
-from roboflow_workflows.core_steps.common.oriented import _NATIVE_FRAME_KEYS, NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import (
+    _NATIVE_FRAME_KEYS,
+    NATIVE_OBB,
+    copy_native_source_projection,
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_MIRROR_KEYS,
     build_native_image_metadata,
@@ -55,6 +60,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 from supervision.config import ORIENTED_BOX_COORDINATES
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
@@ -260,6 +266,10 @@ def crop_image(
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
+    input_image = image
+    image = image_with_prediction_projection(
+        image, bbox_detections.image_metadata or {}
+    )
     bboxes_metadata = bbox_detections.bboxes_metadata
     if bboxes_metadata is None or any(
         detection_id_key not in (entry or {}) for entry in bboxes_metadata
@@ -332,6 +342,7 @@ def crop_image(
                     prediction_type="oriented-object-detection",
                 )
             )
+            copy_native_source_projection(translated_prediction.image_metadata, cropped)
             for entry in translated_prediction.bboxes_metadata or []:
                 for key in _NATIVE_FRAME_KEYS:
                     if key in translated_prediction.image_metadata:
@@ -344,6 +355,17 @@ def crop_image(
             }
         )
         if include_source:
+            # Pair this replay with its pixels without changing the shared upload.
+            if (
+                image is not input_image
+                and image.source_projection_unavailable
+                and tuple(selected_detection.image_metadata.get("image_dimensions", ()))
+                == (image_height, image_width)
+            ):
+                selected_detection.image_metadata = (
+                    selected_detection.image_metadata.copy()
+                )
+                copy_native_source_projection(selected_detection.image_metadata, image)
             crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
 
@@ -610,6 +632,7 @@ def _overlay_numpy_crop_with_mask(
     already yields BGR, so the colour is used directly (no channel reversal).
     ``detection_mask_2d`` is a (H, W) bool array already sliced to the crop
     box."""
+    crop = convert_gray_image_to_bgr(crop)
     bgr_color = np.asarray(
         convert_color_to_bgr_tuple(color=background_color), dtype=np.float32
     )

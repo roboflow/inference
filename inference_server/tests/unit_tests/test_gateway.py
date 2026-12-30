@@ -702,6 +702,34 @@ def test_redact_secrets_rewrites_urls_and_secret_values(text, expected):
     assert _redact_secrets(text) == expected
 
 
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://user:secretvalue@host/", "https://host/***"),
+        ("https://user:secretvalue@host", "https://host/***"),
+        ("https://user:secretvalue@host:8443/", "https://host/***"),
+        ("rtsp://admin:secretvalue@10.0.0.5", "rtsp://10.0.0.5/***"),
+        ("https://secretvalue@host/", "https://host/***"),
+        ("https://user:secretvalue@host/path?x=1", "https://host/***"),
+        ("https://host/", "https://host/"),
+        ("https://host", "https://host"),
+        ("https://host:8443", "https://host:8443"),
+    ],
+)
+def test_redact_secrets_masks_a_url_carrying_user_info(url, expected):
+    from inference_server.gateway import _redact_secrets
+
+    assert _redact_secrets(f"failed for {url} now") == f"failed for {expected} now"
+
+
+def test_redact_secrets_keeps_an_email_address_next_to_a_bare_url():
+    from inference_server.gateway import _redact_secrets
+
+    text = "mail admin@example.com about https://host"
+
+    assert _redact_secrets(text) == text
+
+
 @pytest.mark.asyncio
 async def test_last_load_failure_is_dropped_when_a_new_load_starts():
     import asyncio

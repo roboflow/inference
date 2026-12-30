@@ -1,11 +1,13 @@
 import hashlib
+import logging
 import os
-from typing import Any, DefaultDict, Dict, List, Optional, Set, Union
+from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Set, Union
 
 import requests
 
 # NOTE: This module is used in isolation, no imports from inference are allowed
-# NOTE: Any change made to this file should be matched to changes in redis offloader
+# NOTE: Any change made to this file should be matched to changes in redis offloader,
+#       except the drop on 401 in send_usage_payload (see the note there)
 
 _OFFLINE_MODE_PROCESS_LATCH_ENV = "_ROBOFLOW_INFERENCE_OFFLINE_MODE_AT_PROCESS_START"
 # This module is also reused by an isolated offloader and must not import
@@ -28,6 +30,22 @@ else:
         f"got {_offline_mode_value!r}"
     )
 os.environ[_OFFLINE_MODE_PROCESS_LATCH_ENV] = str(OFFLINE_MODE)
+
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
+logger = logging.getLogger(__name__)
+
+# Service credentials a deployment may add through ROBOFLOW_API_EXTRA_HEADERS
+# that can themselves trigger HTTP 401 OAuthException on /usage/inference (e.g.
+# mid-rotation), so a 401 is only read as a verdict on the API key when none of
+# them was sent. X-Roboflow-Internal-Service-Secret is intentionally not listed:
+# /usage/inference never returns 401 for it, and hosted fleets send it on every
+# direct usage POST.
+SERVICE_CREDENTIAL_HEADERS = frozenset(
+    {"x-assume-identity-access-token", "x-external-usage-reporter-access-token"}
+)
+# The error type the platform's validateToken / validateApiKey give a 401 for a
+# missing, unknown, revoked or disabled API key, or an invalid OAuth token.
+REFUSED_CREDENTIAL_ERROR_TYPE = "OAuthException"
 
 
 ResourceID = str
@@ -212,6 +230,16 @@ def zip_usage_payloads(usage_payloads: List[APIKeyUsage]) -> List[APIKeyUsage]:
     return zipped_payloads
 
 
+def _outbound_row(row: Usage, api_key: APIKey) -> Dict[str, Any]:
+    """Return a copy of a usage row to post, with the API key instead of its hash."""
+    outbound_row = {key: value for key, value in row.items() if key != "api_key_hash"}
+    stream_session_id = outbound_row.pop("stream_session_id", None)
+    if stream_session_id:
+        outbound_row["exec_session_id"] = stream_session_id
+    outbound_row["api_key"] = api_key
+    return outbound_row
+
+
 def send_usage_payload(
     payload: UsagePayload,
     api_usage_endpoint_url: str,
@@ -219,32 +247,50 @@ def send_usage_payload(
     ssl_verify: bool = False,
     extra_headers: Optional[Dict[str, str]] = None,
 ) -> Set[APIKeyHash]:
+    """Post the usage rows of one payload, one request per API key.
+
+    As in the API key checks of ``roboflow_api.py``, redirects are not followed
+    when the internal service secret header is sent.
+
+    ``payload`` is left untouched: callers queue rows that were not accepted, and
+    the API key must not be written to that queue.
+
+    Args:
+        payload: Usage rows keyed by API key hash, then by usage key.
+        api_usage_endpoint_url: URL the rows are posted to.
+        hashes_to_api_keys: API keys by their hash. A hash missing from the map
+            is not sent, also when the map is empty. Pass None only when the
+            payload is keyed by the API keys themselves.
+        ssl_verify: Whether TLS certificates are verified.
+        extra_headers: Headers added to the request; they take precedence over
+            the authorization header built from the API key.
+
+    Returns:
+        API key hashes whose rows must be kept and sent again later.
+    """
     if OFFLINE_MODE:
         # Report every hash as failed so callers that delete on "no failures"
         # (including the Redis usage offloader) retain the payload instead of
         # treating the offline no-op as a successful delivery.
         return set(payload.keys())
-    hashes_to_api_keys = hashes_to_api_keys or {}
     api_keys_hashes_failed = set()
     for api_key_hash, workflow_payloads in payload.items():
-        if hashes_to_api_keys and api_key_hash not in hashes_to_api_keys:
-            api_keys_hashes_failed.add(api_key_hash)
-            continue
-        api_key = hashes_to_api_keys.get(api_key_hash) or api_key_hash
+        if hashes_to_api_keys is None:
+            api_key = api_key_hash
+        else:
+            # Rows persisted by an earlier process stay unresolved until their
+            # key is seen again. Never post the hash in place of the key: the
+            # endpoint would refuse it as an unknown key.
+            api_key = hashes_to_api_keys.get(api_key_hash)
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue
-        complete_workflow_payloads = [
-            w for w in workflow_payloads.values() if "processed_frames" in w
-        ]
         try:
-            for workflow_payload in complete_workflow_payloads:
-                if "api_key_hash" in workflow_payload:
-                    del workflow_payload["api_key_hash"]
-                stream_session_id = workflow_payload.pop("stream_session_id", None)
-                if stream_session_id:
-                    workflow_payload["exec_session_id"] = stream_session_id
-                workflow_payload["api_key"] = api_key
+            complete_workflow_payloads = [
+                _outbound_row(w, api_key=api_key)
+                for w in workflow_payloads.values()
+                if "processed_frames" in w
+            ]
             if not extra_headers:
                 extra_headers = {}
             response = requests.post(
@@ -253,14 +299,79 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)
+            continue
+        sent_headers = getattr(getattr(response, "request", None), "headers", None)
+        if (
+            response.status_code == 401
+            and sent_headers is not None
+            and _api_key_is_only_credential(sent_headers, api_key=api_key)
+            and response_names_refused_credential(response)
+        ):
+            # The key itself is unknown, revoked or disabled. Re-sending these
+            # rows under it can never succeed, so settle them instead of
+            # re-enqueuing them on every flush for the life of the process.
+            # NOTE: This holds only for /usage/inference, which authenticates
+            # with the API key of the rows. Do not copy it to the redis
+            # offloader: /usage/inference_batched authenticates with a shared
+            # secret, so a 401 there says nothing about any API key and its
+            # rows must be retried.
+            logger.warning(
+                "Usage endpoint %s rejected the API key with HTTP 401; dropping "
+                "%s usage rows instead of retrying them",
+                api_usage_endpoint_url,
+                len(complete_workflow_payloads),
+            )
             continue
         if response.status_code != 200:
             api_keys_hashes_failed.add(api_key_hash)
             continue
     return api_keys_hashes_failed
+
+
+def _api_key_is_only_credential(
+    sent_headers: Mapping[str, str], *, api_key: str
+) -> bool:
+    # Reads the headers of the request as it was sent: an Authorization header
+    # from ROBOFLOW_API_EXTRA_HEADERS replaces the one built from the API key,
+    # and a 401 is then about that credential.
+    if sent_headers.get("Authorization") != f"Bearer {api_key}":
+        return False
+
+    has_service_credential = any(
+        name.lower() in SERVICE_CREDENTIAL_HEADERS for name in sent_headers
+    )
+
+    return not has_service_credential
+
+
+def response_names_refused_credential(response: requests.Response) -> bool:
+    """Check whether an error body says the platform refused the credential.
+
+    The status alone does not say so: a 401 can also come from a proxy in front
+    of a configured endpoint, or be about the workspace of an accepted key.
+
+    Args:
+        response: Error response to inspect.
+
+    Returns:
+        True only when the body carries the platform's refused-credential error
+        type; False for any other or unreadable body.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return False
+
+    details = body.get("error") if isinstance(body, dict) else None
+
+    return (
+        isinstance(details, dict)
+        and details.get("type") == REFUSED_CREDENTIAL_ERROR_TYPE
+    )
 
 
 def sha256_hash(payload: str, length=5):

@@ -1605,6 +1605,24 @@ def test_workflow_image_data_tensor_from_base64_does_not_cache_numpy() -> None:
     assert np.array_equal(image.numpy_image, numpy_image)
 
 
+def test_copy_and_replace_does_not_decode_base64_origin() -> None:
+    encoded = base64.b64encode(
+        cv2.imencode(".png", np.zeros((7, 11, 3), dtype=np.uint8))[1]
+    ).decode("ascii")
+    origin = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("source"),
+        base64_image=encoded,
+    )
+    replacement = np.zeros((4, 6, 3), dtype=np.uint8)
+
+    result = WorkflowImageData.copy_and_replace(origin, numpy_image=replacement)
+
+    assert origin._numpy_image is None
+    assert origin._tensor_image is None
+    assert result.numpy_image is replacement
+    assert not result.source_projection_unavailable
+
+
 def test_workflow_image_data_shape_read_fallback_materializes_per_flag() -> None:
     # given - a base64-born image with no in-memory representation yet
     encoded = base64.b64encode(
@@ -2174,3 +2192,29 @@ def test_workflow_image_data_numpy_from_tensor_survives_release_of_the_tensor() 
     # then - the array owns its pixels, nothing borrowed from torch storage
     assert numpy_image.base is None
     assert np.array_equal(numpy_image, expected)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_copy_preserves_frame_only_for_the_same_pixel_grid(tensor):
+    pixels = np.zeros((79, 101, 3), dtype=np.uint8)
+    resized = WorkflowImageData(
+        parent_metadata=ImageParentMetadata("source"),
+        numpy_image=pixels,
+        perspective_transform=(0.5, 0, 0, 0, 0.5, 0, 0, 0, 1),
+    )
+    canvas = (
+        {"tensor_image": _random_uint8_tensor(3, 79, 202)}
+        if tensor
+        else {"numpy_image": np.zeros((79, 202, 3), dtype=np.uint8)}
+    )
+
+    grid = WorkflowImageData.copy_and_replace(resized, **canvas)
+    copied = WorkflowImageData.copy_and_replace(grid, **canvas)
+    independent = WorkflowImageData.copy_and_replace(
+        grid, source_projection_unavailable=True, **canvas
+    )
+
+    assert grid.source_projection_unavailable
+    assert grid.perspective_transform is None
+    assert copied.unprojectable_frame_id == grid.unprojectable_frame_id
+    assert independent.unprojectable_frame_id != grid.unprojectable_frame_id

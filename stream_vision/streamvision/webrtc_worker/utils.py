@@ -10,6 +10,7 @@ import cv2 as cv
 import numpy as np
 from av import VideoFrame
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 from streamvision.camera.entities import VideoFrame as InferenceVideoFrame
 from streamvision.stream.environment import DEBUG_WEBRTC_PROCESSING_LATENCY
 from streamvision.stream.pipeline import InferencePipeline
@@ -128,6 +129,18 @@ def overlay_text_on_np_frame(frame: np.ndarray, text: List[str]):
 def get_frame_from_workflow_output(
     workflow_output: Dict[str, Union[WorkflowImageData, Any]], frame_output_key: str
 ) -> Optional[np.ndarray]:
+    """Get the image to show from one output of a workflow.
+
+    Args:
+        workflow_output (Dict[str, Union[WorkflowImageData, Any]]): Workflow outputs
+            by name.
+        frame_output_key (str): Name of the output to show. If it holds a dictionary,
+            the last image in it is used.
+
+    Returns:
+        Optional[np.ndarray]: The image, with a single channel expanded to BGR, or
+            `None` if the output has no image.
+    """
     latency: Optional[datetime.timedelta] = None
     np_image: Optional[np.ndarray] = None
 
@@ -159,6 +172,10 @@ def get_frame_from_workflow_output(
     # logger.warning since inference pipeline is noisy on INFO level
     if DEBUG_WEBRTC_PROCESSING_LATENCY and latency is not None:
         logger.warning("Processing latency: %ss", latency.total_seconds())
+
+    if np_image is not None:
+        # Single-channel images come as (H, W) or (H, W, 1); a video frame needs BGR.
+        np_image = convert_gray_image_to_bgr(np_image)
 
     return np_image
 

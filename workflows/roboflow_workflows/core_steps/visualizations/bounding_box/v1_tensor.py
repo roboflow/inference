@@ -1,15 +1,9 @@
-import logging
-from typing import Dict, List, Literal, Optional, Tuple, Type, Union
+from typing import List, Literal, Optional, Type, Union
 
 import numpy as np
 import supervision as sv
 import torch
 from pydantic import ConfigDict, Field
-from roboflow_workflows.core_steps.visualizations.common.box_bands import (
-    _EMPTY_I64 as _EMPTY_I64,
-    _quarter_arc_offsets as _quarter_arc_offsets,
-    gpu_draw_boxes as gpu_draw_boxes,
-)
 from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.core_steps.common.tensor_native import (
     TensorNativeDetections,
@@ -25,6 +19,16 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     empty_predictions_passthrough,
     to_supervision_for_annotation,
+)
+from roboflow_workflows.core_steps.visualizations.common.box_bands import (
+    _BOX_TABLE_MIN_CAPACITY,
+)
+from roboflow_workflows.core_steps.visualizations.common.box_bands import (
+    _draw_boxes_torch as _draw_boxes_torch,
+)
+from roboflow_workflows.core_steps.visualizations.common.box_bands import gpu_draw_boxes
+from roboflow_workflows.core_steps.visualizations.common.device_staging import (
+    PinnedSlabRing,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
@@ -45,6 +49,7 @@ from roboflow_workflows.prototypes.block import (
 )
 
 logger = get_logger(__name__)
+
 
 TYPE: str = "roboflow_core/bounding_box_visualization@v1"
 SHORT_DESCRIPTION = "Draw a box around detected objects in an image."
@@ -163,6 +168,10 @@ class BoundingBoxVisualizationBlockV1(ColorableVisualizationBlock):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
+        # Pinned staging ring for the fused painter's per-frame table: the
+        # steady-state path pins nothing per frame and its single upload
+        # never blocks the stream (see PinnedSlabRing).
+        self._table_ring = PinnedSlabRing(min_capacity=_BOX_TABLE_MIN_CAPACITY)
         # One-shot latch so a permanently broken GPU fast path is visible in
         # production logs (WARNING) without emitting one record per frame.
         # Deliberately unsynchronised: a benign race can only cost a duplicate
@@ -288,7 +297,12 @@ class BoundingBoxVisualizationBlockV1(ColorableVisualizationBlock):
                 if copy_image:
                     scene_t = scene_t.clone()
                 annotated_tensor = gpu_draw_boxes(
-                    scene_t, xyxy, colors_rgb, int(thickness), float(roundness)
+                    scene_t,
+                    xyxy,
+                    colors_rgb,
+                    int(thickness),
+                    float(roundness),
+                    staging_ring=self._table_ring,
                 )
                 if not copy_image:
                     # The painter mutated `image.tensor_image` storage in

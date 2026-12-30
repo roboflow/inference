@@ -555,6 +555,46 @@ def test_get_roboflow_workspace_when_response_parsing_error_occurs(
     _assert_request_query_seen(requests_mock, "api_key=my_api_key&nocache=true")
 
 
+@pytest.mark.parametrize("content", [b"null", b'["my-workspace"]', b'"my-workspace"'])
+def test_get_roboflow_workspace_when_response_is_not_a_json_object(
+    requests_mock: Mocker, content: bytes
+) -> None:
+    # given
+    requests_mock.get(url=wrap_url(f"{API_BASE_URL}/"), content=content)
+
+    # when
+    with pytest.raises(MalformedRoboflowAPIResponseError):
+        _ = get_roboflow_workspace(api_key="my_api_key")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"null",
+        b'["my-workspace"]',
+        b'"my-workspace"',
+        b"For sure not a JSON payload",
+        # Not valid UTF-8: decoding the text fails before JSON parsing.
+        b'{"workspace": "my-\xff-workspace"}',
+    ],
+)
+async def test_get_roboflow_workspace_async_when_response_is_malformed(
+    body: bytes,
+) -> None:
+    # given
+    with aioresponses() as request_mock:
+        request_mock.get(
+            f"{API_BASE_URL}/?api_key=my_api_key&nocache=true",
+            body=body,
+            content_type="application/json",
+        )
+
+        # when
+        with pytest.raises(MalformedRoboflowAPIResponseError):
+            _ = await get_roboflow_workspace_async(api_key="my_api_key")
+
+
 @pytest.mark.asyncio
 async def test_get_roboflow_workspace_async_when_response_parsing_error_occurs() -> (
     None

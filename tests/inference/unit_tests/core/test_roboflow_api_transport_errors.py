@@ -8,6 +8,7 @@ from typing import Generator, Type
 import aiohttp
 import pytest
 import requests
+import requests_mock
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -29,6 +30,7 @@ SENSITIVE_URL = (
 TIMEOUT_MESSAGE = "Timeout when attempting to connect to Roboflow API."
 CONNECTION_MESSAGE = "Could not connect to Roboflow API."
 INVALID_URL_MESSAGE = "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+INVALID_HEADER_MESSAGE = "Could not build valid Roboflow API request headers."
 LOGGER = logging.getLogger(__name__)
 
 
@@ -150,6 +152,71 @@ def test_invalid_url_keeps_credentials_out_of_diagnostics(
         caplog=caplog,
         exporter=span_exporter,
     )
+
+
+def test_invalid_header_keeps_credentials_out_of_diagnostics(
+    monkeypatch, span_exporter, caplog
+) -> None:
+    monkeypatch.setattr(roboflow_api, "OFFLINE_MODE", False)
+    monkeypatch.setattr(roboflow_api, "MODELS_CACHE_AUTH_ENABLED", True)
+    monkeypatch.setattr(
+        roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", f"{SERVICE_SECRET}\n"
+    )
+
+    with pytest.raises(requests.exceptions.InvalidHeader) as caught:
+        try:
+            roboflow_api.get_model_metadata_from_inference_models_registry(
+                api_key=API_KEY, model_id="some/1"
+            )
+        except requests.exceptions.InvalidHeader:
+            LOGGER.exception("Platform request failed")
+            raise
+
+    _assert_safe_failure(
+        caught.value,
+        message=INVALID_HEADER_MESSAGE,
+        caplog=caplog,
+        exporter=span_exporter,
+    )
+
+
+MALFORMED_SECRETS = {
+    "leading-space": (f" {SERVICE_SECRET}", SERVICE_SECRET),
+    "trailing-newline": (f"{SERVICE_SECRET}\n", SERVICE_SECRET),
+    "embedded-newline": (f"{SERVICE_SECRET}\nx", None),
+    "not-latin-1": (f"{SERVICE_SECRET}\u4e2d", None),
+    "blank": (" ", None),
+}
+
+
+@pytest.mark.parametrize(
+    "secret,sent", MALFORMED_SECRETS.values(), ids=list(MALFORMED_SECRETS)
+)
+def test_model_weights_lookup_never_logs_a_malformed_service_secret(
+    monkeypatch, caplog, secret, sent
+) -> None:
+    from inference.core.interfaces.http.error_handlers import with_route_exceptions
+    from inference.core.models.inference_models_adapters import (
+        InferenceModelsObjectDetectionAdapter,
+    )
+
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", secret)
+    monkeypatch.setattr(roboflow_api.logger, "propagate", True)
+    caplog.set_level(logging.DEBUG)
+
+    with requests_mock.Mocker() as api:
+        api.get(requests_mock.ANY, status_code=404, json={})
+        response = with_route_exceptions(
+            lambda: InferenceModelsObjectDetectionAdapter("some/1", api_key=API_KEY)
+        )()
+
+    assert response.status_code == 404
+    assert api.request_history
+    for request in api.request_history:
+        assert request.headers.get(roboflow_api.INTERNAL_SERVICE_SECRET_HEADER) == sent
+    assert "ModelNotFoundError" in caplog.text
+    assert SERVICE_SECRET not in caplog.text
+    assert SERVICE_SECRET not in response.body.decode()
 
 
 @pytest.mark.asyncio

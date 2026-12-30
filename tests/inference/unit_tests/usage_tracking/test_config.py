@@ -1,5 +1,10 @@
+import os
+import subprocess
+import sys
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
+
+import pytest
 
 import inference.core.utils.url_utils as url_utils
 from inference.usage_tracking import config as telemetry_config
@@ -15,6 +20,37 @@ def test_telemetry_endpoints_are_not_wrapped_without_secure_gateway():
     assert settings.api_plan_endpoint_url.endswith("/usage/plan")
     assert settings.webrtc_plans_endpoint_url.endswith("/webrtc_plans")
     assert "/proxy?url=" not in settings.api_usage_endpoint_url
+
+
+@pytest.mark.parametrize("name", ["API_BASE_URL", "METRICS_COLLECTOR_BASE_URL"])
+def test_telemetry_endpoints_ignore_trailing_slash_of_base_url(name):
+    # given
+    overridden = {"API_BASE_URL", "METRICS_COLLECTOR_BASE_URL", "SECURE_GATEWAY"}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in overridden and not key.upper().startswith("TELEMETRY_")
+    }
+    env[name] = "https://api.example.com/"
+    code = (
+        "from inference.usage_tracking.config import TelemetrySettings; "
+        "s = TelemetrySettings(); "
+        "print(s.api_usage_endpoint_url, s.api_plan_endpoint_url, "
+        "s.webrtc_plans_endpoint_url)"
+    )
+
+    # when - the defaults are built at import, so read them in a new process
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+
+    # then
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[-3:] == [
+        "https://api.example.com/usage/inference",
+        "https://api.example.com/usage/plan",
+        "https://api.example.com/webrtc_plans",
+    ]
 
 
 def test_telemetry_endpoints_are_wrapped_with_secure_gateway():

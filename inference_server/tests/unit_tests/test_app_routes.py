@@ -182,3 +182,88 @@ def test_serverless_auth_is_wired_end_to_end(reloaded_app, monkeypatch):
 
     assert response.status_code == 401
     assert response.json() == {"status": 401, "message": "Unauthorized api_key"}
+
+
+WEBRTC_WORKER_PATH = "/initialise_webrtc_worker"
+
+
+@pytest.fixture
+def webrtc_app(reloaded_app, monkeypatch):
+    from streamvision.stream.configuration import reset_configuration
+
+    def _reload(**overrides):
+        module = reloaded_app(**overrides)
+        from tests.unit_tests.webrtc_worker.test_modal_worker import (
+            install_fake_platform,
+        )
+
+        return module.app, install_fake_platform(monkeypatch)
+
+    reset_configuration()
+    yield _reload
+    reset_configuration()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_webrtc_worker_route_follows_its_flag(webrtc_app, enabled):
+    app, _ = webrtc_app(WEBRTC_WORKER_ENABLED=enabled)
+
+    assert (WEBRTC_WORKER_PATH in _openapi_paths(app)) is enabled
+
+
+def test_webrtc_worker_is_served_by_the_application(webrtc_app):
+    app, platform = webrtc_app(WEBRTC_WORKER_ENABLED=True)
+    from tests.unit_tests.webrtc_worker.test_modal_worker import request_payload
+
+    with TestClient(app) as client:
+        started = client.post(WEBRTC_WORKER_PATH, json=request_payload())
+        platform.modal.answer = {"exception_type": "Exception", "error_message": "why"}
+        failed = client.post(WEBRTC_WORKER_PATH, json=request_payload())
+
+    assert started.status_code == 200
+    assert started.json()["sdp"] == "answer-sdp"
+    assert started.json()["type"] == "answer"
+    assert failed.status_code == 500
+    assert failed.json() == {"message": "WebRTC worker failed to start."}
+
+
+@pytest.mark.parametrize(
+    "other_routes",
+    [
+        {
+            "LEGACY_ROUTES_ENABLED": True,
+            "DISABLE_WORKFLOW_ENDPOINTS": False,
+            "ENABLE_BUILDER": True,
+            "ENABLE_STREAM_API": True,
+        },
+        {
+            "LEGACY_ROUTES_ENABLED": False,
+            "DISABLE_WORKFLOW_ENDPOINTS": True,
+            "ENABLE_BUILDER": False,
+            "ENABLE_STREAM_API": False,
+        },
+    ],
+    ids=["every-flag", "webrtc-worker-only"],
+)
+def test_webrtc_worker_refuses_an_invalid_body_under_any_flags(
+    webrtc_app, monkeypatch, other_routes
+):
+    from inference_server import configuration
+
+    monkeypatch.setattr(configuration, "MAX_BODY_BYTES", 64)
+    app, _ = webrtc_app(WEBRTC_WORKER_ENABLED=True, **other_routes)
+    client = TestClient(app, raise_server_exceptions=False)
+    oversized = b"x" * 65
+
+    declared = client.post(WEBRTC_WORKER_PATH, content=oversized)
+    streamed = client.post(WEBRTC_WORKER_PATH, content=iter([oversized]))
+    incomplete = client.post(WEBRTC_WORKER_PATH, json={})
+
+    for response in (declared, streamed):
+        assert response.status_code == 413
+        assert response.json() == {"message": "Request payload too large."}
+    assert incomplete.status_code == 422
+    assert [error["loc"] for error in incomplete.json()["detail"]] == [
+        ["body", "workflow_configuration"],
+        ["body", "webrtc_offer"],
+    ]

@@ -273,6 +273,20 @@ def test_stub_model_without_workspace_is_502(legacy_client, fake_stat, fake_plat
     assert fake_platform.calls == [("get", WORKSPACE_URL)]
 
 
+@pytest.mark.parametrize("payload", [None, ["ws"], "ws", 1])
+def test_stub_model_with_workspace_body_not_a_json_object_is_502(
+    legacy_client, fake_stat, fake_platform, payload
+):
+    fake_platform.workspace = (200, payload)
+    r = legacy_client(FakeGateway()).post(
+        "/infer/object_detection",
+        json={"model_id": "ds/0", "api_key": "k", "image": _image()},
+    )
+    assert r.status_code == 502
+    assert r.json()["message"] == REGISTRY_REQUEST_FAILED_MESSAGE
+    assert fake_platform.calls == [("get", WORKSPACE_URL)]
+
+
 @pytest.mark.asyncio
 async def test_resolve_stub_route_skips_registry_and_gateway(fake_stat, fake_platform):
     gw = FakeGateway()

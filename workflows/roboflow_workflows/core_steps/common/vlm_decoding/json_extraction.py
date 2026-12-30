@@ -29,12 +29,12 @@ def extract_json(
     Tries, in order: the first ```json block, the first fenced block with
     any tag, the text with stray fence lines removed, a sequence of
     top-level values (JSON Lines, ``{...}, {...}``, ``[...]\n[...]``,
-    tolerating one stray trailing ``]``), and the outermost ``[...]`` or
-    ``{...}`` substring. With ``salvage_truncated_detections`` the complete
-    ``{"label", "x_min", ...}`` objects of an answer truncated at
-    ``max_tokens`` are salvaged when all of that fails
-    (``extract_flat_object_entries``), matching the Muse fallback of the
-    deprecated ``vlm_as_detector`` block; classification must not opt in,
+    tolerating one stray trailing ``]``), a leading value followed by a note,
+    and the outermost ``[...]`` or ``{...}`` substring. With
+    ``salvage_truncated_detections`` the complete ``{"label", "x_min", ...}``
+    objects of an answer truncated at ``max_tokens`` are salvaged when all of
+    that fails (``extract_flat_object_entries``), matching the Muse fallback
+    of the deprecated ``vlm_as_detector`` block; classification must not opt in,
     because a salvaged box list is not a classification answer.
 
     Args:

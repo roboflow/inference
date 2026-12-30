@@ -1,5 +1,5 @@
 """
-Minimal sample using the SDK's WebRTC namespace to stream MJPEG frames
+Self-hosted sample using the SDK's WebRTC namespace to stream MJPEG frames
 to a running inference server with WebRTC worker enabled.
 
 Usage:
@@ -43,7 +43,7 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="MJPEG stream URL (e.g., http://camera.local/video)",
     )
-    p.add_argument("--api-url", default="https://serverless.roboflow.com")
+    p.add_argument("--api-url", default="http://localhost:9001")
     p.add_argument("--workspace-name", required=True)
     p.add_argument("--workflow-id", required=True)
     p.add_argument("--image-input-name", default="image")

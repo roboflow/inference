@@ -38,9 +38,13 @@ from inference.core.env import (
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET,
 )
+from inference.core.exceptions import RoboflowAPINotAuthorizedError
 from inference.core.interfaces.http.api_key_resolution import header_api_key
 from inference.core.logger import logger
-from inference.core.roboflow_api import build_roboflow_api_headers
+from inference.core.roboflow_api import (
+    assume_identity_authorised_workspace_db_id,
+    build_roboflow_api_headers,
+)
 from inference.core.version import __version__ as inference_version
 
 try:
@@ -92,6 +96,7 @@ from .payload_helpers import (
     SystemDetails,
     UsagePayload,
     merge_megapixel_buckets,
+    response_names_refused_credential,
     send_usage_payload,
     sha256_hash,
     zip_usage_payloads,
@@ -100,7 +105,11 @@ from .plan_details import PlanDetails
 from .redis_queue import RedisQueue
 from .sqlite_queue import SQLiteQueue
 from .stream_session import stream_session_id as stream_session_id_var
-from .utils import collect_func_params, ssl_verify_for_endpoint
+from .utils import (
+    collect_func_params,
+    internal_service_secret_headers,
+    ssl_verify_for_endpoint,
+)
 
 T = TypeVar("T")
 P = ParamSpec("P")
@@ -111,6 +120,23 @@ UNKNOWN_ERROR_TYPE = "unknown"
 ERROR_TYPE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 ERROR_STATUS_CODE_KEY = "error_status_code"
 ERROR_TYPE_KEY = "error_type"
+
+
+def _platform_refused_the_credential(error: Exception) -> bool:
+    # A 401 is not always about the key. A billing-restricted workspace gets a
+    # 401 "AccessException" from validateWorkspaceAccess (for example on the
+    # workflow specification fetch) for a key the platform accepted, and
+    # /usage/inference does not run that check, so its usage is deliverable.
+    # Only a 401 whose body names the credential counts. An error without a
+    # readable body (async client, or re-raised without its cause) is recorded
+    # as before.
+    response = getattr(error.__cause__, "response", None)
+    if response is None:
+        return False
+
+    credential_refused = response_names_refused_credential(response)
+
+    return credential_refused
 
 
 class UsageCollector:
@@ -802,6 +828,9 @@ class UsageCollector:
         if OFFLINE_MODE:
             return
         ssl_verify = ssl_verify_for_endpoint(self._settings.api_usage_endpoint_url)
+        secret_headers = internal_service_secret_headers(
+            self._settings.api_usage_endpoint_url
+        )
 
         hashes_to_api_keys = dict(a[::-1] for a in self._hashed_api_keys.items())
 
@@ -827,7 +856,9 @@ class UsageCollector:
                 api_usage_endpoint_url=self._settings.api_usage_endpoint_url,
                 hashes_to_api_keys=hashes_to_api_keys,
                 ssl_verify=ssl_verify,
-                extra_headers=build_roboflow_api_headers(),
+                extra_headers=build_roboflow_api_headers(
+                    explicit_headers=secret_headers
+                ),
             )
             if api_keys_hashes_failed:
                 logger.debug(
@@ -838,6 +869,10 @@ class UsageCollector:
                 if api_key_hash not in api_keys_hashes_failed:
                     del payload[api_key_hash]
             if payload:
+                # Rows queued by earlier versions can hold the API key.
+                for resource_payloads in payload.values():
+                    for resource_payload in resource_payloads.values():
+                        resource_payload.pop("api_key", None)
                 logger.debug("Enqueuing back unsent payload")
                 self._enqueue_payload(payload=payload)
 
@@ -1089,6 +1124,20 @@ class UsageCollector:
             error_details[ERROR_STATUS_CODE_KEY] = error_status_code
         return error_details
 
+    @staticmethod
+    def _credential_was_refused(error: Exception) -> bool:
+        # The platform answered 401 for the credential this call ran under.
+        # /usage/inference authenticates with that same credential, so a usage
+        # row recorded under it could never be accepted. Under assume-identity
+        # the 401 may be about the service token instead, so it is recorded.
+        if assume_identity_authorised_workspace_db_id.get() is not None:
+            return False
+        return any(
+            isinstance(candidate, RoboflowAPINotAuthorizedError)
+            and _platform_refused_the_credential(candidate)
+            for candidate in (error, getattr(error, "inner_error", None))
+        )
+
     @classmethod
     def _response_error(cls, response: Any) -> Optional[Dict[str, Any]]:
         status_code = getattr(response, "status_code", None)
@@ -1158,6 +1207,8 @@ class UsageCollector:
                         res = func(*args, **kwargs)
                     except Exception as exc:
                         t2 = time.time()
+                        if self._credential_was_refused(exc):
+                            raise
                         try:
                             self.record_usage(
                                 **self._extract_usage_params_from_func_kwargs(
@@ -1265,6 +1316,8 @@ class UsageCollector:
                         res = await func(*args, **kwargs)
                     except Exception as exc:
                         t2 = time.time()
+                        if self._credential_was_refused(exc):
+                            raise
                         try:
                             await self.async_record_usage(
                                 **self._extract_usage_params_from_func_kwargs(

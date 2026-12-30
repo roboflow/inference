@@ -1,5 +1,6 @@
 import copy
 import hashlib
+from contextlib import contextmanager
 from io import BytesIO
 from threading import RLock
 from time import perf_counter
@@ -69,6 +70,52 @@ if DEVICE is None:
 T = TypeVar("T")
 
 
+def _eject_sam3_leaked_bf16_autocast(sam3_model) -> None:
+    # sam3 Sam3TrackerPredictor.__init__ (sam3/model/sam3_tracking_predictor.py)
+    # enters a CUDA bfloat16 torch.autocast context and never exits it. Autocast
+    # state is per thread, so the server worker thread that loaded this model
+    # keeps bfloat16 autocast on for every later request it serves, and other
+    # models fail on it (Depth Anything V3: "expected scalar type Float but found
+    # BFloat16"). Exit it here, on the loading thread; the `set_image` and
+    # `predict_inst` calls below enter autocast in scoped `with` blocks. Same fix
+    # as inference_models models/sam3/sam3_torch.py.
+    inst_predictor = getattr(sam3_model, "inst_interactive_predictor", None)
+    if inst_predictor is None:
+        return
+    tracker = getattr(inst_predictor, "model", None)
+    ctx = getattr(tracker, "bf16_context", None)
+    if ctx is None:
+        return
+    try:
+        ctx.__exit__(None, None, None)
+    finally:
+        tracker.bf16_context = None
+
+
+@contextmanager
+def _restore_autocast_on_error():
+    # When the sam3 build raises after the tracker entered autocast, there is no
+    # model to take the leaked context from, so put this thread's autocast state
+    # back as it was, including a context that the caller has open.
+    enabled = torch.is_autocast_enabled("cuda")
+    dtype = torch.get_autocast_dtype("cuda")
+    cache_enabled = torch.is_autocast_cache_enabled()
+    nesting = torch.autocast_increment_nesting()
+    torch.autocast_decrement_nesting()
+    try:
+        yield
+    except BaseException:
+        torch.autocast_increment_nesting()
+        while torch.autocast_decrement_nesting() >= nesting:
+            pass
+        if nesting == 1:
+            torch.clear_autocast_cache()
+        torch.set_autocast_enabled("cuda", enabled)
+        torch.set_autocast_dtype("cuda", dtype)
+        torch.set_autocast_cache_enabled(cache_enabled)
+        raise
+
+
 class LogitsCacheType(TypedDict):
     logits: np.ndarray
     prompt_set: Sam2PromptSet
@@ -98,14 +145,16 @@ class Sam3ForInteractiveImageSegmentation(RoboflowCoreModel):
         checkpoint = self.cache_file("weights.pt")
         bpe_path = self.cache_file("bpe_simple_vocab_16e6.txt.gz")
 
-        self.sam_model = build_sam3_image_model(
-            bpe_path=bpe_path,
-            checkpoint_path=checkpoint,
-            device="cuda" if torch.cuda.is_available() else "cpu",
-            load_from_HF=False,
-            compile=False,
-            enable_inst_interactivity=True,
-        )
+        with _restore_autocast_on_error():
+            self.sam_model = build_sam3_image_model(
+                bpe_path=bpe_path,
+                checkpoint_path=checkpoint,
+                device="cuda" if torch.cuda.is_available() else "cpu",
+                load_from_HF=False,
+                compile=False,
+                enable_inst_interactivity=True,
+            )
+        _eject_sam3_leaked_bf16_autocast(self.sam_model)
         self.image_size = int(SAM3_IMAGE_SIZE)
         self.low_res_logits_cache_size = low_res_logits_cache_size
         self.embedding_cache_size = embedding_cache_size
@@ -325,14 +374,15 @@ class Sam3ForInteractiveImageSegmentation(RoboflowCoreModel):
             # set (_is_image_set=True) and its _predict() check, causing
             # "An image must be set with .set_image(...)".
             with self._state_lock:
-                masks, scores, low_resolution_logits = self.sam_model.predict_inst(
-                    embedding,
-                    mask_input=mask_input,
-                    multimask_output=multimask_output,
-                    return_logits=True,
-                    normalize_coords=True,
-                    **args,
-                )
+                with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    masks, scores, low_resolution_logits = self.sam_model.predict_inst(
+                        embedding,
+                        mask_input=mask_input,
+                        multimask_output=multimask_output,
+                        return_logits=True,
+                        normalize_coords=True,
+                        **args,
+                    )
             masks, scores, low_resolution_logits = choose_most_confident_sam_prediction(
                 masks=masks,
                 scores=scores,

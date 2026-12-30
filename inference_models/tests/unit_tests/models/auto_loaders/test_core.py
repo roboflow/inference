@@ -2645,6 +2645,163 @@ def test_initialize_model_accepts_dependency_refreshed_twice(
     )
 
 
+def test_find_cached_model_package_dir_accepts_parent_of_refreshed_dependency(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.7)
+
+        result = find_cached_model_package_dir(model_id="ws/twostage/1")
+
+    assert result == parent_dir
+
+
+def test_find_cached_model_package_dir_refuses_parent_of_wiped_and_rebuilt_dependency(
+    empty_local_dir: str,
+) -> None:
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", empty_local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=MagicMock()
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _, parent_dir = _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        result_before_rebuild = find_cached_model_package_dir(model_id="ws/twostage/1")
+        shutil.rmtree(dependency_dir)
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.7)
+
+        result = find_cached_model_package_dir(model_id="ws/twostage/1")
+
+    assert result_before_rebuild == parent_dir
+    assert "refreshed_from_manifest_hashes" not in _read_manifest(dependency_dir)
+    assert result is None
+
+
+def _load_parent_from_auto_load_cache(
+    local_dir: str,
+    wipe_dependency: bool,
+):
+    """Cache a parent and its dependency, change the dependency, load the parent."""
+    dependencies = [
+        ModelDependency(
+            name="detector", model_id="ws/detector/1", model_package_id="detpkg"
+        )
+    ]
+    entry_cache = MagicMock()
+    entry_cache.retrieve.return_value = AutoResolutionCacheEntry(
+        model_id="ws/twostage/1",
+        model_package_id="parentpkg",
+        resolved_files=[],
+        model_architecture="yolov8",
+        task_type="object-detection",
+        backend_type=BackendType.ONNX,
+        created_at=datetime.now(),
+        cache_model_id="ws/twostage/1",
+        canonical_model_id="ws/twostage/1",
+        trusted_source=True,
+        model_dependencies=dependencies,
+    )
+    model_access_manager = MagicMock()
+    model_access_manager.is_model_package_access_granted.return_value = True
+    model_class = MagicMock()
+    with mock.patch.object(
+        model_cache_paths, "INFERENCE_HOME", local_dir
+    ), mock.patch.object(
+        core, "download_files_to_directory", return_value={}
+    ), mock.patch.object(
+        core, "resolve_model_class", return_value=model_class
+    ):
+        _, dependency_dir = _load_package_with_dependency(
+            "ws/detector/1", "detpkg", confidence=0.3
+        )
+        _load_package_with_dependency(
+            "ws/twostage/1",
+            "parentpkg",
+            dependencies=dependencies,
+            dependencies_directories={"detector": dependency_dir},
+        )
+        if wipe_dependency:
+            shutil.rmtree(dependency_dir)
+        _load_package_with_dependency("ws/detector/1", "detpkg", confidence=0.7)
+
+        def load_dependency(**kwargs):
+            kwargs["point_model_directory"](dependency_dir)
+            return MagicMock()
+
+        with mock.patch.object(
+            core.AutoModel, "from_pretrained", side_effect=load_dependency
+        ):
+            result = attempt_loading_model_with_auto_load_cache(
+                use_auto_resolution_cache=True,
+                auto_resolution_cache=entry_cache,
+                auto_negotiation_hash="a" * 64,
+                model_access_manager=model_access_manager,
+                model_name_or_path="ws/twostage/1",
+                model_init_kwargs={},
+                api_key="api-key",
+                allow_loading_dependency_models=True,
+                forwarded_kwargs_values={},
+            )
+
+    return result, model_class, entry_cache
+
+
+def test_auto_load_cache_accepts_parent_of_refreshed_dependency(
+    empty_local_dir: str,
+) -> None:
+    result, model_class, entry_cache = _load_parent_from_auto_load_cache(
+        local_dir=empty_local_dir, wipe_dependency=False
+    )
+
+    assert result is model_class.from_pretrained.return_value
+    entry_cache.invalidate.assert_not_called()
+
+
+def test_auto_load_cache_refuses_parent_of_wiped_and_rebuilt_dependency(
+    empty_local_dir: str,
+) -> None:
+    result, _, entry_cache = _load_parent_from_auto_load_cache(
+        local_dir=empty_local_dir, wipe_dependency=True
+    )
+
+    assert result is None
+    entry_cache.invalidate.assert_called_once_with(auto_negotiation_hash="a" * 64)
+
+
 def test_dump_model_config_publishing_anew_drops_refresh_history(
     empty_local_dir: str,
 ) -> None:

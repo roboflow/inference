@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import wraps
+from threading import Event
 from typing import (
     Any,
     Callable,
@@ -25,7 +26,12 @@ from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
 )
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB, _native_obb_to_sv
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    _move_native_obb_perspective_transform_to_root,
+    _native_obb_to_sv,
+    copy_native_source_projection,
+)
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
@@ -366,9 +372,15 @@ def attach_parents_coordinates_to_sv_detections(
     detections: sv.Detections,
     image: WorkflowImageData,
 ) -> sv.Detections:
+    if detections.metadata.get(NATIVE_OBB):
+        copy_native_source_projection(detections.metadata, image)
+        root = image.projected_root_metadata
+    else:
+        root = image.workflow_root_ancestor_metadata
+
     detections = attach_parent_coordinates_to_detections(
         detections=detections,
-        parent_metadata=image.workflow_root_ancestor_metadata,
+        parent_metadata=root,
         parent_id_key=ROOT_PARENT_ID_KEY,
         coordinates_key=ROOT_PARENT_COORDINATES_KEY,
         dimensions_key=ROOT_PARENT_DIMENSIONS_KEY,
@@ -465,6 +477,18 @@ def sv_detections_to_root_coordinates(
     if len(detections_copy) == 0:
         root_dimensions = detections_copy.metadata.get(ROOT_PARENT_DIMENSIONS_KEY)
         if root_dimensions is not None:
+            if detections_copy.metadata.get(NATIVE_OBB):
+                shift_x, shift_y = detections_copy.metadata.get(
+                    ROOT_PARENT_COORDINATES_KEY, (0, 0)
+                )
+                _move_native_obb_perspective_transform_to_root(
+                    detections_copy.metadata,
+                    shift_x=shift_x,
+                    shift_y=shift_y,
+                    root_scale=detections_copy.metadata.get(
+                        SCALING_RELATIVE_TO_ROOT_PARENT_KEY, 1.0
+                    ),
+                )
             detections_copy.metadata.update(
                 {
                     IMAGE_DIMENSIONS_KEY: list(root_dimensions),
@@ -490,11 +514,12 @@ def sv_detections_to_root_coordinates(
             f"the following metadata registered: {list(detections_copy.data.keys())}"
         )
         return detections_copy
+    root_scale = 1.0
     if SCALING_RELATIVE_TO_ROOT_PARENT_KEY in detections_copy.data:
-        scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
+        root_scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
         detections_copy = scale_sv_detections(
             detections=detections,
-            scale=1 / scale,
+            scale=1 / root_scale,
         )
     detections_copy[SCALING_RELATIVE_TO_PARENT_KEY] = np.array(
         [1.0] * len(detections_copy)
@@ -515,6 +540,12 @@ def sv_detections_to_root_coordinates(
         )
     root_parent_id = detections_copy[ROOT_PARENT_ID_KEY][0]
     shift_x, shift_y = detections_copy[ROOT_PARENT_COORDINATES_KEY][0]
+    _move_native_obb_perspective_transform_to_root(
+        detections_copy.metadata,
+        shift_x=shift_x,
+        shift_y=shift_y,
+        root_scale=root_scale,
+    )
     detections_copy.xyxy += [shift_x, shift_y, shift_x, shift_y]
     if keypoints_key in detections_copy.data:
         for keypoints in detections_copy[keypoints_key]:
@@ -911,10 +942,60 @@ def post_process_ocr_result(
     return predictions
 
 
-def run_in_parallel(tasks: List[Callable[[], T]], max_workers: int = 1) -> List[T]:
+def run_in_parallel(
+    tasks: List[Callable[[], T]],
+    max_workers: int = 1,
+    *,
+    stop_on_first_failure: bool = False,
+) -> List[T]:
+    """Run tasks in a thread pool and return their results in task order.
+
+    When tasks fail, the exception of the first failed task in task order is
+    raised, after the tasks that already started have finished.
+
+    Args:
+        tasks: Callables to run. Each one sees a snapshot of the caller's context.
+        max_workers: Maximum number of tasks running at the same time.
+        stop_on_first_failure: If True, tasks still queued when any task fails are
+            never started. Tasks already running are not interrupted.
+
+    Returns:
+        Results of all tasks, in the order of ``tasks``.
+    """
+    if stop_on_first_failure:
+        tasks = _skip_tasks_after_first_failure(tasks)
+
     tasks = [wrap_with_context_snapshot(task) for task in tasks]
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         return list(executor.map(lambda f: f(), tasks))
+
+
+def _skip_tasks_after_first_failure(
+    tasks: List[Callable[[], T]],
+) -> List[Callable[[], Optional[T]]]:
+    """Make tasks return None without running once any of them has failed.
+
+    The failure is recorded in the worker thread: cancelling futures from the
+    calling thread is too late, as the worker takes the next queued task at once.
+    The None never reaches the caller of ``run_in_parallel``, because the failure
+    that caused it is raised instead of returning results.
+    """
+    failed = Event()
+
+    def guard(task: Callable[[], T]) -> Callable[[], Optional[T]]:
+        def run() -> Optional[T]:
+            if failed.is_set():
+                return None
+
+            try:
+                return task()
+            except BaseException:
+                failed.set()
+                raise
+
+        return run
+
+    return [guard(task) for task in tasks]
 
 
 DETECTION_MAX_EDGE_PIXELS = 2048

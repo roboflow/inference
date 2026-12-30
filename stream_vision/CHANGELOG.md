@@ -20,6 +20,14 @@ This is the canonical changelog for the `streamvision` package.
   stream manager and serialize buffered results on consumption. Video sources
   accept optional host controls for camera creation and frame pacing.
 
+## `0.2.5`
+
+### Fixed
+
+- The video track of a WebRTC session shows single-channel images, such as the output of
+  the Convert Grayscale, Threshold and Morphological Transformation blocks. It accepted
+  only three-channel images, so the session connected and showed no frame.
+
 ## `0.2.4`
 
 ### Changed

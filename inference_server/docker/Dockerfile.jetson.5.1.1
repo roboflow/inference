@@ -14,7 +14,7 @@
 # our three packages WITHOUT torch/onnx extras so the baked torch is not clobbered
 # (torch==2.4.1 already satisfies inference-models' torch>=2.0,<3.0).
 
-FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental AS jetson-tensor-bridge-builder
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.5 AS jetson-tensor-bridge-builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -36,7 +36,7 @@ RUN chmod +x \
     verify_jetson_tensor_bridge && \
     du -sh /opt/roboflow/lib
 
-FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.4-experimental
+FROM roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-v0.0.5
 
 COPY --from=jetson-tensor-bridge-builder /opt/roboflow/lib /opt/roboflow/lib
 

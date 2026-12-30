@@ -1,0 +1,27 @@
+Backport of microsoft/onnxruntime#28344 (merge commit
+d11354992bbd78999dcce356a6f41157d2143c12) onto v1.21.1. Fixes
+microsoft/onnxruntime#24092: CPUIDInfo::ArmLinuxInit() sizes its per-core
+vectors by the core count but indexes them by Linux CPU id, so a CPU id at or
+above the core count writes past the end of the heap buffer. On a Jetson Orin
+NX with only 4 of 8 cores online (nvpmodel 10 W / 15 W) this corrupts the heap
+while onnxruntime loads, and the process later aborts with
+"free(): invalid pointer" or "corrupted size vs. prev_size".
+
+Only the cpuid_info.cc hunk is taken. The upstream cpuid_info_vendor.cc and
+test hunks change code that v1.21.1 does not have.
+
+diff --git a/onnxruntime/core/common/cpuid_info.cc b/onnxruntime/core/common/cpuid_info.cc
+index 04172e4..0a215ed 100644
+--- a/onnxruntime/core/common/cpuid_info.cc
++++ b/onnxruntime/core/common/cpuid_info.cc
+@@ -171,6 +171,10 @@ void CPUIDInfo::ArmLinuxInit() {
+         continue;
+       }
+       auto coreid = proc->linux_id;
++      if (coreid < 0 || static_cast<size_t>(coreid) >= core_uarchs_.size()) {
++        continue;
++      }
++
+       auto uarch = corep->uarch;
+       core_uarchs_[coreid] = uarch;
+       if (uarch == cpuinfo_uarch_cortex_a53 || uarch == cpuinfo_uarch_cortex_a55r0 ||

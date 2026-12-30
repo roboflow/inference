@@ -212,6 +212,64 @@ def model_call_server_error_status(error: BaseException) -> Optional[int]:
     return 500
 
 
+# A request middleware checks the API key before any route runs, so the route
+# handlers below never see a Roboflow API error raised by that check.
+API_KEY_CHECK_FAILED_ERRORS = (
+    MalformedRoboflowAPIResponseError,
+    RoboflowAPIUnsuccessfulRequestError,
+    RoboflowAPIConnectionError,
+    RoboflowAPITimeoutError,
+)
+API_KEY_CHECK_RETRY_AFTER_SECONDS = 5
+
+
+def api_key_check_failed_response(error: Exception) -> Optional[JSONResponse]:
+    """Answer a request whose API key could not be checked.
+
+    The status and body are the ones the route handlers below give for the
+    same Roboflow API error, so a client sees one contract. Retry-After is
+    added: the check failed on a fault of the Roboflow API, not of the request.
+    Returns None for an error that refuses the key or its workspace (401, 402,
+    403, 404, 423): those keep their current handling.
+    """
+    if isinstance(
+        error,
+        (
+            RoboflowAPINotAuthorizedError,
+            PaymentRequiredError,
+            RoboflowAPIForbiddenError,
+            RoboflowAPINotNotFoundError,
+            RoboflowAPIUsagePausedError,
+        ),
+    ):
+        return None
+    if isinstance(
+        error,
+        (MalformedRoboflowAPIResponseError, RoboflowAPIUnsuccessfulRequestError),
+    ):
+        status_code = 502
+        message = "Internal error. Request to Roboflow API failed."
+    elif isinstance(error, RoboflowAPIConnectionError):
+        status_code = 503
+        message = "Internal error. Could not connect to Roboflow API."
+    elif isinstance(error, RoboflowAPITimeoutError):
+        status_code = 504
+        message = "Timeout when attempting to connect to Roboflow API."
+    else:
+        return None
+    # Type and upstream status only: the error text can hold the request URL.
+    logger.warning(
+        "API key check failed: %s (upstream status: %s)",
+        type(error).__name__,
+        getattr(error.__cause__, "status", None),
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content={"message": message},
+        headers={"Retry-After": str(API_KEY_CHECK_RETRY_AFTER_SECONDS)},
+    )
+
+
 def with_route_exceptions(route):
     """
     A decorator that wraps a FastAPI route to handle specific exceptions. If an exception

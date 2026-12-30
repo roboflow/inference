@@ -5,8 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import fastapi
 import pytest
 from fastapi import FastAPI
+from packaging.version import Version
 from starlette.status import (
     HTTP_200_OK,
     HTTP_201_CREATED,
@@ -14,6 +16,7 @@ from starlette.status import (
     HTTP_400_BAD_REQUEST,
     HTTP_403_FORBIDDEN,
     HTTP_404_NOT_FOUND,
+    HTTP_405_METHOD_NOT_ALLOWED,
     HTTP_500_INTERNAL_SERVER_ERROR,
 )
 from starlette.testclient import TestClient
@@ -347,9 +350,17 @@ def test_get_probes_builder_availability_when_mounted(builder_app):
     assert "text/html" in response.headers["content-type"]
 
 
-def test_head_does_not_reliably_report_builder_availability(builder_app):
+def test_head_answer_depends_on_the_fastapi_version(builder_app):
+    # FastAPI before 0.170 rejects HEAD on a GET-only route with 405; from 0.170
+    # on, HEAD is answered like GET, without a body. The legacy server pins
+    # FastAPI below 0.142 and still answers 405, so the landing page, which both
+    # servers serve, has to keep probing /build with GET (see page.tsx).
     client = TestClient(builder_app)
 
     response = client.head("/build")
 
-    assert response.status_code != HTTP_200_OK
+    if Version(fastapi.__version__) >= Version("0.170.0"):
+        assert response.status_code == HTTP_200_OK
+        assert response.content == b""
+    else:
+        assert response.status_code == HTTP_405_METHOD_NOT_ALLOWED

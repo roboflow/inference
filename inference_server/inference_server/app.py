@@ -96,11 +96,15 @@ else:
 _WORKFLOWS_ROUTES_ENABLED = (
     _workflows_host is not None and not _cfg.DISABLE_WORKFLOW_ENDPOINTS
 )
+_WEBRTC_WORKER_ROUTES_ENABLED = (
+    _cfg.WEBRTC_WORKER_ENABLED and _workflows_host is not None
+)
 _LEGACY_ERROR_HANDLING_ENABLED = (
     _cfg.LEGACY_ROUTES_ENABLED
     or _WORKFLOWS_ROUTES_ENABLED
     or _cfg.ENABLE_BUILDER
     or _cfg.ENABLE_STREAM_API
+    or _WEBRTC_WORKER_ROUTES_ENABLED
 )
 
 # ---------------------------------------------------------------------------
@@ -435,7 +439,28 @@ def _ensure_offline_mode_is_supported() -> None:
         )
 
 
+def _ensure_webrtc_worker_switches_are_supported() -> None:
+    if not _WEBRTC_WORKER_ROUTES_ENABLED:
+        return None
+
+    enabled_switches = [
+        name
+        for name in (
+            "WEBRTC_MODAL_USAGE_QUOTA_ENABLED",
+            "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED",
+            "WEBRTC_MODAL_ENFORCE_REGION",
+        )
+        if getattr(_cfg, name)
+    ]
+    if enabled_switches:
+        raise RuntimeError(
+            f"{', '.join(enabled_switches)}: feature not supported by this server. "
+            "Disable it or restart without WEBRTC_WORKER_ENABLED."
+        )
+
+
 _ensure_offline_mode_is_supported()
+_ensure_webrtc_worker_switches_are_supported()
 
 app = FastAPI(
     title="Roboflow Inference Server",
@@ -752,6 +777,14 @@ if _cfg.ENABLE_STREAM_API:
     from inference_server.streams.router import include_streams_router
 
     include_streams_router(app)
+
+if _WEBRTC_WORKER_ROUTES_ENABLED:
+    from inference_server.streams.configuration import install_streams_configuration
+
+    install_streams_configuration()
+    from inference_server.webrtc_worker.router import include_webrtc_worker_router
+
+    include_webrtc_worker_router(app)
 
 if _cfg.LEGACY_ROUTES_ENABLED:
     include_legacy_catch_all(app)

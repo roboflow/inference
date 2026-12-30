@@ -90,5 +90,6 @@ jobs:
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/work:ro" -w /work inference-image-tags-tests \
             python -m pytest --confcutdir=tests/inference/unit_tests/deployment -o addopts= \
             .github/scripts/test_image_release_tags.py \
+            .github/scripts/test_promote_docker_tags.py \
             tests/inference/unit_tests/deployment/test_determine_tags_security.py \
             tests/inference/unit_tests/deployment/test_workflow_input_security.py -q

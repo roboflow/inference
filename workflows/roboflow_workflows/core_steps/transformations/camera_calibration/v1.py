@@ -277,6 +277,7 @@ def remove_distortions(
         return WorkflowImageData.copy_and_replace(
             origin_image_data=image,
             numpy_image=dst,
+            source_projection_unavailable=True,
         )
 
     cameraMatrix = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=np.float32)
@@ -301,4 +302,5 @@ def remove_distortions(
     return WorkflowImageData.copy_and_replace(
         origin_image_data=image,
         numpy_image=dst,
+        source_projection_unavailable=True,
     )

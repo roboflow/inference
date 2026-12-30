@@ -223,6 +223,16 @@ def test_get_workspace_rejects_an_empty_or_malformed_workspace(payload) -> None:
             _RecordingPlatformClient().get_roboflow_workspace(api_key="my-key")
 
 
+@pytest.mark.parametrize("body", [b"null", b'["ws"]', b'"ws"', b"1"])
+def test_get_workspace_rejects_a_body_that_is_not_a_json_object(body) -> None:
+    response = _response()
+    response._content = body
+
+    with mock.patch.object(host.requests, "get", return_value=response):
+        with pytest.raises(host.MalformedRoboflowAPIResponseError):
+            _RecordingPlatformClient().get_roboflow_workspace(api_key="my-key")
+
+
 def test_get_workspace_is_cached_per_api_key() -> None:
     client = _RecordingPlatformClient()
 

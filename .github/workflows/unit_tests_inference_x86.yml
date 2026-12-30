@@ -76,7 +76,7 @@ jobs:
           pip install --no-deps ./inference_server
       - name: Docker build script regression tests
         timeout-minutes: 2
-        run: python -m pytest tests/docker/test_build_opencv.py tests/docker/test_verify_no_orjson.py -q
+        run: python -m pytest tests/docker/test_build_opencv.py tests/docker/test_verify_no_orjson.py tests/docker/test_apply_source_patches.py -q
       - name: 🏗️ Build and install roboflow-workflows and streamvision wheels
         run: |
           make create_workflows_wheel create_streamvision_wheel

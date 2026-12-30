@@ -148,13 +148,18 @@ class DetectionsCombineBlockV1(WorkflowBlock):
         class_heading = merge_native_semantics(prediction_one, prediction_two)
         if class_heading is not None:
             from roboflow_workflows.core_steps.common.oriented import (
+                _combined_native_header,
                 _native_obb_in_frame,
                 _native_obb_to_sv,
             )
 
             prediction_one = _native_obb_to_sv(prediction_one)
             prediction_two = _native_obb_to_sv(prediction_two)
-            header = {**prediction_one.metadata, "class_heading": class_heading}
+            header = _combined_native_header(
+                prediction_one.metadata,
+                prediction_two.metadata,
+                class_heading=class_heading,
+            )
             result = prediction_one[:0]
             if len(prediction_one) or len(prediction_two):
                 result = sv.Detections.merge(

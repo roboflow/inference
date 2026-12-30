@@ -41,9 +41,10 @@ class _FakeSam3VideoProcessor:
     """Only the real ``Sam3VideoProcessor`` surface: ``__call__``,
     ``add_text_prompt``, ``init_video_session``, ``postprocess_outputs``."""
 
-    def __init__(self):
+    def __init__(self, outputs: Optional[dict] = None):
         self.sessions_created = 0
         self.last_init_kwargs: Optional[dict] = None
+        self._outputs = outputs
 
     def __call__(self, images, device=None, return_tensors="pt"):
         height, width = images.shape[:2]
@@ -65,6 +66,9 @@ class _FakeSam3VideoProcessor:
     def postprocess_outputs(
         self, inference_session, model_outputs, original_sizes=None
     ):
+        if self._outputs is not None:
+            return self._outputs
+
         height, width = original_sizes[0]
         # One object per registered prompt; a second object appears for
         # the first prompt once the session has seen more than one frame
@@ -93,8 +97,8 @@ class _FakeSam3VideoModel:
         return object()  # opaque — consumed only by postprocess_outputs
 
 
-def _build_model():
-    processor = _FakeSam3VideoProcessor()
+def _build_model(outputs: Optional[dict] = None):
+    processor = _FakeSam3VideoProcessor(outputs=outputs)
     sam3 = SAM3Video(
         model=_FakeSam3VideoModel(),
         processor=processor,
@@ -209,6 +213,52 @@ def test_prompt_accepts_torch_tensor_frame():
     frame = torch.zeros(32, 48, 3, dtype=torch.uint8)
     result = sam3.prompt(image=frame, text="person")
     assert result.masks.shape == (1, 32, 48)
+
+
+def test_specks_are_left_out_of_the_mask_and_the_box():
+    player = np.zeros((120, 160), dtype=bool)
+    player[40:80, 100:130] = True
+    with_specks = player.copy()
+    with_specks[2, 0:3] = True
+    with_specks[110, 5] = True
+    sam3, _ = _build_model(
+        outputs={
+            "object_ids": torch.tensor([4, 7]),
+            "scores": torch.tensor([0.9, 0.8]),
+            "boxes": torch.tensor(
+                [[0.0, 2.0, 129.0, 110.0], [100.0, 40.0, 129.0, 79.0]]
+            ),
+            "masks": torch.from_numpy(np.stack([with_specks, player])),
+            "prompt_to_obj_ids": {"player": [4, 7]},
+        }
+    )
+
+    result = sam3.prompt(image=_frame(height=120, width=160), text="player")
+
+    assert np.array_equal(result.masks, np.stack([player, player]))
+    assert result.boxes.dtype == np.float32
+    assert result.boxes.tolist() == [[100.0, 40.0, 129.0, 79.0]] * 2
+    assert result.object_ids.tolist() == [4, 7]
+
+
+def test_box_is_measured_around_the_mask_that_is_returned():
+    # The processor measures its boxes first and then gives every pixel that two
+    # objects share to one of them, which can leave the other with a smaller mask.
+    masks = np.zeros((2, 32, 48), dtype=bool)
+    masks[0, 4:20, 4:12] = True
+    sam3, _ = _build_model(
+        outputs={
+            "object_ids": torch.tensor([0, 1]),
+            "scores": torch.tensor([0.9, 0.8]),
+            "boxes": torch.tensor([[4.0, 4.0, 30.0, 19.0], [4.0, 4.0, 11.0, 19.0]]),
+            "masks": torch.from_numpy(masks),
+            "prompt_to_obj_ids": {"player": [0, 1]},
+        }
+    )
+
+    result = sam3.prompt(image=_frame(), text="player")
+
+    assert result.boxes.tolist() == [[4.0, 4.0, 11.0, 19.0], [0.0, 0.0, 0.0, 0.0]]
 
 
 @pytest.mark.parametrize(

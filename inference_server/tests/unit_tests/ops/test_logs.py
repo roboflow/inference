@@ -389,6 +389,7 @@ _URL_SAMPLES = [
     "{'url': 'https://h/p?api_key=SECRET'}",
     "a-b.c+d://x/y a://b://c",
     "://h/x a1://h 9://h",
+    "https://u:p@h and a1://u:p@h/ and https://h",
 ]
 
 
@@ -414,7 +415,7 @@ def test_url_redaction_keeps_text_before_the_scheme(text):
     def _unanchored_redaction(match):
         rest = match.group(2)
         authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-        if rest in (authority, authority + "/"):
+        if "@" not in authority and rest in (authority, authority + "/"):
             return match.group(0)
         host = re.sub(r":\d*$", "", authority.rpartition("@")[2])
         return f"{match.group(1)}://{host}/***"

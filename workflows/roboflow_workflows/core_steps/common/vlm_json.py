@@ -7,6 +7,9 @@ ANY_MARKDOWN_BLOCK_PATTERN = re.compile(r"```[a-zA-Z0-9_+-]*[ \t]*\r?\n?([\s\S]*
 FENCE_LINE_PATTERN = re.compile(r"^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*$", flags=re.MULTILINE)
 SEQUENCE_SEPARATOR_PATTERN = re.compile(r"^[\s,]*$")
 SEQUENCE_TAIL_PATTERN = re.compile(r"^[\s,]*\]?[\s,]*$")
+# Matches any `{`, or a `[` whose next non-space character is `[`, `]`, `{` or `"`.
+# Bare coordinates such as `[94, 245, 638, 773]` don't match.
+POSSIBLE_PAYLOAD_PATTERN = re.compile(r"\{|\[\s*[\[\]{\"]")
 CLASS_ENTRY_LABEL_KEYS = ("class", "class_name", "label")
 
 JsonPayload = Union[dict, list]
@@ -18,7 +21,8 @@ def extract_json_payload(raw: Optional[str]) -> Tuple[bool, JsonPayload]:
     Tries, in order: the first ```json block, the first fenced block with any
     tag, the text with stray fence lines removed, a sequence of top-level
     values (JSON Lines / `{...}, {...}` / `[...]\\n[...]`, tolerating one
-    stray trailing `]`), and the outermost [...] or {...} substring.
+    stray trailing `]`), a leading value followed by a note, and the outermost
+    [...] or {...} substring.
     """
     if not isinstance(raw, str):
         return True, {}
@@ -30,6 +34,9 @@ def extract_json_payload(raw: Optional[str]) -> Tuple[bool, JsonPayload]:
     sequence = _parse_value_sequence(stripped)
     if sequence is not None:
         return False, sequence
+    payload = _parse_value_before_note(stripped)
+    if payload is not None:
+        return False, payload
     for opening, closing in (("[", "]"), ("{", "}")):
         payload = _parse_outermost(stripped, opening=opening, closing=closing)
         if payload is not None:
@@ -118,6 +125,31 @@ def _parse_value_sequence(content: str) -> Optional[list]:
     if not values_found or not SEQUENCE_TAIL_PATTERN.match(content[index:]):
         return None
     return entries
+
+
+def _parse_value_before_note(content: str) -> Optional[JsonPayload]:
+    """Return the leading JSON value when a note with brackets follows it.
+
+    The value must be a dict or a list of dicts (or empty), and the note must
+    hold nothing that looks like another answer (``POSSIBLE_PAYLOAD_PATTERN``).
+    Returns None otherwise, and when the note has no brackets: the outermost
+    substring attempt handles that, and unwraps ``{"objects": [...]}``.
+    """
+    content = content.lstrip()
+    if not content.startswith(("[", "{")):
+        return None
+    try:
+        value, end = json.JSONDecoder().raw_decode(content)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(value, list) and not all(isinstance(entry, dict) for entry in value):
+        return None
+    note = content[end:]
+    if "[" not in note and "]" not in note:
+        return None
+    if POSSIBLE_PAYLOAD_PATTERN.search(note):
+        return None
+    return value
 
 
 def _find_value_start(content: str, index: int) -> int:

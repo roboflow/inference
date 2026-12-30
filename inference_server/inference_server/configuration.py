@@ -610,6 +610,42 @@ WEBRTC_REALTIME_PROCESSING = get_boolean_from_env(
     "WEBRTC_REALTIME_PROCESSING", default=True
 )
 
+# ── WebRTC workers on Modal (webrtc_worker/) ──────────────────────────────
+WEBRTC_WORKER_ENABLED = get_boolean_from_env("WEBRTC_WORKER_ENABLED", default=False)
+WEBRTC_MODAL_TOKEN_ID = os.environ.get("WEBRTC_MODAL_TOKEN_ID")
+if WEBRTC_MODAL_TOKEN_ID is not None:
+    WEBRTC_MODAL_TOKEN_ID = WEBRTC_MODAL_TOKEN_ID.strip("\"'")
+WEBRTC_MODAL_TOKEN_SECRET = os.environ.get("WEBRTC_MODAL_TOKEN_SECRET")
+if WEBRTC_MODAL_TOKEN_SECRET is not None:
+    WEBRTC_MODAL_TOKEN_SECRET = WEBRTC_MODAL_TOKEN_SECRET.strip("\"'")
+if OFFLINE_MODE:
+    WEBRTC_MODAL_TOKEN_ID = None
+    WEBRTC_MODAL_TOKEN_SECRET = None
+WEBRTC_MODAL_APP_NAME = os.environ.get(
+    "WEBRTC_MODAL_APP_NAME",
+    f"inference-webrtc-{os.environ.get('PROJECT', 'roboflow-platform')}",
+)
+WEBRTC_MODAL_RESPONSE_TIMEOUT = get_integer_from_env(
+    "WEBRTC_MODAL_RESPONSE_TIMEOUT", default=60
+)
+WEBRTC_MODAL_FUNCTION_TIME_LIMIT = get_integer_from_env(
+    "WEBRTC_MODAL_FUNCTION_TIME_LIMIT", default=3600
+)
+WEBRTC_MODAL_FUNCTION_MAX_TIME_LIMIT = get_integer_from_env(
+    "WEBRTC_MODAL_FUNCTION_MAX_TIME_LIMIT", default=604800
+)
+WEBRTC_MODAL_PRELOAD_HF_IDS = os.environ.get("WEBRTC_MODAL_PRELOAD_HF_IDS")
+WEBRTC_MODAL_PRELOAD_MODELS = os.environ.get("WEBRTC_MODAL_PRELOAD_MODELS")
+WEBRTC_MODAL_USAGE_QUOTA_ENABLED = get_boolean_from_env(
+    "WEBRTC_MODAL_USAGE_QUOTA_ENABLED", default=False
+)
+WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED = get_boolean_from_env(
+    "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", default=False
+)
+WEBRTC_MODAL_ENFORCE_REGION = get_boolean_from_env(
+    "WEBRTC_MODAL_ENFORCE_REGION", default=False
+)
+
 # ── Workflows: enterprise blocks and MQTT broker policy (workflows/host.py) ─
 LOAD_ENTERPRISE_BLOCKS = get_boolean_from_env("LOAD_ENTERPRISE_BLOCKS", default=False)
 MQTT_WORKFLOWS_BLOCKS_ALLOW_USER_PROVIDED_HOST = get_boolean_from_env(
@@ -738,7 +774,7 @@ METRICS_API_KEY = os.environ.get("ROBOFLOW_API_KEY") or os.environ.get("API_KEY"
 METRICS_COLLECTOR_BASE_URL = os.environ.get("METRICS_COLLECTOR_BASE_URL", API_BASE_URL)
 TELEMETRY_API_USAGE_ENDPOINT_URL = os.environ.get(
     _telemetry_env_name("TELEMETRY_API_USAGE_ENDPOINT_URL"),
-    f"{METRICS_COLLECTOR_BASE_URL}/usage/inference",
+    f"{METRICS_COLLECTOR_BASE_URL.rstrip('/')}/usage/inference",
 )
 TELEMETRY_FLUSH_INTERVAL = min(
     max(

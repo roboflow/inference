@@ -2062,6 +2062,151 @@ def test_onnx_package_matches_runtime_environment_when_unknown_onnx_version_spot
     assert reason is not None
 
 
+def test_onnx_package_matches_runtime_environment_when_onnxruntime_newer_than_newest_known_version_and_opset_supported_by_newest_known_version() -> (
+    None
+):
+    # given
+    model_package = ModelPackageMetadata(
+        package_id="my-package-id-1",
+        backend=BackendType.ONNX,
+        quantization=Quantization.FP32,
+        onnx_package_details=ONNXPackageDetails(opset=23),
+        package_artefacts=[],
+    )
+    runtime_x_ray = RuntimeXRayResult(
+        gpu_available=True,
+        gpu_devices=["tesla-t4"],
+        gpu_devices_cc=[Version("7.5")],
+        driver_version=Version("510.0.4"),
+        cuda_version=Version("12.6"),
+        trt_version=Version("10.5.1.11"),
+        jetson_type=None,
+        l4t_version=None,
+        os_version="ubuntu-20.04",
+        torch_available=False,
+        torch_version=None,
+        torchvision_version=None,
+        onnxruntime_version=Version("1.26.0"),
+        available_onnx_execution_providers={
+            "CPUExecutionProvider",
+            "TensorRTExecutionProvider",
+            "CUDAExecutionProvider",
+        },
+        hf_transformers_available=False,
+        trt_python_package_available=True,
+    )
+
+    # when
+    result, reason = onnx_package_matches_runtime_environment(
+        model_package=model_package,
+        runtime_x_ray=runtime_x_ray,
+        onnx_execution_providers=["CUDAExecutionProvider", "TensorRTExecutionProvider"],
+    )
+
+    # then
+    assert result is True
+    assert reason is None
+
+
+def test_onnx_package_matches_runtime_environment_when_onnxruntime_newer_than_newest_known_version_and_opset_above_newest_known_version() -> (
+    None
+):
+    # given
+    model_package = ModelPackageMetadata(
+        package_id="my-package-id-1",
+        backend=BackendType.ONNX,
+        quantization=Quantization.FP32,
+        onnx_package_details=ONNXPackageDetails(opset=24),
+        package_artefacts=[],
+    )
+    runtime_x_ray = RuntimeXRayResult(
+        gpu_available=True,
+        gpu_devices=["tesla-t4"],
+        gpu_devices_cc=[Version("7.5")],
+        driver_version=Version("510.0.4"),
+        cuda_version=Version("12.6"),
+        trt_version=Version("10.5.1.11"),
+        jetson_type=None,
+        l4t_version=None,
+        os_version="ubuntu-20.04",
+        torch_available=False,
+        torch_version=None,
+        torchvision_version=None,
+        onnxruntime_version=Version("1.26.0"),
+        available_onnx_execution_providers={
+            "CPUExecutionProvider",
+            "TensorRTExecutionProvider",
+            "CUDAExecutionProvider",
+        },
+        hf_transformers_available=False,
+        trt_python_package_available=True,
+    )
+
+    # when
+    result, reason = onnx_package_matches_runtime_environment(
+        model_package=model_package,
+        runtime_x_ray=runtime_x_ray,
+        onnx_execution_providers=["CUDAExecutionProvider", "TensorRTExecutionProvider"],
+    )
+
+    # then
+    assert result is False
+    assert reason is not None
+
+
+@pytest.mark.parametrize(
+    "onnxruntime_version, opset, expected_result",
+    [
+        ("1.22.0", 22, True),
+        ("1.22.0", 23, False),
+        ("1.23.0", 23, True),
+        ("1.23.0", 24, False),
+        ("1.26.0", 23, True),
+        ("1.26.0", 24, False),
+    ],
+)
+def test_onnx_package_matches_runtime_environment_at_opset_limit_of_onnxruntime(
+    onnxruntime_version: str, opset: int, expected_result: bool
+) -> None:
+    # given
+    model_package = ModelPackageMetadata(
+        package_id="my-package-id-1",
+        backend=BackendType.ONNX,
+        quantization=Quantization.FP32,
+        onnx_package_details=ONNXPackageDetails(opset=opset),
+        package_artefacts=[],
+    )
+    runtime_x_ray = RuntimeXRayResult(
+        gpu_available=False,
+        gpu_devices=[],
+        gpu_devices_cc=[],
+        driver_version=None,
+        cuda_version=None,
+        trt_version=None,
+        jetson_type=None,
+        l4t_version=None,
+        os_version="ubuntu-20.04",
+        torch_available=False,
+        torch_version=None,
+        torchvision_version=None,
+        onnxruntime_version=Version(onnxruntime_version),
+        available_onnx_execution_providers={"CPUExecutionProvider"},
+        hf_transformers_available=False,
+        trt_python_package_available=False,
+    )
+
+    # when
+    result, reason = onnx_package_matches_runtime_environment(
+        model_package=model_package,
+        runtime_x_ray=runtime_x_ray,
+        onnx_execution_providers=["CPUExecutionProvider"],
+    )
+
+    # then
+    assert result is expected_result
+    assert (reason is None) is expected_result
+
+
 def test_onnx_package_matches_runtime_environment_when_opset_matches() -> None:
     # given
     model_package = ModelPackageMetadata(
@@ -2084,7 +2229,7 @@ def test_onnx_package_matches_runtime_environment_when_opset_matches() -> None:
         torch_available=False,
         torch_version=None,
         torchvision_version=None,
-        onnxruntime_version=Version("1.22.0"),
+        onnxruntime_version=Version("1.23.0"),
         available_onnx_execution_providers={
             "CPUExecutionProvider",
             "TensorRTExecutionProvider",
@@ -2215,7 +2360,7 @@ def test_model_package_matches_runtime_environment_when_package_should_be_allowe
         torch_available=False,
         torch_version=None,
         torchvision_version=None,
-        onnxruntime_version=Version("1.22.0"),
+        onnxruntime_version=Version("1.23.0"),
         available_onnx_execution_providers={
             "CPUExecutionProvider",
             "TensorRTExecutionProvider",

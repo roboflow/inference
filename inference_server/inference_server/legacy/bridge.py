@@ -1485,7 +1485,11 @@ def _fetch_workspace_id(api_key: str) -> str:
     if not api_key:
         raise LegacyHTTPError(502, REGISTRY_REQUEST_FAILED_MESSAGE)
 
-    workspace_id = _get_platform_json(f"{API_BASE_URL}/", api_key).get("workspace")
+    api_key_info = _get_platform_json(f"{API_BASE_URL}/", api_key)
+    if not isinstance(api_key_info, dict):
+        raise LegacyHTTPError(502, REGISTRY_REQUEST_FAILED_MESSAGE)
+
+    workspace_id = api_key_info.get("workspace")
     if not isinstance(workspace_id, str) or not _PLATFORM_ID_PATTERN.fullmatch(
         workspace_id
     ):

@@ -1,5 +1,6 @@
 """Outbound HTTP calls to the Roboflow platform shared by server modules."""
 
+import functools
 import json
 import logging
 import os
@@ -99,6 +100,41 @@ def build_api_headers(
     return headers
 
 
+@functools.lru_cache(maxsize=1)
+def _sendable_secret(raw_secret: str) -> Optional[str]:
+    secret = raw_secret.strip()
+    if not secret:
+        return None
+    try:
+        requests.utils.check_header_validity((INTERNAL_SERVICE_SECRET_HEADER, secret))
+        secret.encode("latin-1")
+    except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
+        # The text of these errors can hold the secret: it must not be logged.
+        logger.warning(
+            "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
+            "not sent to the Roboflow API"
+        )
+        return None
+
+    return secret
+
+
+def sendable_internal_service_secret() -> Optional[str]:
+    """Return the internal service secret as it can be sent in a header.
+
+    ``requests`` puts a header value it rejects in the text of its error, which
+    then reaches the logs. Whitespace around the configured secret is therefore
+    dropped, and a secret that is still not a valid header value is not sent; a
+    warning without the value is logged once.
+
+    Returns:
+        The secret, or None when it is unset, blank or not a valid header value.
+    """
+    secret = _sendable_secret(configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+
+    return secret
+
+
 def build_platform_service_headers(
     explicit_headers: Optional[Dict[str, Union[str, List[str]]]] = None,
 ) -> Dict[str, Union[str, List[str]]]:
@@ -106,7 +142,7 @@ def build_platform_service_headers(
 
     Adds ``x-enforce-internal-artefacts-urls: true`` under ``GCP_SERVERLESS``
     and the internal service secret when ``ROBOFLOW_INTERNAL_SERVICE_SECRET``
-    is set, then the headers of ``build_api_headers``.
+    holds a sendable one, then the headers of ``build_api_headers``.
 
     Args:
         explicit_headers: Request-specific headers to send along.
@@ -117,10 +153,9 @@ def build_platform_service_headers(
     headers = dict(explicit_headers or {})
     if configuration.GCP_SERVERLESS:
         headers[ENFORCE_INTERNAL_ARTEFACTS_URLS_HEADER] = "true"
-    if configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers[INTERNAL_SERVICE_SECRET_HEADER] = (
-            configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
-        )
+    secret = sendable_internal_service_secret()
+    if secret:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = secret
     service_headers = build_api_headers(explicit_headers=headers)
 
     return service_headers
@@ -129,7 +164,7 @@ def build_platform_service_headers(
 def internal_service_secret_headers(direct_to_api: bool) -> Dict[str, str]:
     """Return the internal service secret header, when it may be sent.
 
-    The header is returned only when a secret is configured and the request
+    The header is returned only when a sendable secret is configured and the request
     goes straight to ``API_BASE_URL``. The secret is never sent through
     ``SECURE_GATEWAY``.
 
@@ -137,10 +172,10 @@ def internal_service_secret_headers(direct_to_api: bool) -> Dict[str, str]:
         direct_to_api: Whether the request goes straight to ``API_BASE_URL``.
 
     Returns:
-        The secret header, or no header when the secret is unset or the
-        request is proxied.
+        The secret header, or no header when the secret is unset or not
+        sendable, or the request is proxied.
     """
-    secret = configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET
+    secret = sendable_internal_service_secret()
     if not (secret and direct_to_api):
         return {}
 

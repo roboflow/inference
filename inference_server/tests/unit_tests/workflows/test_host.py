@@ -59,6 +59,38 @@ def test_secure_gateway_with_hosted_remote_target_forces_local(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("mode", ["local", "remote"])
+def test_native_obb_blocks_are_available_in_both_execution_modes(monkeypatch, mode):
+    # The host must install its configuration before the block loader is imported.
+    import inference_server.workflows.host as host
+
+    monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", False)
+    monkeypatch.setattr("inference_server.configuration.SECURE_GATEWAY", None)
+    monkeypatch.setenv("WORKFLOWS_STEP_EXECUTION_MODE", mode)
+    monkeypatch.setenv("WORKFLOW_DISABLED_BLOCK_PATTERNS", "example_disabled")
+    from roboflow_workflows.core_steps import loader
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection.v1 import (
+        NativeOBBVisualizationBlockV1,
+        RoboflowOrientedObjectDetectionModelBlockV1,
+    )
+
+    disabled = host.build_workflows_configuration().engine.disabled_block_patterns
+    assert "example_disabled" in disabled
+    monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
+    available = loader.load_blocks()
+    for block, section in (
+        (RoboflowOrientedObjectDetectionModelBlockV1, "model"),
+        (NativeOBBVisualizationBlockV1, "visualization"),
+    ):
+        assert block in available
+        schema = block.get_manifest().model_json_schema()
+        assert schema["ui_manifest"]["section"] == section
+        keywords = set(schema["search_keywords"])
+        assert {"obb", "rotated bounding boxes", "oriented bounding boxes"} <= keywords
+        if section == "model":
+            assert {"rfdetr", "rf-detr"} <= keywords
+
+
 def test_offline_modal_execution_is_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", True)
     monkeypatch.setenv("WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal")

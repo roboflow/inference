@@ -9,6 +9,7 @@ import numpy as np
 import supervision as sv
 from networkx import DiGraph
 from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.oriented import UNPROJECTABLE_FRAME_ID_KEY
 from roboflow_workflows.core_steps.common.tensor_native import (
     native_detections_to_root_coordinates,
 )
@@ -17,8 +18,10 @@ from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 from roboflow_workflows.errors import AssumptionError, ExecutionEngineRuntimeError
 from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
+    PARENT_ID_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
+    ROOT_PARENT_ID_KEY,
     SCALING_RELATIVE_TO_ROOT_PARENT_KEY,
     TOP_LEVEL_LINEAGES_KEY,
     WORKFLOW_INPUT_BATCH_LINEAGE_ID,
@@ -427,6 +430,15 @@ def _sv_detections_need_root_coordinate_conversion(detections: sv.Detections) ->
         and not np.array_equal(root_dimensions, image_dimensions)
     ):
         return True
+    # A warped crop can already use the output pixels but still carry the crop ID.
+    if (
+        UNPROJECTABLE_FRAME_ID_KEY in detections.metadata
+        and ROOT_PARENT_ID_KEY in detections.metadata
+        and detections.metadata.get(PARENT_ID_KEY)
+        != detections.metadata[ROOT_PARENT_ID_KEY]
+    ):
+        return True
+
     root_scale = detections.data.get(SCALING_RELATIVE_TO_ROOT_PARENT_KEY)
     return root_scale is not None and not np.allclose(root_scale, 1.0)
 

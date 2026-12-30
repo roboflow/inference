@@ -30,6 +30,7 @@ from roboflow_workflows.execution_engine.constants import (
     BOUNDING_RECT_WIDTH_KEY_IN_SV_DETECTIONS,
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
+    DETECTION_ID_KEY,
     IMAGE_DIMENSIONS_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
     PATH_DEVIATION_KEY_IN_SV_DETECTIONS,
@@ -75,6 +76,7 @@ DETECTION_PROPERTY_EXTRACTION = {
         TIME_IN_ZONE_KEY_IN_SV_DETECTIONS
     ),
     DetectionsProperty.TRACKER_ID: lambda x: x[5].get("tracker_id"),
+    DetectionsProperty.DETECTION_ID: lambda x: x[5].get(DETECTION_ID_KEY),
     DetectionsProperty.VELOCITY: lambda x: x[5].get(VELOCITY_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SPEED: lambda x: x[5].get(SPEED_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SMOOTHED_VELOCITY: lambda x: x[5].get(
@@ -197,6 +199,7 @@ DETECTION_PROPERTY_EXTRACTION_TENSOR_NATIVE = {
         TIME_IN_ZONE_KEY_IN_SV_DETECTIONS
     ),
     DetectionsProperty.TRACKER_ID: _extract_tracker_id_tensor_native,
+    DetectionsProperty.DETECTION_ID: lambda x: x[5].get(DETECTION_ID_KEY),
     DetectionsProperty.VELOCITY: lambda x: x[5].get(VELOCITY_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SPEED: lambda x: x[5].get(SPEED_KEY_IN_SV_DETECTIONS),
     DetectionsProperty.SMOOTHED_VELOCITY: lambda x: x[5].get(

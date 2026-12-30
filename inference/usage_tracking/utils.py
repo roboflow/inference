@@ -3,7 +3,12 @@ from threading import Lock
 from typing import Any, Callable, Dict, Iterable, Optional
 from urllib.parse import urlparse
 
+from inference.core.env import API_BASE_URL, ROBOFLOW_INTERNAL_SERVICE_SECRET
 from inference.core.logger import logger
+from inference.core.roboflow_api import (
+    INTERNAL_SERVICE_SECRET_HEADER,
+    sendable_service_secret,
+)
 
 signatures = {}
 lock = Lock()
@@ -52,6 +57,36 @@ def ssl_verify_for_endpoint(url: str) -> bool:
     except ValueError:
         return True
     return hostname.lower() not in {"localhost", "127.0.0.1"}
+
+
+def internal_service_secret_headers(url: str) -> Dict[str, str]:
+    """Return the internal service secret header for a usage endpoint.
+
+    The header is returned only when a secret is configured and ``url`` is on
+    the origin of ``API_BASE_URL``, so the header is never sent through
+    ``SECURE_GATEWAY`` or to a custom telemetry endpoint. This covers only the
+    header, not the request body. Callers must not follow redirects when they
+    send it: a redirect would carry the header to whatever host it names.
+
+    Args:
+        url: URL that will be requested, after any secure gateway wrapping.
+
+    Returns:
+        The secret header, or no header when the secret is unset, is not a valid
+        header value or may not be sent to ``url``.
+    """
+    secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if not secret:
+        return {}
+
+    try:
+        endpoint, api = urlparse(url), urlparse(API_BASE_URL)
+    except ValueError:
+        return {}
+    if (endpoint.scheme, endpoint.netloc) != (api.scheme, api.netloc):
+        return {}
+
+    return {INTERNAL_SERVICE_SECRET_HEADER: secret}
 
 
 def get_signature(func: Callable[[Any], Any]) -> inspect.Signature:

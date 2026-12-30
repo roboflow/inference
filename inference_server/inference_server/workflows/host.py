@@ -991,7 +991,13 @@ class ServerRoboflowPlatformClient:
             _api_key_safe_raise_for_status(response=response)
             return response.json()
 
-        workspace_id = _translate_platform_api_errors(_call).get("workspace")
+        api_key_info = _translate_platform_api_errors(_call)
+        if not isinstance(api_key_info, dict):
+            raise MalformedRoboflowAPIResponseError(
+                "Roboflow API answered the API key lookup with something other "
+                "than a JSON object."
+            )
+        workspace_id = api_key_info.get("workspace")
         if not isinstance(workspace_id, str) or not _WORKSPACE_ID_PATTERN.fullmatch(
             workspace_id
         ):

@@ -292,9 +292,7 @@ RUN uv pip install --system \
     "setuptools~=84.2.1" \
     && rm -rf ~/.cache/pip
 
-RUN python3 -m pip install --break-system-packages packaging==24.1 && rm -rf ~/.cache/pip
-
-
+# FlashAttention's setup imports packaging, already resolved with JupyterLab above.
 RUN FLASH_ATTN_CUDA_ARCHS="89;90;120" \
     MAX_JOBS=4 \
     NVCC_THREADS=2 \
@@ -302,14 +300,13 @@ RUN FLASH_ATTN_CUDA_ARCHS="89;90;120" \
 
 COPY . .
 
-# The `create_wheels_for_gpu_notebook` Makefile target invokes bare `python`;
-# the CUDA devel base only ships `python3`, so alias it here in the builder
-# stage (the runtime stage has its own symlink further down).
-RUN ln -sf /usr/bin/python3 /usr/bin/python
-ENV PIP_BREAK_SYSTEM_PACKAGES=1
+# Both inference-gpu and inference-core[gpu] read requirements.gpu.txt. Use this
+# image's provider profile only for these wheels. Keep Twine out of /usr/local.
+RUN --mount=type=bind,source=requirements/requirements.gpu.cu13.txt,target=/app/requirements/requirements.gpu.txt,ro \
+    uv venv --seed --python /usr/bin/python3 /tmp/wheel-build && \
+    PATH="/tmp/wheel-build/bin:$PATH" /bin/make create_wheels_for_gpu_notebook
 
-RUN /bin/make create_wheels_for_gpu_notebook && \
-    python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
+RUN python3 -m pip install --break-system-packages --no-cache-dir --no-deps \
         dist/inference_gpu*.whl && \
     python3 -m pip install --break-system-packages --no-cache-dir --find-links dist/ \
         "$(ls dist/roboflow_workflows*.whl)[databricks]" \
@@ -394,6 +391,31 @@ ENV PATH=/opt/gstreamer/bin:/opt/ffmpeg/bin:/usr/local/cuda/bin:$PATH \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 
 RUN ln -sf /usr/bin/python3 /usr/bin/python
+
+# Check the copied environment without pip or a GPU. The inference-gpu wheel
+# is installed with --no-deps, so pip never validates its provider requirements.
+RUN python3 - <<'PY'
+from importlib.metadata import requires, version
+from importlib.util import find_spec
+
+from packaging.requirements import Requirement
+
+if find_spec("twine") is not None:
+    raise SystemExit("Wheel build tools leaked into the runtime (twine)")
+
+for owner, names in {
+    "jupyterlab": {"packaging"},
+    "inference-gpu": {"packaging", "onnxruntime-gpu", "onnxconverter-common"},
+}.items():
+    for req in map(Requirement, requires(owner)):
+        if req.name in names and (not req.marker or req.marker.evaluate()):
+            installed = version(req.name)
+            if installed not in req.specifier:
+                raise SystemExit(f"{owner} requires {req}, found {installed}")
+            names.remove(req.name)
+    if names:
+        raise SystemExit(f"{owner} missing requirements: {sorted(names)}")
+PY
 
 # PYTHONPATH-injection immunity for the custom CUDA OpenCV. cv2 lives outside
 # dist-packages (/opt/opencv/python) and used to be reachable ONLY through the

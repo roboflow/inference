@@ -1,4 +1,3 @@
-import logging
 from collections import OrderedDict
 from typing import List, Literal, Optional, Tuple, Type, Union
 
@@ -6,21 +5,6 @@ import numpy as np
 import supervision as sv
 import torch
 from pydantic import ConfigDict, Field
-from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
-    _CV2_FONT as _CV2_FONT,
-    _TABLE_RING_DEPTH as _TABLE_RING_DEPTH,
-    _TABLE_SLAB_MIN_CAPACITY as _TABLE_SLAB_MIN_CAPACITY,
-    _staged_upload as _staged_upload,
-    _TableRingSlot as _TableRingSlot,
-    PinnedSlabRing as _PinnedSlabRing,
-    SceneDependentLabelError as _SceneDependentLabelError,
-    _LabelMeasurement as _LabelMeasurement,
-    measure_label as _measure_label,
-    _LabelSprite as _LabelSprite,
-    _draw_label_patch as _draw_label_patch,
-    render_label_sprite as _render_label_sprite,
-    gpu_paste_label_sprites as gpu_paste_label_sprites,
-)
 from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.core_steps.common.tensor_native import (
     TensorNativeDetections,
@@ -35,6 +19,24 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     empty_predictions_passthrough,
     to_supervision_for_annotation,
+)
+from roboflow_workflows.core_steps.visualizations.common.device_staging import (
+    PinnedSlabRing,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    SceneDependentLabelError as _SceneDependentLabelError,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    _LabelMeasurement,
+    _LabelSprite,
+    _SpriteColorAtlas,
+    gpu_paste_label_sprites,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    measure_label as _measure_label,
+)
+from roboflow_workflows.core_steps.visualizations.common.label_sprites import (
+    render_label_sprite as _render_label_sprite,
 )
 from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_detection_labels,
@@ -58,6 +60,9 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlockManifest,
 )
 from supervision.annotators.utils import resolve_text_background_xyxy
+
+# Preserve the staging ring import used by existing V2 plugin tests.
+_PinnedSlabRing = PinnedSlabRing
 
 logger = get_logger(__name__)
 
@@ -290,8 +295,11 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
         self._sprite_cache: "OrderedDict" = OrderedDict()
         # Pinned staging ring for the per-frame packed paste tables — the
         # steady-state path allocates/pins nothing per frame and its single
-        # upload never blocks the stream (see _PinnedSlabRing).
-        self._table_ring = _PinnedSlabRing()
+        # upload never blocks the stream (see PinnedSlabRing).
+        self._table_ring = PinnedSlabRing()
+        # Sprite colors of recent frames in one device buffer, read by the
+        # fused paste kernel (see _SpriteColorAtlas).
+        self._color_atlas = _SpriteColorAtlas()
         # One-shot latch so a permanently broken GPU fast path is visible in
         # production logs (WARNING) without emitting one record per frame.
         # Deliberately unsynchronised: a benign race can only cost a duplicate
@@ -600,7 +608,11 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
                 if copy_image:
                     scene_t = scene_t.clone()
                 annotated_tensor = gpu_paste_label_sprites(
-                    scene_t, sprites, canvas_origins, table_ring=self._table_ring
+                    scene_t,
+                    sprites,
+                    canvas_origins,
+                    table_ring=self._table_ring,
+                    color_atlas=self._color_atlas,
                 )
                 if not copy_image:
                     # The paste mutated `image.tensor_image` storage in place

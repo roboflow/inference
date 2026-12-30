@@ -166,7 +166,12 @@ def test_tracker_ids_do_not_leak_into_other_properties_tensor_native(
 @_NUMPY_ONLY
 @pytest.mark.parametrize(
     "property_name, values",
-    [("width", [12.5, 27.0]), ("tracker_id", [42, 0]), ("time_in_zone", [3.5, 0.0])],
+    [
+        ("width", [12.5, 27.0]),
+        ("tracker_id", [42, 0]),
+        ("time_in_zone", [3.5, 0.0]),
+        ("detection_id", ["two", "one"]),
+    ],
 )
 def test_extract_property_stored_in_data(property_name, values) -> None:
     detections = _sv_detections()
@@ -181,7 +186,12 @@ def test_extract_property_stored_in_data(property_name, values) -> None:
 @_TENSOR_ONLY
 @pytest.mark.parametrize(
     "property_name, values",
-    [("width", [12.5, 27.0]), ("tracker_id", [42, 0]), ("time_in_zone", [3.5, 0.0])],
+    [
+        ("width", [12.5, 27.0]),
+        ("tracker_id", [42, 0]),
+        ("time_in_zone", [3.5, 0.0]),
+        ("detection_id", ["two", "one"]),
+    ],
 )
 def test_extract_property_stored_in_bboxes_metadata_tensor_native(
     property_name, values
@@ -283,7 +293,9 @@ def test_extract_width_after_bounding_rect_on_empty_frame_tensor_native() -> Non
 
 
 @_NUMPY_ONLY
-@pytest.mark.parametrize("property_name", ["tracker_id", "width", "time_in_zone"])
+@pytest.mark.parametrize(
+    "property_name", ["tracker_id", "width", "time_in_zone", "detection_id"]
+)
 def test_extract_missing_property_reports_operation_context(property_name) -> None:
     with pytest.raises(OperationError, match=f"property `{property_name}`") as error:
         _extract(_sv_detections(), property_name)
@@ -292,7 +304,9 @@ def test_extract_missing_property_reports_operation_context(property_name) -> No
 
 
 @_TENSOR_ONLY
-@pytest.mark.parametrize("property_name", ["tracker_id", "width", "time_in_zone"])
+@pytest.mark.parametrize(
+    "property_name", ["tracker_id", "width", "time_in_zone", "detection_id"]
+)
 def test_extract_missing_property_reports_operation_context_tensor_native(
     property_name,
 ) -> None:

@@ -397,6 +397,13 @@ RUN git clone --branch v${ONNXRUNTIME_VERSION} https://github.com/microsoft/onnx
      git -C onnxruntime fetch --depth 1 https://github.com/NVIDIA/onnxruntime.git c4fb724e810bb496165b9015c77f402727392933 && \
      git -C onnxruntime checkout --detach FETCH_HEAD)
 RUN git -C onnxruntime submodule update --init --recursive
+# Backport of microsoft/onnxruntime#28344 (see docker/patches/manifest.toml). The script
+# refuses to run unless HEAD is the pinned v1.20.0 commit, so changing
+# ONNXRUNTIME_VERSION fails here until the patch is re-registered or dropped.
+RUN --mount=type=bind,from=patches,target=/tmp/patches,ro \
+    python3 /tmp/patches/apply_source_patches.py apply \
+        --manifest /tmp/patches/manifest.toml --source onnxruntime \
+        --id onnxruntime-1.20.0-arm-cpuidinfo-bounds-check
 RUN --mount=type=cache,target=/build/onnxruntime/onnxruntime/build/cuda12,sharing=locked,id=ort-build-${ONNXRUNTIME_VERSION}-${TARGETARCH}-cp312-sm87-cu126 \
     --mount=type=cache,target=/root/.cache/pip,sharing=locked,id=pip-cache-jp62-${TARGETARCH} \
     cd onnxruntime && \
