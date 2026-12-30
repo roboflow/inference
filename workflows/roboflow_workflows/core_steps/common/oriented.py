@@ -99,7 +99,9 @@ def _plain(value):
 # row that has the value. `native_obb_from_inference` reads them back.
 # `None` means "this row has no value". One exception: the `None` of
 # `nearest_target_distance` means "no target" and is written as null, as for
-# ordinary detections.
+# ordinary detections. So a response states `nearest_target_distance` in every
+# row or in none: `native_obb_from_inference` refuses one that states it in
+# some rows only, because it could not tell "no key" from null afterwards.
 # Not written, as before:
 # * `points`, `polygon`, `rect`/`width`/`height`/`angle` and `keypoints`: they
 #   describe a mask or keypoints, which oriented detections do not have;
@@ -137,14 +139,45 @@ _OPTIONAL_ROW_FIELDS = (
 _OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS)
 
 
+def _vector_length(value):
+    """Return the length of a flat sequence of scalars, ``None`` for other values."""
+    if isinstance(value, np.ndarray):
+        return len(value) if value.ndim == 1 else None
+    if isinstance(value, (list, tuple)) and not any(
+        isinstance(cell, (list, tuple, np.ndarray)) for cell in value
+    ):
+        return len(value)
+    return None
+
+
 def _optional_column(values):
-    """Build one column of optional values; a row without a value holds ``None``."""
+    """Build one column of optional values; a row without a value holds ``None``.
+
+    Vector values (``velocity``, ``smoothed_velocity``) keep their second
+    dimension when some rows have no value: such a row holds ``None`` in every
+    cell. ``sv.Detections.merge`` can then join the column with a column that
+    has a value in every row.
+    """
     if all(value is not None for value in values):
         return np.asarray(values)
-    column = np.empty(len(values), dtype=object)
+    lengths = {_vector_length(value) for value in values if value is not None}
+    length = lengths.pop() if len(lengths) == 1 else None
+    shape = (len(values), length) if length else len(values)
+    column = np.full(shape, None, dtype=object)
     for index, value in enumerate(values):
-        column[index] = value
+        if value is not None:
+            column[index] = value
     return column
+
+
+def _is_vector_without_value(value) -> bool:
+    """Tell whether a row of a vector column holds ``None`` in every cell."""
+    return (
+        isinstance(value, np.ndarray)
+        and value.dtype == object
+        and value.size > 0
+        and all(cell is None for cell in value.flat)
+    )
 
 
 def _optional_row_values(detections) -> list:
@@ -158,7 +191,11 @@ def _optional_row_values(detections) -> list:
         if detections.tracker_id is not None:
             columns[TRACKER_ID_KEY] = detections.tracker_id
         rows = [
-            {key: column[index] for key, column in columns.items()}
+            {
+                key: column[index]
+                for key, column in columns.items()
+                if not _is_vector_without_value(column[index])
+            }
             for index in range(len(detections))
         ]
     else:
@@ -345,6 +382,11 @@ def native_obb_from_inference(response):
     tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
     if any(value is not None for value in tracker_ids):
         result.tracker_id = _optional_column(tracker_ids)
+    stated = [NEAREST_TARGET_DISTANCE_KEY in row for row in rows]
+    if any(stated) and not all(stated):
+        raise ValueError(
+            "Native OBB nearest_target_distance must be provided for every row"
+        )
     for carrier_key, response_key, _ in _OPTIONAL_ROW_FIELDS:
         values = [row.get(response_key) for row in rows]
         if any(value is not None for value in values) or (
@@ -969,7 +1011,8 @@ def native_obb_to_sv(detections):
     ``tracker_id`` of the result, where ``sv.Detections`` holds them, and not
     a data column. When only some rows of a tensor carrier have a tracker id
     or another optional value (``_OPTIONAL_ROW_FIELDS``), the other rows hold
-    ``None``. ``native_obb_to_tensor`` gives such a row no entry again, except
+    ``None`` (in every cell, for ``velocity`` and ``smoothed_velocity``).
+    ``native_obb_to_tensor`` gives such a row no entry again, except
     for ``nearest_target_distance``, whose ``None`` is a value ("no target").
 
     Args:

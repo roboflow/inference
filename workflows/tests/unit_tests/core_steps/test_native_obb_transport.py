@@ -3427,6 +3427,75 @@ def test_workflow_input_with_optional_values_in_some_rows():
     assert _optional_part(second) == _optional_part(payload["predictions"][1])
 
 
+def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none():
+    """null means "no target", so a row without the key cannot be read back."""
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    def distances(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [
+            row.get("nearest_target_distance", "no key")
+            for row in serialized["predictions"]
+        ]
+
+    # What tensor Detections Combine writes after Nearest Neighbor Detection
+    # Match for one of its two inputs: number, no key, null.
+    some_rows = response()
+    some_rows["predictions"].append(
+        dict(some_rows["predictions"][0], detection_id="plane2")
+    )
+    some_rows["predictions"][0]["nearest_target_distance"] = 10.0
+    some_rows["predictions"][2]["nearest_target_distance"] = None
+    with pytest.raises(ValueError, match="nearest_target_distance"):
+        deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0]["nearest_target_distance"] = 10.0
+    every_row["predictions"][1]["nearest_target_distance"] = None
+    assert distances(every_row) == [10.0, None]
+    assert distances(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+@pytest.mark.parametrize("order", ["some_rows_first", "every_row_first"])
+def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
+    """`sv.Detections.merge` joins the two columns; before, their shapes differed."""
+    from roboflow_workflows.core_steps.common.oriented import (
+        deserialize_native_obb,
+        native_obb_to_sv,
+    )
+
+    some_rows, every_row = response(), response()
+    some_rows["predictions"][0][key] = [1.0, -2.0]
+    for row, value in zip(every_row["predictions"], ([0.5, 0.25], [3.0, 4.5])):
+        row[key] = value
+        row["detection_id"] += "-second"
+    expected = {
+        "some_rows_first": [[1.0, -2.0], "no key", [0.5, 0.25], [3.0, 4.5]],
+        "every_row_first": [[0.5, 0.25], [3.0, 4.5], [1.0, -2.0], "no key"],
+    }[order]
+    payloads = [some_rows, every_row]
+    if order == "every_row_first":
+        payloads.reverse()
+
+    merged = sv.Detections.merge(
+        [
+            native_obb_to_sv(deserialize_native_obb("upload", payload))
+            for payload in payloads
+        ]
+    )
+
+    for carrier in (merged, native_obb_to_tensor(merged)):
+        rows = serialise_native_obb(carrier)["predictions"]
+        assert [row.get(key, "no key") for row in rows] == expected
+        for row, value in zip(rows, expected):
+            assert _optional_part(row) == ({} if value == "no key" else {key: value})
+            if value != "no key":
+                assert type(row[key]) is list
+                assert all(type(cell) is float for cell in row[key])
+        json.dumps(rows)
+
+
 def test_workflow_input_rejects_a_tracker_id_that_is_not_a_number():
     from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 

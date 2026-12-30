@@ -430,10 +430,11 @@ def test_tensor_rows_with_different_optional_values_convert_and_serialize() -> N
 
     converted = native_obb_to_sv(partial)
 
-    # A row without a value holds `None`.
+    # A row without a value holds `None`; a vector value holds it in every
+    # cell, so the column merges with one that has a value in every row.
     assert converted.tracker_id.tolist() == [7, None]
     assert converted.data["time_in_zone"].tolist() == [1.5, None]
-    assert converted.data["velocity"].tolist() == [[1.0, -2.0], None]
+    assert converted.data["velocity"].tolist() == [[1.0, -2.0], [None, None]]
     assert serialized_optional_values(converted) == expected
     again = native_obb_to_tensor(converted)
     assert optional_values(again) == expected
