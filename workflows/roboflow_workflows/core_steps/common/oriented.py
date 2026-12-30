@@ -143,7 +143,26 @@ _OPTIONAL_ROW_FIELDS = (
     ),
     (NEAREST_TARGET_DISTANCE_KEY, NEAREST_TARGET_DISTANCE_KEY, float),
 )
-_OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS)
+# The detection a row was made from. A block that makes one output row from
+# one input row and gives it a new detection id (Detection Offset v2) states
+# the previous detection id of the row under this key: a data column on a
+# NumPy carrier, a per-row entry on a tensor carrier.
+# `serialise_native_obb` writes the value as the `parent_id` of the row, as
+# the JSON of ordinary detections does. A row without the value keeps the
+# parent of the image frame there, as before.
+# It is a value of its own because the per-row `parent_id` cannot hold it: the
+# header owns the image frame, so every conversion writes the frame parent to
+# that column (see `_native_obb_in_frame`), and Detections Consensus compares
+# the frame parent of its inputs there.
+# Like the optional values above, a row either has the value or holds `None`.
+SOURCE_DETECTION_ID_KEY = "source_detection_id"
+# Header mark of a NumPy carrier whose rows can state a source detection.
+# `sv.Detections.merge` needs equal columns, so `_native_obb_in_frame` gives a
+# carrier that joins such a frame the column, holding `None`.
+_ROWS_STATE_SOURCE_DETECTION_KEY = "_native_obb_rows_state_source_detection"
+_OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS) + (
+    SOURCE_DETECTION_ID_KEY,
+)
 
 
 def _vector_length(value):
@@ -468,6 +487,9 @@ def serialise_native_obb(detections):
         Native response with the source mapping for crop-local coordinates.
         Nonrectangular warps explicitly emit quadrilaterals. A row also holds
         the optional values a block added to it (see ``_OPTIONAL_ROW_FIELDS``).
+        The ``parent_id`` of a row is the parent of the image frame, or the
+        source detection that a block stated for the row
+        (``SOURCE_DETECTION_ID_KEY``).
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -506,7 +528,9 @@ def serialise_native_obb(detections):
             row.update(geometry_type="quadrilateral", corners=corners.tolist())
         else:
             row["obb"] = rectangle
-        if "parent_id" in data:
+        if SOURCE_DETECTION_ID_KEY in optional[i]:
+            row["parent_id"] = str(optional[i][SOURCE_DETECTION_ID_KEY])
+        elif "parent_id" in data:
             row["parent_id"] = str(data["parent_id"][i])
         if TRACKER_ID_KEY in optional[i]:
             row[TRACKER_ID_KEY] = int(optional[i][TRACKER_ID_KEY])
@@ -715,6 +739,8 @@ def _native_obb_to_sv(detections):
     for key, value in stated.items():
         if key not in result.data:
             result.data[key] = np.asarray([value] * len(result), dtype=str)
+    if SOURCE_DETECTION_ID_KEY in result.data:
+        result.metadata[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
     for key in _NATIVE_FRAME_KEYS:
@@ -738,6 +764,13 @@ def _native_obb_in_frame(detections, metadata):
     for key in _NATIVE_FRAME_KEYS:
         if key in metadata:
             data[key] = np.asarray([metadata[key]] * len(detections))
+    if (
+        metadata.get(_ROWS_STATE_SOURCE_DETECTION_KEY)
+        and SOURCE_DETECTION_ID_KEY not in data
+    ):
+        # Another carrier of this frame states source detections. Hold the
+        # column as well, so that `sv.Detections.merge` can join the two.
+        data[SOURCE_DETECTION_ID_KEY] = np.full(len(detections), None, dtype=object)
     result = replace(detections, data=data, metadata=metadata)
     return result
 
@@ -916,6 +949,8 @@ def set_native_projection(
 def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
     """Keep the first input's lineage and reconcile the shared source dimensions."""
     header = {**first, "class_heading": class_heading}
+    if second.get(_ROWS_STATE_SOURCE_DETECTION_KEY):
+        header[_ROWS_STATE_SOURCE_DETECTION_KEY] = True
     left, right = _original_image(first), _original_image(second)
     if left and right and left != right:
         # Older crop JSON only reported local dimensions. For matching projections

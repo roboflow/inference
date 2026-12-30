@@ -1,5 +1,6 @@
 import json
 import math
+from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -8,16 +9,23 @@ import pytest
 import supervision as sv
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
     annotate_native_obb,
+    assert_native_invariants,
+    native_corners,
     native_obb_from_inference,
+    native_obb_to_sv,
     native_obb_to_tensor,
+    replace_native_corners,
     serialise_native_obb,
 )
+from roboflow_workflows.core_steps.common.oriented_geometry import grow_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     native_detections_to_root_coordinates,
     take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
     scale_sv_detections,
     sv_detections_to_root_coordinates,
 )
@@ -40,6 +48,7 @@ from roboflow_workflows.core_steps.transformations.detections_combine import (
     v1_tensor as detections_combine_v1_tensor,
 )
 from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
 
 
@@ -4066,3 +4075,266 @@ def test_detections_combine_of_tracked_and_untracked_oriented_detections(tracked
     assert ["tracker_id" in row for row in rows] == [
         value is not None for value in expected[tracked]
     ]
+
+
+def _offset_like_v2(carrier, *, state_source=True):
+    """Build what the oriented path of Detection Offset v2 builds.
+
+    The boxes grow by 20 x 10 px. Every row gets a new detection id and its
+    previous detection id in the per-row ``parent_id``, as Detection Offset v1
+    and v2 write it. With ``state_source`` the row also states the previous
+    detection id under ``source_detection_id``.
+    """
+    grown = replace_native_corners(carrier, grow_obb(native_corners(carrier), 20, 10))
+    if isinstance(grown, sv.Detections):
+        previous_ids = carrier["detection_id"].copy()
+        grown["parent_id"] = previous_ids
+        if state_source:
+            grown[SOURCE_DETECTION_ID_KEY] = previous_ids.copy()
+        grown["detection_id"] = np.array([f"grown-{value}" for value in previous_ids])
+        return grown
+    return replace(
+        grown,
+        bboxes_metadata=[
+            {
+                **entry,
+                "parent_id": entry["detection_id"],
+                **(
+                    {SOURCE_DETECTION_ID_KEY: entry["detection_id"]}
+                    if state_source
+                    else {}
+                ),
+                "detection_id": f"grown-{entry['detection_id']}",
+            }
+            for entry in grown.bboxes_metadata
+        ],
+    )
+
+
+def _parent_ids(payload):
+    return [row.get("parent_id") for row in payload["predictions"]]
+
+
+def _without(payload, *keys):
+    return {
+        **payload,
+        "predictions": [
+            {key: value for key, value in row.items() if key not in keys}
+            for row in payload["predictions"]
+        ],
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_serialized_parent_id_is_the_source_detection_a_block_stated(tensor):
+    # Finding R08: both rows were written with the image id as parent, so the
+    # grown boxes could not be joined back to the boxes they were made from.
+    source = _model_prediction()
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _offset_like_v2(source)
+
+    payload = serialise_native_obb(grown)
+
+    assert _parent_ids(serialise_native_obb(source)) == ["image", "image"]
+    assert _parent_ids(payload) == ["plane0", "stone1"]
+    assert [row["detection_id"] for row in payload["predictions"]] == [
+        "grown-plane0",
+        "grown-stone1",
+    ]
+    # Nothing else changes, and `parent_id` keeps its place in the row.
+    unlinked = serialise_native_obb(_offset_like_v2(source, state_source=False))
+    assert _without(payload, "parent_id") == _without(unlinked, "parent_id")
+    assert [list(row) for row in payload["predictions"]] == [
+        list(row) for row in unlinked["predictions"]
+    ]
+    # The image frame still has one parent: blocks that compare the parent of
+    # their inputs (Detections Consensus) read it from the normalised rows.
+    as_numpy = native_obb_to_sv(grown)
+    assert as_numpy.metadata["parent_id"] == "image"
+    assert _row_values(as_numpy, "parent_id") == ["image", "image"]
+    assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+    assert_native_invariants(grown)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_per_row_parent_id_without_a_stated_source_is_written_as_before(tensor):
+    # Detection Offset v1 writes the per-row `parent_id` only. Its Workflow
+    # JSON for oriented detections stays what it was: the parent of the frame.
+    source = _model_prediction()
+    if tensor:
+        source = native_obb_to_tensor(source)
+
+    payload = serialise_native_obb(_offset_like_v2(source, state_source=False))
+
+    assert _parent_ids(payload) == ["image", "image"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_stated_source_detection_survives_filter_and_root_coordinates(tensor):
+    # A prediction made on a crop at (6, 5) of the 101 x 79 px image: the
+    # output in the coordinates of the input image moves the boxes and keeps
+    # the source detection of each row.
+    image = _workflow_image()
+    crop = WorkflowImageData.create_crop(
+        image, "crop-1", image.numpy_image[5:70, 6:90], 6, 5
+    )
+    payload = {**response(), "image": {"width": 84, "height": 65}}
+    source = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), crop
+    )
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _keep_rows(_offset_like_v2(source), [1])
+    unlinked = _keep_rows(_offset_like_v2(source, state_source=False), [1])
+    to_root = (
+        native_detections_to_root_coordinates
+        if tensor
+        else sv_detections_to_root_coordinates
+    )
+
+    own, in_root = serialise_native_obb(grown), serialise_native_obb(to_root(grown))
+
+    assert _parent_ids(own) == _parent_ids(in_root) == ["stone1"]
+    # Without a stated source the parent is the frame, as before: the crop in
+    # its own coordinates, the input image after the conversion.
+    assert _parent_ids(serialise_native_obb(unlinked)) == ["crop-1"]
+    assert _parent_ids(serialise_native_obb(to_root(unlinked))) == ["image"]
+    assert _without(in_root, "parent_id") == _without(
+        serialise_native_obb(to_root(unlinked)), "parent_id"
+    )
+    assert in_root["predictions"][0]["obb"][:2] == pytest.approx([76.0, 55.0])
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("stated_by", ["first", "second", "both"])
+def test_detections_combine_keeps_the_stated_source_detections(tensor, stated_by):
+    # Detections Combine checks that both inputs are in one image frame and
+    # joins them. Rows that state a source detection keep it; the other rows
+    # keep the parent of the frame. Both data representations agree.
+    first = _model_prediction(rows=slice(0, 1))
+    second = _model_prediction(rows=slice(1, 2))
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+    if stated_by in ("first", "both"):
+        first = _offset_like_v2(first)
+    if stated_by in ("second", "both"):
+        second = _offset_like_v2(second)
+
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    expected = {
+        "first": ["plane0", "image"],
+        "second": ["image", "stone1"],
+        "both": ["plane0", "stone1"],
+    }
+    assert _parent_ids(serialise_native_obb(combined)) == expected[stated_by]
+    as_numpy = native_obb_to_sv(combined)
+    assert _row_values(as_numpy, "parent_id") == ["image", "image"]
+    assert_native_invariants(combined)
+    # The rows without a source detection hold no value when converted.
+    as_tensor = native_obb_to_tensor(combined)
+    assert [SOURCE_DETECTION_ID_KEY in row for row in as_tensor.bboxes_metadata] == [
+        stated_by in ("first", "both"),
+        stated_by in ("second", "both"),
+    ]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_detections_combine_without_a_stated_source_has_the_columns_of_before(tensor):
+    first = _model_prediction(rows=slice(0, 1))
+    second = _model_prediction(rows=slice(1, 2))
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    as_numpy = native_obb_to_sv(combined)
+    assert set(as_numpy.data) == PARSED_COLUMNS | LINEAGE
+    assert set(as_numpy.metadata) == PARSED_HEADER | LINEAGE | (
+        {"class_names"} if tensor else set()
+    )
+    assert _parent_ids(serialise_native_obb(combined)) == ["image", "image"]
+
+
+@pytest.mark.parametrize("kept_rows", [[0, 1], [1]])
+@pytest.mark.parametrize("carrier", ["numpy", "tensor"])
+def test_workflow_json_keeps_the_stated_source_detection_in_both_coordinate_systems(
+    kept_rows, carrier
+):
+    # Finding R08 through the Execution Engine, in the data representation the
+    # environment selects. The workflow input is the carrier that Detection
+    # Offset v2 builds; Detections Filter passes its rows on.
+    source = _model_prediction()
+    if carrier == "tensor":
+        source = native_obb_to_tensor(source)
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": "predictions",
+                "kind": ["oriented_object_detection_prediction"],
+            }
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "filter",
+                "predictions": "$inputs.predictions",
+                "operations": [
+                    {
+                        "type": "DetectionsFilter",
+                        "filter_operation": {
+                            "type": "StatementGroup",
+                            "statements": [
+                                {
+                                    "type": "BinaryStatement",
+                                    "left_operand": {
+                                        "type": "DynamicOperand",
+                                        "operations": [
+                                            {
+                                                "type": "ExtractDetectionProperty",
+                                                "property_name": "confidence",
+                                            }
+                                        ],
+                                    },
+                                    "comparator": {"type": "(Number) <="},
+                                    "right_operand": {
+                                        "type": "StaticOperand",
+                                        "value": 0.95 if len(kept_rows) == 2 else 0.85,
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": coordinates_system,
+                "selector": "$steps.filter.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(
+            runtime_parameters={"predictions": [_offset_like_v2(source)]},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    expected = [["plane0", "stone1"][row] for row in kept_rows]
+    assert _parent_ids(result["own"]) == expected
+    assert _parent_ids(result["parent"]) == expected
+    assert result["own"] == result["parent"]
