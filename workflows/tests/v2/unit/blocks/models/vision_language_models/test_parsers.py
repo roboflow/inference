@@ -149,6 +149,7 @@ def test_florence_2_ocr_keeps_the_box_enclosing_each_quad() -> None:
     [
         {"bboxes": [[1, 2, 3, 4]], "labels": []},
         {"bboxes": [[1, 2, 3]], "labels": ["a"]},
+        {"bboxes": [[1, 2, 1, 4]], "labels": ["a"]},
         {"bboxes": [[1, 2, 3, float("nan")]], "labels": ["a"]},
         {"bboxes": ["1234"], "labels": ["a"]},
         {"bboxes": [[True, 1, 2, 3]], "labels": ["a"]},

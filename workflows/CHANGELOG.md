@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- V2 VLM decoders discard zero-area boxes, including boxes that collapse
+  after clipping or rounding, and flag the affected result.
+
 - V2 VLM detection and segmentation results flag skipped entries while
   retaining valid boxes, labels and masks. Empty lists remain successful.
 

@@ -729,9 +729,28 @@ recovers complete boxes from malformed JSON, it returns those boxes with
 the flag even when predictions are present.
 
 The same partial-result rule applies to valid JSON containing a mix of usable
-and unusable boxes or polygons. An explicit empty list succeeds. A nonempty
+and unusable boxes or polygons. A detection with zero width or height after
+coordinate conversion and rounding is unusable. A box one pixel wide and
+one pixel high remains valid. An explicit empty list succeeds. A nonempty
 list with no usable entries yields `error_status=True` and `predictions=None`.
-Florence-2 requires equal box and label counts to preserve row alignment.
+
+The default Florence-2 block returns geometry in `parsed_output` in the
+model's processed-image coordinates. The separate Florence-2 detection
+parser requires equal box and label counts and skips zero-area boxes
+without rounding. The default V2 catalogue excludes that parser.
+
+### VLM classification IDs
+
+Only IDs in the configured `classes` list are stable across images when
+the list and its order stay the same. V2 appends unexpected labels to each
+prediction's `class_names` mapping and confidence vector. With
+`classes=["dog", "cat"]`, ID `2` can mean `bird` in one image and `truck`
+in another. Resolve extra IDs using that prediction's `class_names` before
+grouping results across images. This follows V1 tensor behavior. Clients
+migrating from V1 NumPy should check for IDs at or above `len(classes)`
+instead of checking for `-1` in classification results.
+
+### SAM3 interactive prompts
 
 SAM3 interactive accepts points on the outer image boundary. Video prompts
 must fall within the pixel grid. To use one set of prompts for both, require

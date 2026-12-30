@@ -380,10 +380,10 @@ def test_detections_carry_frame_class_names_and_row_identity() -> None:
         ("xyxy_percent", {"box_2d": [0, 0, 1, 1], "confidence": 7}, 1.0),
         ("xyxy_percent", {"box_2d": [0, 0, 1, 1], "confidence": "n/a"}, 1.0),
         ("xyxy_percent", {"box_2d": [0, 0, 1, 1]}, 1.0),
-        ("xyxy_0_1000", {"box_2d": [0, 0, 1, 1], "confidence": 0.25}, 1.0),
+        ("xyxy_0_1000", {"box_2d": [0, 0, 10, 10], "confidence": 0.25}, 1.0),
         (
             "named_0_1000",
-            {"x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1, "confidence": 0.25},
+            {"x_min": 0, "y_min": 0, "x_max": 10, "y_max": 10, "confidence": 0.25},
             1.0,
         ),
     ],
@@ -410,6 +410,30 @@ def test_labels_fall_back_through_aliases_to_unknown() -> None:
         "red car",
         "unknown",
     ]
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        [10, 10, 10, 20],  # zero width
+        [10, 10, 20, 10],  # zero height
+        [10, 10, 10.01, 20],  # subpixel width
+        [10, 10, 20, 10.25],  # 20.5 rounds to the even pixel 20
+        [110, 10, 120, 20],  # clipped to the right edge
+    ],
+)
+def test_collapsed_boxes_are_dropped_before_tensor_creation(box) -> None:
+    collapsed = {"box_2d": box, "label": "cat"}
+    valid = {"box_2d": [10.3, 10.5, 10, 10], "label": "dog", "confidence": 0.7}
+
+    assert _detect([collapsed], "xyxy_percent") == (True, None)
+    error, detections = _detect([collapsed, valid], "xyxy_percent")
+
+    assert error is True
+    assert detections.xyxy.tolist() == [[40, 20, 41, 21]]
+    assert detections.class_id.tolist() == [0]
+    assert detections.confidence.tolist() == pytest.approx([0.7])
+    assert row_record(detections).rows == 1
 
 
 def test_malformed_entries_are_skipped_when_another_entry_matches() -> None:

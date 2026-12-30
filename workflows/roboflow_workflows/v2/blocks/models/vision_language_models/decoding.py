@@ -326,7 +326,8 @@ def decode_object_detections(
     Entries come from a bare list, a ``{"detections": [...]}`` wrapper or one
     bare entry. An entry without a well-formed box is skipped; an answer in
     which no entry matches the format is unreadable, not empty. Swapped
-    corners are reordered and boxes are rounded to whole pixels.
+    corners are reordered and boxes are rounded to whole pixels. A box that
+    has no width or height after rounding is skipped.
 
     Args:
         raw_output: Answer text, or an already decoded dict or list.
@@ -1027,7 +1028,11 @@ def _detection_rows(
                 detection_format.name,
             )
             continue
-        x_0, y_0, x_1, y_1 = box
+        # Round before admission so the output tensor cannot contain a box
+        # that collapsed during clipping or conversion to whole pixels.
+        x_0, y_0, x_1, y_1 = map(round, box)
+        if x_0 == x_1 or y_0 == y_1:
+            continue
         ordered = [min(x_0, x_1), min(y_0, y_1), max(x_0, x_1), max(y_0, y_1)]
         confidence = (
             _entry_confidence(entry) if detection_format.reads_confidence else 1.0
@@ -1035,8 +1040,7 @@ def _detection_rows(
         rows.append((ordered, entry_label(entry), confidence))
 
     if entries and not rows:
-        # An empty result would read as "nothing found"; the model answered
-        # in another coordinate contract.
+        # Distinguish unusable entries from a successful empty answer.
         raise ValueError(
             f"none of {len(entries)} entries has a {detection_format.name} box"
         )
@@ -1061,9 +1065,10 @@ def _detections(
 ) -> Any:
     device = image.device
     ids_by_name = {name: class_id for class_id, name in enumerate(classes)}
-    boxes = torch.tensor([box for box, _, _ in rows], dtype=torch.float64)
+    # Detection coordinates are rounded above. RLE bounds are already integers.
+    boxes = torch.tensor([box for box, _, _ in rows], dtype=torch.float32)
     fields = {
-        "xyxy": boxes.reshape(-1, 4).round().to(torch.float32).to(device),
+        "xyxy": boxes.reshape(-1, 4).to(device),
         "class_id": torch.tensor(
             [ids_by_name.get(label, -1) for _, label, _ in rows],
             dtype=torch.int64,

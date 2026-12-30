@@ -189,6 +189,8 @@ def _florence_2_rows(
             box = _enclosing_box(entry) if ocr else _number_list(entry, length=4)
         except (TypeError, ValueError, OverflowError):
             continue
+        if box[0] == box[2] or box[1] == box[3]:
+            continue
         boxes.append(box)
         labels.append(str(name))
 
