@@ -1105,6 +1105,11 @@ class HttpInterface(BaseInterface):
                                 and WEBRTC_MODAL_TOKEN_ID
                                 and WEBRTC_MODAL_TOKEN_SECRET
                             ):
+                                if auth_span is not None:
+                                    auth_span.set_attribute("http.status_code", 503)
+                                    auth_span.set_attribute(
+                                        "auth.result", "stream_quota_unavailable"
+                                    )
                                 return _authorization_error_response(
                                     503, "Delegated stream admission unavailable"
                                 )

@@ -3024,6 +3024,7 @@ def test_serverless_dispatch_rejects_ambiguous_requests(
         (200, _dispatch_approval(workflowId="b"), 401),
         (200, {**_dispatch_approval(), "workspaceId": None}, 401),
         (200, {**_dispatch_approval(), "underCap": False}, 401),
+        (200, [], 401),
         (302, {}, 503),
         (503, {}, 503),
     ],
@@ -3149,8 +3150,13 @@ def test_serverless_dispatch_modal_quota_requires_session_callbacks(monkeypatch)
         usage.assert_awaited_once_with(api_key="ordinary")
         monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", False)
         assert client.post(path, **dispatch).status_code == 200
-    assert len(calls) == 2
-    check.assert_awaited_once()
+        # A CPU worker without Modal credentials has no Modal session callbacks.
+        monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
+        monkeypatch.setattr(http_api, "WEBRTC_MODAL_TOKEN_ID", None)
+        monkeypatch.setattr(http_api, "WEBRTC_MODAL_TOKEN_SECRET", None)
+        assert client.post(path, **dispatch).status_code == 200
+    assert len(calls) == 3
+    assert check.await_count == 2
 
 
 def test_serverless_raw_image_does_not_decode_sdk_bytes(monkeypatch):

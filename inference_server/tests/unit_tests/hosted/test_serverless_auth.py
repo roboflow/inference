@@ -3,7 +3,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -957,6 +957,7 @@ def test_dispatch_denied_before_cached_success(
         (200, _approval(workflowId="b"), 401),
         (200, {**_approval(), "workspaceId": None}, 401),
         (200, {**_approval(), "underCap": False}, 401),
+        (200, [], 401),
         (302, {}, 503),
         (503, {}, 503),
     ],
@@ -1091,17 +1092,28 @@ def test_dispatch_invalid_issuer_json_is_unavailable(client, dispatcher, monkeyp
 def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform):
     app = FastAPI()
 
-    @app.post("/{dataset_id}/{version_id}")
+    router = APIRouter()
+
+    @router.post("/workflows/run")
+    async def workflow():
+        pytest.fail("A conflicting credential must not reach the workflow")
+
+    @router.post("/{dataset_id}/{version_id}")
     async def image(request: Request):
         return {"size": len(await request.body())}
 
+    app.include_router(router)
     app.add_middleware(ServerlessAuthMiddleware)
     platform.answer = (200, _ok_payload())
 
-    async def reject_json(*args, **kwargs):
-        pytest.fail("The SDK image body must remain raw")
+    decoded = []
+    decode = serverless_auth.HostedRequest.json
 
-    monkeypatch.setattr(serverless_auth.HostedRequest, "json", reject_json)
+    async def track_json(self, *args, **kwargs):
+        decoded.append(True)
+        return await decode(self, *args, **kwargs)
+
+    monkeypatch.setattr(serverless_auth.HostedRequest, "json", track_json)
     with TestClient(app) as client:
         for _ in range(2):
             response = client.post(
@@ -1110,4 +1122,10 @@ def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform):
                 content=b"aW1hZ2U=",
             )
             assert response.json() == {"size": 8}
+        assert not decoded
+        conflict = client.post(
+            "/workflows/run?api_key=ordinary", json=_dispatch_request()["json"]
+        )
+        assert conflict.status_code == 401
+        assert len(decoded) == 1
     assert len(platform.calls) == 1
