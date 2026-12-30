@@ -2713,7 +2713,7 @@ def test_tensor_carriers_read_as_numpy_inputs_keep_no_header_copy(monkeypatch):
 @pytest.mark.parametrize("tensor", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
 def test_serialized_output_is_what_it_was_before_the_two_columns(tensor, empty):
-    """Nothing changes on the wire: the serializer writes a fixed set of fields."""
+    """Nothing changes on the wire: the serializer does not write the two columns."""
     from roboflow_workflows.core_steps.common.oriented_entities import (
         OrientedWorkflowInferenceResponse,
     )
@@ -3153,3 +3153,566 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
     assert len(result["predictions"]) == kept
     assert len(serialise_native_obb(result["predictions"])["predictions"]) == kept
     assert serialise_native_obb(predictions) == before
+
+
+# --------------------------------------------------------------------------
+# Optional row values that blocks add: tracker id, time in zone, area, ...
+# --------------------------------------------------------------------------
+
+# One value per row of `response()`, in the order the serializer writes them.
+OPTIONAL_VALUES = {
+    "tracker_id": [7, 9],
+    "path_deviation": [12.5, 3.25],
+    "time_in_zone": [1.5, 0.0],
+    "data": ["code-a", "code-b"],
+    "velocity": [[1.0, -2.0], [0.5, 0.25]],
+    "speed": [2.25, 0.5],
+    "smoothed_velocity": [[0.5, -1.0], [0.25, 0.125]],
+    "smoothed_speed": [1.125, 0.25],
+    "area_px": [4800.0, 1800.0],
+    "area_converted": [48.0, 18.0],
+    # `None` is a value here: no target was found for the second row.
+    "nearest_target_distance": [33.5, None],
+}
+ALWAYS_WRITTEN = ["class", "class_id", "confidence", "heading", "detection_id"]
+QUADRILATERALS = [
+    [[10.0, 10.0], [60.0, 14.0], [58.0, 40.0], [12.0, 36.0]],
+    [[70.5, 20.0], [90.0, 22.0], [88.0, 44.0], [71.0, 40.0]],
+]
+
+
+def _payload_with_optional_values(geometry="rectangle", only_rows=(0, 1)):
+    """Build a Workflow response whose rows hold every optional value."""
+    payload = response()
+    for index, row in enumerate(payload["predictions"]):
+        if geometry == "quadrilateral":
+            del row["obb"]
+            row.update(geometry_type="quadrilateral", corners=QUADRILATERALS[index])
+        if index in only_rows:
+            row.update({key: values[index] for key, values in OPTIONAL_VALUES.items()})
+    return payload
+
+
+def _carrier_from(payload, tensor):
+    carrier = native_obb_from_inference(payload)
+    return native_obb_to_tensor(carrier) if tensor else carrier
+
+
+def _optional_part(row):
+    return {key: row[key] for key in OPTIONAL_VALUES if key in row}
+
+
+def _assert_same_payload(first, second):
+    """Equal JSON. A native tuple is recomputed from corners, so it gets a tolerance."""
+
+    def without_tuples(payload):
+        rows = [
+            {key: value for key, value in row.items() if key != "obb"}
+            for row in payload["predictions"]
+        ]
+        return json.dumps({**payload, "predictions": rows})
+
+    assert without_tuples(first) == without_tuples(second)
+    for left, right in zip(first["predictions"], second["predictions"]):
+        assert list(left) == list(right)
+        if "obb" in left:
+            assert left["obb"] == pytest.approx(right["obb"], abs=1e-9)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_optional_row_values_survive_the_wire_round_trip(tensor, geometry):
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedQuadrilateralPrediction,
+        OrientedWorkflowInferenceResponse,
+        OrientedWorkflowRectanglePrediction,
+    )
+
+    payload = _payload_with_optional_values(geometry)
+    first = serialise_native_obb(_carrier_from(payload, tensor))
+
+    shape = ["obb"] if geometry == "rectangle" else ["geometry_type", "corners"]
+    for index, row in enumerate(first["predictions"]):
+        # The fields that were always written come first, in their old order.
+        assert list(row) == ALWAYS_WRITTEN + shape + list(OPTIONAL_VALUES)
+        assert _optional_part(row) == _optional_part(payload["predictions"][index])
+        for key, value in _optional_part(row).items():
+            assert type(value) in (int, float, str, list, type(None)), key
+        assert "prediction_type" not in row and "inference_id" not in row
+    parsed = OrientedWorkflowInferenceResponse.model_validate(first)
+    row_model = (
+        OrientedWorkflowRectanglePrediction
+        if geometry == "rectangle"
+        else OrientedQuadrilateralPrediction
+    )
+    for index, row in enumerate(parsed.predictions):
+        assert type(row) is row_model
+        dumped = row.model_dump(by_alias=True)
+        assert {key: dumped[key] for key in OPTIONAL_VALUES} == _optional_part(
+            payload["predictions"][index]
+        )
+    second = serialise_native_obb(_carrier_from(first, tensor))
+    _assert_same_payload(first, second)
+    if geometry == "quadrilateral":
+        assert json.dumps(first) == json.dumps(second)
+
+
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_optional_row_values_survive_a_workflow_input(geometry):
+    """Workflow output sent as a Workflow input, in the configured representation."""
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    payload = _payload_with_optional_values(geometry)
+
+    first = serialise_native_obb(deserialize_native_obb("upload", payload))
+    second = serialise_native_obb(deserialize_native_obb("upload", first))
+
+    for row, source in zip(first["predictions"], payload["predictions"]):
+        assert _optional_part(row) == _optional_part(source)
+    _assert_same_payload(first, second)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_carrier_without_optional_values_serializes_as_before(tensor):
+    """The whole payload, pinned: no optional key, no null, the old key order."""
+    payload = response()
+    payload["predictions"][0]["parent_id"] = "crop-1"
+    payload["predictions"][1]["parent_id"] = "crop-1"
+
+    serialized = serialise_native_obb(_carrier_from(payload, tensor))
+
+    assert serialized == {
+        "predictions": [
+            {
+                "class": "plane",
+                "class_id": 7,
+                "confidence": 0.9,
+                "heading": True,
+                "detection_id": "plane0",
+                "obb": pytest.approx([40.25, 30.75, 12.5, 25.75, -2.9]),
+                "parent_id": "crop-1",
+            },
+            {
+                "class": "stone",
+                "class_id": 9,
+                "confidence": 0.8,
+                "heading": False,
+                "detection_id": "stone1",
+                "obb": pytest.approx([70.0, 50.0, 10.0, 10.0, math.pi / 2]),
+                "parent_id": "crop-1",
+            },
+        ],
+        "image": {"height": 79, "width": 101},
+        "task_type": "oriented-object-detection",
+        "class_heading": {"plane": True, "stone": False},
+    }
+    assert list(serialized) == ["predictions", "image", "task_type", "class_heading"]
+    assert [list(row) for row in serialized["predictions"]] == [
+        ALWAYS_WRITTEN + ["obb", "parent_id"]
+    ] * 2
+
+
+def _upright_rows_with_optional_values(tensor, tracker_ids):
+    """Serialize ordinary detections that hold the same optional values."""
+    from roboflow_workflows.core_steps.common import serializers, serializers_tensor
+
+    values = {
+        key: value for key, value in OPTIONAL_VALUES.items() if key != "tracker_id"
+    }
+    if not tensor:
+        detections = sv.Detections(
+            xyxy=np.array([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]]),
+            class_id=np.array([7, 9]),
+            confidence=np.array([0.9, 0.8]),
+            tracker_id=np.array(tracker_ids, dtype=object),
+            data={
+                "class_name": np.array(["plane", "stone"]),
+                "detection_id": np.array(["plane0", "stone1"]),
+                **{key: np.array(value) for key, value in values.items()},
+            },
+        )
+        return serializers.serialise_sv_detections(detections)["predictions"]
+
+    import torch
+
+    from inference_models.models.base.object_detection import Detections
+
+    detections = Detections(
+        xyxy=torch.tensor([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]]),
+        class_id=torch.tensor([7, 9]),
+        confidence=torch.tensor([0.9, 0.8]),
+        image_metadata={"class_names": {7: "plane", 9: "stone"}},
+        bboxes_metadata=[
+            {
+                "detection_id": detection_id,
+                "tracker_id": tracker_ids[index],
+                **{key: value[index] for key, value in values.items()},
+            }
+            for index, detection_id in enumerate(["plane0", "stone1"])
+        ],
+    )
+    return serializers_tensor.serialise_sv_detections(detections)["predictions"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_optional_row_values_use_the_keys_and_values_of_ordinary_detections(tensor):
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, 9])
+
+    carrier = _carrier_from(_payload_with_optional_values(), tensor)
+    oriented = serialise_native_obb(carrier)["predictions"]
+
+    for row, twin in zip(oriented, ordinary):
+        assert json.dumps(_optional_part(row)) == json.dumps(_optional_part(twin))
+        # Neither serializer writes these two per row.
+        for key in ("prediction_type", "inference_id"):
+            assert key not in row and key not in twin
+    # The only keys of the ordinary row that the oriented row lacks: its box.
+    assert set(ordinary[0]) - set(oriented[0]) == {"x", "y", "width", "height"}
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_tracker_id_of_some_rows_is_written_as_for_ordinary_detections(tensor):
+    """One tracked row and one untracked row in the same carrier."""
+    from dataclasses import replace
+
+    carrier = _carrier_from(response(), tensor)
+    if tensor:
+        # What tensor Detections Combine returns for a tracked and an
+        # untracked input: the rows have different keys.
+        tracked = dict(carrier.bboxes_metadata[0], tracker_id=7, time_in_zone=1.5)
+        carrier = replace(
+            carrier, bboxes_metadata=[tracked, carrier.bboxes_metadata[1]]
+        )
+    else:
+        carrier.tracker_id = np.array([7, None], dtype=object)
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, None])
+    assert "tracker_id" in ordinary[0] and "tracker_id" not in ordinary[1]
+
+    serialized = serialise_native_obb(carrier)
+
+    first, second = serialized["predictions"]
+    assert first["tracker_id"] == 7 and type(first["tracker_id"]) is int
+    assert list(second) == ALWAYS_WRITTEN + ["obb"]
+    assert ("time_in_zone" in first) is tensor
+    # The payload comes back as it left.
+    _assert_same_payload(
+        serialized, serialise_native_obb(_carrier_from(serialized, tensor))
+    )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_no_target_distance_is_written_as_null_as_for_ordinary_detections(tensor):
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, 9])
+    assert ordinary[1]["nearest_target_distance"] is None
+
+    carrier = _carrier_from(_payload_with_optional_values(), tensor)
+    rows = serialise_native_obb(carrier)["predictions"]
+
+    assert rows[0]["nearest_target_distance"] == 33.5
+    assert "nearest_target_distance" in rows[1]
+    assert rows[1]["nearest_target_distance"] is None
+
+
+def test_workflow_input_with_optional_values_in_some_rows():
+    """A row without a value gets none; the other rows keep theirs."""
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    payload = _payload_with_optional_values(only_rows=(1,))
+    # These three are stated in every row or in none (see the tests below).
+    for key in ("nearest_target_distance", "velocity", "smoothed_velocity"):
+        del payload["predictions"][1][key]
+
+    serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+
+    first, second = serialized["predictions"]
+    assert _optional_part(first) == {}
+    assert _optional_part(second) == _optional_part(payload["predictions"][1])
+
+
+def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none():
+    """null means "no target", so a row without the key cannot be read back."""
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    def distances(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [
+            row.get("nearest_target_distance", "no key")
+            for row in serialized["predictions"]
+        ]
+
+    # What tensor Detections Combine writes after Nearest Neighbor Detection
+    # Match for one of its two inputs: number, no key, null.
+    some_rows = response()
+    some_rows["predictions"].append(
+        dict(some_rows["predictions"][0], detection_id="plane2")
+    )
+    some_rows["predictions"][0]["nearest_target_distance"] = 10.0
+    some_rows["predictions"][2]["nearest_target_distance"] = None
+    with pytest.raises(ValueError, match="nearest_target_distance"):
+        deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0]["nearest_target_distance"] = 10.0
+    every_row["predictions"][1]["nearest_target_distance"] = None
+    assert distances(every_row) == [10.0, None]
+    assert distances(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+def test_workflow_input_states_a_vector_value_in_every_row_or_in_none(key):
+    """A NumPy column of vectors cannot hold "no value" for one row.
+
+    Property Definition and Detections Filter would read such a row as having
+    a value, so the input is refused.
+    """
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    def vectors(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [row.get(key, "no key") for row in serialized["predictions"]]
+
+    # What tensor Detections Combine writes after Velocity for one of its two
+    # inputs: a vector, no key. A null instead of no key is refused as well.
+    for without_value in ("no key", None):
+        some_rows = response()
+        some_rows["predictions"][0][key] = [1.0, -2.0]
+        if without_value is None:
+            some_rows["predictions"][1][key] = None
+        with pytest.raises(ValueError, match=f"{key} must be provided for every row"):
+            deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0][key] = [1.0, -2.0]
+    every_row["predictions"][1][key] = [3.0, 4.5]
+    assert vectors(every_row) == [[1.0, -2.0], [3.0, 4.5]]
+    assert vectors(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+@pytest.mark.parametrize("order", ["some_rows_first", "every_row_first"])
+def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
+    """`sv.Detections.merge` joins the two columns; before, their shapes differed."""
+    from roboflow_workflows.core_steps.common.oriented import (
+        deserialize_native_obb,
+        native_obb_to_sv,
+    )
+
+    some_rows, every_row = response(), response()
+    for row, value in zip(some_rows["predictions"], ([1.0, -2.0], [9.0, 9.0])):
+        row[key] = value
+    for row, value in zip(every_row["predictions"], ([0.5, 0.25], [3.0, 4.5])):
+        row[key] = value
+        row["detection_id"] += "-second"
+    expected = {
+        "some_rows_first": [[1.0, -2.0], "no key", [0.5, 0.25], [3.0, 4.5]],
+        "every_row_first": [[0.5, 0.25], [3.0, 4.5], [1.0, -2.0], "no key"],
+    }[order]
+    # A workflow input states the value in every row or in none. A tensor
+    # carrier can hold it in some rows (tensor Detections Combine), so the
+    # carrier is built from one: the value of the second row is deleted.
+    carriers = [
+        native_obb_to_tensor(deserialize_native_obb("upload", payload))
+        for payload in (some_rows, every_row)
+    ]
+    del carriers[0].bboxes_metadata[1][key]
+    carriers = [native_obb_to_sv(carrier) for carrier in carriers]
+    if order == "every_row_first":
+        carriers.reverse()
+
+    merged = sv.Detections.merge(carriers)
+
+    for carrier in (merged, native_obb_to_tensor(merged)):
+        rows = serialise_native_obb(carrier)["predictions"]
+        assert [row.get(key, "no key") for row in rows] == expected
+        for row, value in zip(rows, expected):
+            assert _optional_part(row) == ({} if value == "no key" else {key: value})
+            if value != "no key":
+                assert type(row[key]) is list
+                assert all(type(cell) is float for cell in row[key])
+        json.dumps(rows)
+
+
+def test_workflow_input_rejects_a_tracker_id_that_is_not_a_number():
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    payload = response()
+    for row in payload["predictions"]:
+        row["tracker_id"] = "left"
+
+    with pytest.raises(ValueError):
+        deserialize_native_obb("upload", payload)
+
+
+def test_model_response_row_has_none_of_the_optional_fields():
+    """The model response (HTTP and SDK) is not the Workflow row and stays as it was."""
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedObjectDetectionPrediction,
+        OrientedQuadrilateralPrediction,
+        OrientedWorkflowInferenceResponse,
+        OrientedWorkflowRectanglePrediction,
+    )
+
+    assert list(OrientedObjectDetectionPrediction.model_fields) == [
+        "obb",
+        "confidence",
+        "class_name",
+        "class_id",
+        "heading",
+        "detection_id",
+        "parent_id",
+    ]
+    for row_model in (
+        OrientedWorkflowRectanglePrediction,
+        OrientedQuadrilateralPrediction,
+    ):
+        optional = {
+            name: field
+            for name, field in row_model.model_fields.items()
+            if name in OPTIONAL_VALUES
+        }
+        assert list(optional) == list(OPTIONAL_VALUES)
+        assert all(not field.is_required() for field in optional.values())
+    # A row object of the model response is still accepted as a Workflow row.
+    model_row = OrientedObjectDetectionPrediction(**response()["predictions"][0])
+    parsed = OrientedWorkflowInferenceResponse(
+        predictions=[model_row],
+        image={"width": 101, "height": 79},
+        class_heading={"plane": True},
+    )
+    assert parsed.predictions[0].obb == model_row.obb
+    assert parsed.predictions[0].tracker_id is None
+
+
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_workflow_schema_rejects_an_optional_value_of_the_wrong_type(geometry):
+    from pydantic import ValidationError
+    from roboflow_workflows.core_steps.common.oriented_entities import (
+        OrientedWorkflowInferenceResponse,
+    )
+
+    payload = _payload_with_optional_values(geometry)
+    payload["predictions"][0]["tracker_id"] = "left"
+
+    with pytest.raises(ValidationError):
+        OrientedWorkflowInferenceResponse.model_validate(payload)
+
+
+def _block_module(path):
+    import importlib
+
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+    suffix = "_tensor" if ENABLE_TENSOR_DATA_REPRESENTATION else ""
+    return importlib.import_module(f"roboflow_workflows.core_steps.{path}{suffix}")
+
+
+def _model_output(payload=None):
+    """Build what the Oriented Object Detection Model block emits."""
+    from roboflow_workflows.core_steps.common.utils import (
+        attach_parents_coordinates_to_sv_detections,
+    )
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    carrier = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload or response()), image
+    )
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        carrier = native_obb_to_tensor(carrier)
+    return image, carrier
+
+
+def test_mask_area_measurement_output_serializes_its_areas():
+    _, predictions = _model_output()
+    before = serialise_native_obb(predictions)
+    block = _block_module(
+        "classical_cv.mask_area_measurement.v1"
+    ).MaskAreaMeasurementBlockV1()
+
+    output = block.run(predictions=predictions, pixels_per_unit=10.0)["predictions"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    for row, source in zip(rows, before["predictions"]):
+        assert list(row) == list(source) + ["area_px", "area_converted"]
+        assert type(row["area_px"]) is float and row["area_px"] > 0
+        assert row["area_converted"] == pytest.approx(row["area_px"] / 100.0)
+        assert {key: row[key] for key in source} == source
+
+
+def test_tracker_output_serializes_its_tracker_ids():
+    image, predictions = _model_output()
+    before = serialise_native_obb(predictions)
+    block = _block_module("trackers.bytetrack.v1").ByteTrackBlockV1()
+
+    for _ in range(3):
+        output = block.run(image=image, detections=predictions)["tracked_detections"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    assert len(rows) == 2
+    for row, source in zip(rows, before["predictions"]):
+        assert list(row) == list(source) + ["tracker_id"]
+        assert type(row["tracker_id"]) is int
+    assert rows[0]["tracker_id"] != rows[1]["tracker_id"]
+
+
+@pytest.mark.parametrize("tracked", ["both", "neither", "first"])
+def test_detections_combine_of_tracked_and_untracked_oriented_detections(tracked):
+    from dataclasses import replace
+
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+    def track(carrier, tracker_ids):
+        if isinstance(carrier, sv.Detections):
+            carrier.tracker_id = np.array(tracker_ids)
+            return carrier
+        return replace(
+            carrier,
+            bboxes_metadata=[
+                dict(entry, tracker_id=tracker_id)
+                for entry, tracker_id in zip(carrier.bboxes_metadata, tracker_ids)
+            ],
+        )
+
+    second_payload = response()
+    for row in second_payload["predictions"]:
+        row["detection_id"] += "-second"
+    _, first = _model_output()
+    _, second = _model_output(second_payload)
+    untracked = serialise_native_obb(first)["predictions"] + (
+        serialise_native_obb(second)["predictions"]
+    )
+    if tracked in ("both", "first"):
+        first = track(first, [7, 9])
+    if tracked == "both":
+        second = track(second, [11, 13])
+    block = _block_module("transformations.detections_combine.v1")
+    block = block.DetectionsCombineBlockV1()
+
+    if tracked == "first" and not ENABLE_TENSOR_DATA_REPRESENTATION:
+        # `sv.Detections.merge` refuses, as it does for ordinary detections.
+        with pytest.raises(ValueError, match="tracker_id"):
+            block.run(prediction_one=first, prediction_two=second)
+        return
+    output = block.run(prediction_one=first, prediction_two=second)["predictions"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    expected = {
+        "both": [7, 9, 11, 13],
+        "neither": [None] * 4,
+        "first": [7, 9] + [None] * 2,
+    }
+    assert [row.get("tracker_id") for row in rows] == expected[tracked]
+    assert [
+        {key: value for key, value in row.items() if key != "tracker_id"}
+        for row in rows
+    ] == untracked
+    assert ["tracker_id" in row for row in rows] == [
+        value is not None for value in expected[tracked]
+    ]
