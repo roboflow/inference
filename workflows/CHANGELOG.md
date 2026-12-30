@@ -39,7 +39,8 @@ for contributor and maintainer responsibilities.
   Raise `max_image_size` to the image size, or set `persist_predictions` to
   false. Uploads of oriented detections for images within `max_image_size`,
   and all uploads with the default NumPy data representation, are unchanged:
-  they send the oriented boxes.
+  they send the oriented boxes. A registration skipped by `data_percentage`,
+  or by the usage quota when `fire_and_forget` is false, is still skipped.
 
 ### Fixed
 
@@ -52,12 +53,11 @@ for contributor and maintainer responsibilities.
   (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
   other detections do. A prediction without an inference id (a VLM answer, a
   Workflow input without `inference_id`) gets a new one.
-  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
-  output of the Oriented Object Detection Model directly. The change applies
-  to oriented detections that reach them through a block that passes them on
-  (for example Detections Filter): Custom Metadata no longer answers that it
-  received no inference ids, and Model Monitoring Inference Aggregator reports
-  their model type and inference id.
+  The change applies to oriented detections that reach Custom Metadata and
+  Model Monitoring Inference Aggregator, directly or through a block that
+  passes them on (for example Detections Filter): Custom Metadata no longer
+  answers that it received no inference ids, and Model Monitoring Inference
+  Aggregator reports their model type and inference id.
   Dataset Upload v1 and v2 now send the inference id of an oriented prediction
   when they register the image (URL parameter `inference_id`): the id of the
   prediction, or the new one when it had none, as they do for other

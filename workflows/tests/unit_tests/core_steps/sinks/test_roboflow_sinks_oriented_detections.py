@@ -420,7 +420,16 @@ def test_workflow_with_oriented_detections_fails_at_the_vision_events_sink(
 # --------------------------------------------------------------------------
 
 
-def _upload(version: str, predictions, client, **parameters):
+def _upload(
+    version: str,
+    predictions,
+    client,
+    *,
+    cache: InMemoryWorkflowsCache = None,
+    thread_pool_executor=None,
+    real_quota: bool = False,
+    **parameters,
+):
     module = _module(f"dataset_upload.{version}")
     implementation = _module("dataset_upload.v1")
     [block_class] = [
@@ -430,10 +439,10 @@ def _upload(version: str, predictions, client, **parameters):
         and value.__module__ == module.__name__
     ]
     block = block_class(
-        cache=InMemoryWorkflowsCache(),
+        cache=InMemoryWorkflowsCache() if cache is None else cache,
         api_key="key",
         background_tasks=None,
-        thread_pool_executor=None,
+        thread_pool_executor=thread_pool_executor,
         disable_sinks=False,
         platform_client=client,
     )
@@ -458,6 +467,8 @@ def _upload(version: str, predictions, client, **parameters):
     if version == "v2":
         arguments.update(data_percentage=100.0, metadata=None)
     arguments.update(parameters)
+    if real_quota:
+        return block.run(**arguments)
     with mock.patch.object(
         implementation, "use_credit_of_matching_strategy", return_value="quota"
     ), mock.patch.object(implementation, "return_strategy_credit"):
@@ -567,6 +578,94 @@ def test_dataset_upload_keeps_scaling_upright_boxes_of_a_downscaled_image(
     # Bounds halved and rounded to whole pixels: (69, 51, 131, 99).
     assert (row["x"], row["y"]) == pytest.approx((100.0, 75.0))
     assert (row["width"], row["height"]) == pytest.approx((62.0, 48.0))
+
+
+# The rejection applies only to an item the block is about to upload. The
+# tests below use the real usage quota code on a real cache.
+_HALF = (WIDTH // 2, HEIGHT // 2)
+_QUOTA_SKIP = [
+    {
+        "error_status": False,
+        "message": "Registration skipped due to usage quota exceeded",
+    }
+]
+_tensor_only = pytest.mark.skipif(
+    not TENSOR, reason="Only the tensor blocks reject this upload"
+)
+
+
+def test_dataset_upload_v2_skipped_by_sampling_is_still_skipped() -> None:
+    client = _platform_client()
+
+    result = _upload(
+        "v2",
+        _oriented(),
+        client,
+        real_quota=True,
+        max_image_size=_HALF,
+        data_percentage=0.0,
+    )
+
+    assert result == [
+        {
+            "error_status": False,
+            "message": "Registration skipped due to sampling settings",
+        }
+    ]
+    assert client.mock_calls == []
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_skipped_by_the_usage_quota_is_still_skipped(version) -> None:
+    client = _platform_client()
+
+    result = _upload(
+        version,
+        _oriented(),
+        client,
+        real_quota=True,
+        max_image_size=_HALF,
+        minutely_usage_limit=0,
+    )
+
+    assert result == _QUOTA_SKIP
+    assert client.register_image_at_roboflow.call_count == 0
+    assert client.annotate_image_at_roboflow.call_count == 0
+
+
+@_tensor_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_returns_the_quota_credit_of_a_rejected_item(version) -> None:
+    client, cache = _platform_client(), InMemoryWorkflowsCache()
+    one_credit = dict(cache=cache, real_quota=True, minutely_usage_limit=1)
+
+    with pytest.raises(RuntimeInputError, match="oriented detections"):
+        _upload(version, _oriented(), client, max_image_size=_HALF, **one_credit)
+    assert client.register_image_at_roboflow.call_count == 0
+
+    # The only credit of this minute is free again: an image that fits uses it.
+    assert _upload(version, _oriented(), client, **one_credit) == _REGISTERED
+    assert client.register_image_at_roboflow.call_count == 1
+
+
+@_tensor_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_in_the_background_rejects_before_scheduling(version) -> None:
+    client, executor = _platform_client(), mock.MagicMock()
+
+    with pytest.raises(RuntimeInputError, match="oriented detections"):
+        _upload(
+            version,
+            _oriented(),
+            client,
+            real_quota=True,
+            thread_pool_executor=executor,
+            fire_and_forget=True,
+            max_image_size=_HALF,
+        )
+
+    assert executor.submit.call_count == 0
+    assert client.mock_calls == []
 
 
 def _upload_step(version: str, max_image_size: tuple) -> dict:

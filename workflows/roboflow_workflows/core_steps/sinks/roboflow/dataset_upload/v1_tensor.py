@@ -408,12 +408,6 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         result = []
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
-        reject_downscaled_oriented_predictions(
-            images=images,
-            predictions=predictions,
-            persist_predictions=persist_predictions,
-            max_image_size=max_image_size,
-        )
         for image, prediction, img_name in zip(images, predictions, image_names):
             error_status, message = register_datapoint_at_roboflow(
                 image=image,
@@ -441,9 +435,9 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         return result
 
 
-def reject_downscaled_oriented_predictions(
-    images: List[WorkflowImageData],
-    predictions: List[Optional[TensorNativePrediction]],
+def reject_downscaled_oriented_prediction(
+    image: WorkflowImageData,
+    prediction: Optional[TensorNativePrediction],
     persist_predictions: bool,
     max_image_size: Tuple[int, int],
 ) -> None:
@@ -455,9 +449,9 @@ def reject_downscaled_oriented_predictions(
     original image.
 
     Args:
-        images: Images of the batch.
-        predictions: Predictions of the batch, aligned with `images`.
-        persist_predictions: Whether the block uploads the predictions.
+        image: Image to register.
+        prediction: Prediction of that image.
+        persist_predictions: Whether the block uploads the prediction.
         max_image_size: `(width, height)` an uploaded image must fit within.
 
     Raises:
@@ -466,21 +460,20 @@ def reject_downscaled_oriented_predictions(
     """
     if not persist_predictions:
         return
-    for image, prediction in zip(images, predictions):
-        if not is_native_obb(prediction) or len(prediction) == 0:
-            continue
-        height, width = image.numpy_image.shape[:2]
-        if width > max_image_size[0] or height > max_image_size[1]:
-            raise RuntimeInputError(
-                public_message="The Roboflow Dataset Upload block cannot upload "
-                f"oriented detections for an image of size {width}x{height}, "
-                f"larger than `max_image_size` {tuple(max_image_size)}, when the "
-                "tensor data representation is enabled: the image would be "
-                "downscaled and the oriented boxes would not, so the annotation "
-                "would not match the stored image. Raise `max_image_size` to "
-                "the image size or set `persist_predictions` to False.",
-                context="workflow_execution | step_execution",
-            )
+    if not is_native_obb(prediction) or len(prediction) == 0:
+        return
+    height, width = image.numpy_image.shape[:2]
+    if width > max_image_size[0] or height > max_image_size[1]:
+        raise RuntimeInputError(
+            public_message="The Roboflow Dataset Upload block cannot upload "
+            f"oriented detections for an image of size {width}x{height}, "
+            f"larger than `max_image_size` {tuple(max_image_size)}, when the "
+            "tensor data representation is enabled: the image would be "
+            "downscaled and the oriented boxes would not, so the annotation "
+            "would not match the stored image. Raise `max_image_size` to "
+            "the image size or set `persist_predictions` to False.",
+            context="workflow_execution | step_execution",
+        )
 
 
 def register_datapoint_at_roboflow(
@@ -527,6 +520,14 @@ def register_datapoint_at_roboflow(
         image_name=image_name,
         metadata=metadata,
     )
+    if fire_and_forget and (background_tasks or thread_pool_executor):
+        # An error raised inside the background task would not reach the step.
+        reject_downscaled_oriented_prediction(
+            image=image,
+            prediction=prediction,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
     if fire_and_forget and background_tasks:
         background_tasks.add_task(registration_task)
         return False, "Element registration happens in the background task"
@@ -582,6 +583,21 @@ def execute_registration(
     )
     if strategy_with_spare_credit is None:
         return False, "Registration skipped due to usage quota exceeded"
+    try:
+        reject_downscaled_oriented_prediction(
+            image=image,
+            prediction=prediction,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
+    except RuntimeInputError:
+        return_strategy_credit(
+            cache=cache,
+            workspace=workspace_name,
+            project=target_project,
+            strategy_name=strategy_with_spare_credit,
+        )
+        raise
     credit_to_be_returned = False
     try:
         local_image_id = image_name if image_name else str(uuid4())
