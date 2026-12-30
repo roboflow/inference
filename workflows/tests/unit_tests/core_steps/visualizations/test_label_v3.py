@@ -1,0 +1,352 @@
+"""Label Visualization v3: labels of oriented detections describe the rotated box.
+
+Runs in both data representations (see ``oriented_inputs``).
+"""
+
+from unittest import mock
+
+import numpy as np
+import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.visualizations.common.label_text import (
+    build_detection_labels,
+    build_oriented_detection_labels,
+)
+
+from .oriented_inputs import (
+    ALL_KINDS,
+    QUADRILATERAL,
+    TILTED,
+    UPRIGHT_KINDS,
+    UntouchedInput,
+    assert_image_output,
+    assert_siblings_declare_the_same_block,
+    block_module,
+    changed,
+    empty_oriented,
+    grey,
+    input_kinds,
+    make_block,
+    noise,
+    oriented,
+    oriented_payload,
+    pixels_of,
+    quadrilateral,
+    run_block,
+    run_workflow,
+    upright,
+    workflow_image,
+)
+
+PREVIOUS = "visualizations.label.v2"
+CURRENT = "visualizations.label.v3"
+TYPE = "roboflow_core/label_visualization@v3"
+TEXTS = [
+    "Class",
+    "Confidence",
+    "Class and Confidence",
+    "Index",
+    "Dimensions",
+    "Area",
+    "Area (mask)",
+    "Area (converted)",
+    "Tracker Id",
+    "Time In Zone",
+    "detection_id",
+]
+# Where the label box touches its anchor, by hand, for the tilted box. The
+# anchor is the corner of the rotated box that is up and left on screen, and
+# so on; supervision truncates it to a whole pixel. Each entry: the side of
+# the label box (`x_min`, `x_max`, `y_min`, `y_max`) and its coordinate.
+ANCHORED = {
+    "TOP_LEFT": {"x_min": 158, "y_max": 102},  # corner 0
+    "TOP_RIGHT": {"x_max": 261, "y_max": 162},  # corner 1
+    "BOTTOM_RIGHT": {"x_max": 241, "y_min": 197},  # corner 2
+    "BOTTOM_LEFT": {"x_min": 138, "y_min": 137},  # corner 3
+    "CENTER_LEFT": {"x_max": 148},  # middle of the side corner 3 -> corner 0
+}
+
+
+def _label_box(output: np.ndarray, source: np.ndarray) -> dict:
+    ys, xs = np.nonzero(changed(output, source))
+    return {
+        "x_min": int(xs.min()),
+        "x_max": int(xs.max()),
+        "y_min": int(ys.min()),
+        "y_max": int(ys.max()),
+    }
+
+
+def _draw(predictions, pixels, **parameters):
+    result = run_block(
+        make_block(block_module(CURRENT)),
+        image=workflow_image(pixels),
+        predictions=predictions,
+        copy_image=True,
+        **parameters,
+    )
+    return pixels_of(result)
+
+
+def _texts(predictions, text: str) -> list:
+    """Run the block and return the label texts it drew."""
+    module, recorded = block_module(CURRENT), []
+    build = module.build_oriented_detection_labels
+
+    def spy(*args, **kwargs):
+        labels = build(*args, **kwargs)
+        recorded.append([str(label) for label in labels])
+        return labels
+
+    with mock.patch.object(module, "build_oriented_detection_labels", spy):
+        _draw(predictions, grey(), text=text)
+    assert len(recorded) == 1
+    return recorded[0]
+
+
+@pytest.mark.parametrize("kind", UPRIGHT_KINDS)
+@pytest.mark.parametrize(
+    "parameters",
+    [{"text": text} for text in TEXTS]
+    + [
+        {"text_position": "CENTER", "text_scale": 0.5, "border_radius": 4},
+        {"text_size_mode": "Automatic", "color_axis": "INDEX"},
+        {"color_axis": "TRACK", "text_color": "#000000", "text_padding": 3},
+    ],
+)
+def test_label_v3_matches_v2_for_upright_input(kind: str, parameters: dict) -> None:
+    outputs = []
+    for path in (PREVIOUS, CURRENT):
+        outputs.append(
+            pixels_of(
+                run_block(
+                    make_block(block_module(path)),
+                    image=workflow_image(noise()),
+                    predictions=upright(kind),
+                    copy_image=True,
+                    **parameters,
+                )
+            )
+        )
+
+    assert np.array_equal(outputs[1], outputs[0])
+    if kind != "empty":
+        assert not np.array_equal(outputs[1], noise())
+
+
+@pytest.mark.parametrize("copy_image", [True, False])
+def test_label_v3_matches_v2_for_masks_and_their_center_of_mass(
+    copy_image: bool,
+) -> None:
+    outputs = []
+    for path in (PREVIOUS, CURRENT):
+        image = workflow_image(noise())
+        result = run_block(
+            make_block(block_module(path)),
+            image=image,
+            predictions=upright("instance_segmentation"),
+            copy_image=copy_image,
+            text="Area",
+            text_position="CENTER_OF_MASS",
+        )
+        outputs.append((pixels_of(result), image.numpy_image))
+
+    (previous, previous_input), (current, current_input) = outputs
+    assert np.array_equal(current, previous)
+    assert np.array_equal(current_input, previous_input)
+    assert not np.array_equal(current, noise())
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # 120 x 40 px around (200, 150); the upright bounds are 123 x 94 px.
+        ("Dimensions", ["200, 150 120x40"]),
+        # 120 * 40; the upright bounds cover 11,728 px².
+        ("Area", ["4800"]),
+        ("Class", ["forklift"]),
+        ("Confidence", ["0.90"]),
+        ("Class and Confidence", ["forklift 0.90"]),
+        ("Index", ["0"]),
+    ],
+)
+def test_label_v3_texts_describe_the_tilted_box(text: str, expected: list) -> None:
+    predictions = oriented()
+    untouched = UntouchedInput(predictions)
+
+    assert _texts(predictions, text) == expected
+    untouched.check()
+
+
+def test_label_v3_texts_describe_a_quadrilateral() -> None:
+    # Corners (100, 100), (200, 100), (220, 150), (100, 150): their mean is
+    # (155, 125); corner 0 -> corner 1 is 100 px and corner 0 -> corner 3 is
+    # 50 px long; the shoelace area is 5,500 px².
+    assert _texts(quadrilateral(), "Dimensions") == ["155, 125 100x50"]
+    assert _texts(quadrilateral(), "Area") == ["5500"]
+
+
+def test_label_v3_texts_of_two_oriented_boxes_keep_their_order() -> None:
+    second = (90.0, 60.0, 60.0, 30.0, -20.0, 0.8, 1, False, "pallet-1", "pallet")
+
+    assert _texts(oriented(TILTED, second), "Dimensions") == [
+        "200, 150 120x40",
+        "90, 60 60x30",
+    ]
+    assert _texts(oriented(TILTED, second), "Area") == ["4800", "1800"]
+
+
+@pytest.mark.parametrize("text_position", sorted(ANCHORED))
+def test_label_v3_anchors_the_label_on_the_tilted_box(text_position: str) -> None:
+    output = _draw(oriented(), grey(), text="Class", text_position=text_position)
+
+    box = _label_box(output, grey())
+    assert {side: box[side] for side in ANCHORED[text_position]} == ANCHORED[
+        text_position
+    ]
+
+
+def test_label_v3_centers_the_label_on_the_tilted_box() -> None:
+    output = _draw(oriented(), grey(), text="Class", text_position="CENTER")
+
+    box = _label_box(output, grey())
+    assert abs((box["x_min"] + box["x_max"]) / 2 - 200) <= 1
+    assert abs((box["y_min"] + box["y_max"]) / 2 - 150) <= 1
+
+
+def test_label_v3_center_of_mass_needs_a_mask() -> None:
+    # As for ordinary detections without a mask.
+    with pytest.raises(ValueError, match="CENTER_OF_MASS"):
+        _draw(oriented(), grey(), text_position="CENTER_OF_MASS")
+
+
+@pytest.mark.parametrize("copy_image", [True, False])
+def test_label_v3_returns_the_image_for_an_empty_oriented_prediction(
+    copy_image: bool,
+) -> None:
+    predictions = empty_oriented()
+    untouched = UntouchedInput(predictions)
+
+    result = run_block(
+        make_block(block_module(CURRENT)),
+        image=workflow_image(noise()),
+        predictions=predictions,
+        copy_image=copy_image,
+        text="Dimensions",
+    )
+
+    assert np.array_equal(pixels_of(result), noise())
+    untouched.check()
+
+
+def test_label_v3_draws_into_the_input_image_without_a_copy() -> None:
+    image = workflow_image(grey())
+
+    result = run_block(
+        make_block(block_module(CURRENT)),
+        image=image,
+        predictions=oriented(),
+        copy_image=False,
+    )
+
+    assert not np.array_equal(pixels_of(result), grey())
+    assert np.array_equal(image.numpy_image, pixels_of(result))
+
+
+def test_label_v3_runs_in_a_workflow_with_oriented_detections() -> None:
+    output = run_workflow(
+        step={
+            "type": TYPE,
+            "image": "$inputs.image",
+            "predictions": "$inputs.predictions",
+            "text": "Dimensions",
+            "text_position": "TOP_LEFT",
+        },
+        predictions_inputs={"predictions": oriented_payload(TILTED)},
+        pixels=grey(),
+    )
+
+    box = _label_box(output, grey())
+    assert (box["x_min"], box["y_max"]) == (158, 102)
+
+
+def test_label_v3_manifest() -> None:
+    manifest = make_block(block_module(CURRENT)).get_manifest()
+
+    parsed = manifest.model_validate(
+        {
+            "type": TYPE,
+            "name": "labels",
+            "images": "$inputs.image",
+            "predictions": "$steps.model.predictions",
+        }
+    )
+
+    assert parsed.type == TYPE
+    assert (parsed.text, parsed.text_position) == ("Class", "TOP_LEFT")
+    assert input_kinds(manifest) == ALL_KINDS
+    assert_image_output(manifest)
+    assert manifest.model_json_schema()["version"] == "v3"
+
+
+def test_label_v3_siblings_declare_the_same_block() -> None:
+    assert_siblings_declare_the_same_block(CURRENT)
+
+
+def _plain(corners, **data) -> sv.Detections:
+    corners = np.asarray(corners, dtype=np.float64).reshape(-1, 4, 2)
+    return sv.Detections(
+        xyxy=np.concatenate((corners.min(axis=1), corners.max(axis=1)), axis=1),
+        class_id=np.zeros(len(corners), dtype=int),
+        confidence=np.full(len(corners), 0.5),
+        data={"class_name": np.array(["box"] * len(corners)), **data},
+    )
+
+
+def test_oriented_labels_drop_the_fraction_as_upright_labels_do() -> None:
+    # 100.9 x 50.9 px around (150.45, 125.45), upright, given as corners.
+    corners = [[100.0, 100.0], [200.9, 100.0], [200.9, 150.9], [100.0, 150.9]]
+    detections = _plain([corners])
+
+    oriented_labels = build_oriented_detection_labels(
+        detections, "Dimensions", [corners]
+    )
+
+    assert oriented_labels == ["150, 125 100x50"]
+    assert oriented_labels == build_detection_labels(detections, "Dimensions")
+    # 100.9 * 50.9 = 5135.81
+    assert build_oriented_detection_labels(detections, "Area", [corners]) == ["5135"]
+
+
+def test_oriented_labels_read_a_side_measured_just_below_a_whole_number() -> None:
+    # A 120 x 40 box turned by 30 degrees: the corners are irrational, and the
+    # sides computed from them are 119.99999999999999 and 40.00000000000001.
+    turn = np.deg2rad(30.0)
+    axes = np.array([[np.cos(turn), np.sin(turn)], [-np.sin(turn), np.cos(turn)]])
+    local = np.array([[-60, -20], [60, -20], [60, 20], [-60, 20]], dtype=np.float64)
+    corners = local @ axes + [200.0, 150.0]
+
+    labels = build_oriented_detection_labels(_plain([corners]), "Dimensions", [corners])
+
+    assert labels == ["200, 150 120x40"]
+    assert build_oriented_detection_labels(_plain([corners]), "Area", [corners]) == [
+        "4800"
+    ]
+
+
+def test_oriented_labels_of_no_box_are_no_labels() -> None:
+    empty = np.empty((0, 4, 2))
+
+    assert build_oriented_detection_labels(_plain(empty), "Dimensions", empty) == []
+    assert build_oriented_detection_labels(_plain(empty), "Area", empty) == []
+
+
+@pytest.mark.parametrize(
+    "text", ["Class", "Confidence", "Index", "Tracker Id", "Time In Zone", "note"]
+)
+def test_oriented_labels_of_other_texts_are_the_ordinary_labels(text: str) -> None:
+    detections = _plain([QUADRILATERAL], note=np.array(["checked"]))
+
+    oriented_labels = build_oriented_detection_labels(detections, text, [QUADRILATERAL])
+
+    assert list(oriented_labels) == list(build_detection_labels(detections, text))
