@@ -43,6 +43,7 @@ from inference.usage_tracking.payload_helpers import (
 )
 from inference.usage_tracking.plan_details import PlanDetails
 from inference.usage_tracking.redis_queue import RedisQueue
+from inference.usage_tracking.sqlite_queue import SQLiteQueue
 from inference_sdk.config import outbound_service_secret
 from inference_sdk.http.errors import HTTPCallErrorError
 
@@ -99,9 +100,21 @@ def memory_collector(usage_collector_with_mocked_threads):
     return collector
 
 
-def test_workflow_grants_last_only_as_long_as_their_usage(memory_collector):
+@pytest.mark.parametrize(
+    "capacity", [10, 1, None], ids=["flush", "queue-full", "sqlite"]
+)
+def test_workflow_grants_keep_retry_rows_separate_until_accepted(
+    memory_collector, capacity, tmp_path
+):
     collector = memory_collector
+    db_file = tmp_path / "usage.db"
+    if capacity is None:
+        collector._queue = SQLiteQueue(db_file_path=str(db_file))
+        collector._api_keys_hashing_enabled = True
+    else:
+        collector._queue.maxsize = capacity
     attempts = []
+    delegated = []
 
     def record(key, frames):
         collector.record_usage(
@@ -111,6 +124,7 @@ def test_workflow_grants_last_only_as_long_as_their_usage(memory_collector):
             resource_details={"billable": True},
             api_key=key,
             frames=frames,
+            execution_duration=frames / 8,
         )
 
     def post(url, **kwargs):
@@ -125,7 +139,11 @@ def test_workflow_grants_last_only_as_long_as_their_usage(memory_collector):
         )
         if key == "wfgr_pending" and row["processed_frames"] == 2:
             record(key, 3)  # The next window starts before this one is accepted.
-        if key == "wfgr_retry" and row["processed_frames"] == 7:
+        if key == "wfgr_retry":
+            delegated.append(row)
+            if len(delegated) == 1:
+                raise requests.Timeout()
+        if key == "ordinary-key" and row["processed_frames"] == 1:
             return mock.Mock(status_code=500)
         return mock.Mock(status_code=200)
 
@@ -138,19 +156,31 @@ def test_workflow_grants_last_only_as_long_as_their_usage(memory_collector):
         plan.return_value.status_code = 200
         plan.return_value.json.return_value = {"is_enterprise": False}
         collector.push_usage_payloads()
+        if capacity is None:
+            stored = db_file.read_bytes()
+            assert b"wfgr_" not in stored
+            assert sha256_hash("wfgr_retry", length=-1).encode() in stored
         record("wfgr_retry", 4)
+        record("ordinary-key", 5)
         collector.push_usage_payloads()
 
     assert sorted(attempts) == [
         ("Bearer ordinary-key", 1, False),
+        ("Bearer ordinary-key", 6, False),
         ("Bearer wfgr_pending", 2, False),
         ("Bearer wfgr_pending", 3, False),
+        ("Bearer wfgr_retry", 4, False),
         ("Bearer wfgr_retry", 7, False),
-        ("Bearer wfgr_retry", 11, False),
+        ("Bearer wfgr_retry", 7, False),
     ]
+    first, retry, fresh = delegated
+    assert retry == first
+    assert fresh["exec_session_id"] == first["exec_session_id"]
+    assert fresh["execution_duration"] == 0.5
     assert collector._queue.empty()
     assert not collector._usage
-    assert not collector._hashed_api_keys
+    if capacity is not None:
+        assert not collector._hashed_api_keys
     assert set(collector._resource_details) == {"ordinary-key"}
     assert set(collector._plan_details.api_keys_plans) == {
         sha256_hash("ordinary-key", length=-1)

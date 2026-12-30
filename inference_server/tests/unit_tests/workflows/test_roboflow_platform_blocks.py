@@ -232,6 +232,23 @@ def test_workflow_grant_authenticates_direct_platform_calls(monkeypatch, endpoin
     assert host.platform_http.INTERNAL_SERVICE_SECRET_HEADER not in ordinary.headers
 
 
+def test_workspace_cache_only_reuses_ordinary_keys(monkeypatch):
+    monkeypatch.setattr(
+        host.configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    with requests_mock.Mocker() as calls:
+        calls.register_uri(
+            requests_mock.ANY, requests_mock.ANY, json={"workspace": "owner"}
+        )
+
+        for _ in range(2):
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("ordinary") == "owner"
+        assert calls.call_count == 1
+        for _ in range(2):
+            assert host.PLATFORM_CLIENT.get_roboflow_workspace("wfgr_scoped") == "owner"
+        assert calls.call_count == 3
+
+
 @pytest.mark.parametrize("endpoint", ["", "apiproxy/google_vision_ocr"])
 def test_workflow_grant_rejects_redirects(monkeypatch, endpoint):
     monkeypatch.setattr(host.configuration, "API_PROXY_BASE_URL", API_URL)

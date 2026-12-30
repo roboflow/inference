@@ -3113,17 +3113,23 @@ def test_serverless_dispatch_invalid_issuer_json(serverless_dispatch):
     execution.init.assert_not_called()
 
 
+@pytest.mark.parametrize("expires_during_startup", [False, True])
 def test_delegated_stream_passes_issuer_deadline_to_worker(
-    serverless_dispatch, monkeypatch
+    serverless_dispatch, monkeypatch, expires_during_startup
 ):
     client, issuer, _ = serverless_dispatch
-    worker = AsyncMock(
-        return_value=http_api.WebRTCWorkerResult(
-            answer={"type": "answer", "sdp": "answer"}
-        )
-    )
-    monkeypatch.setattr(http_api, "start_worker", worker)
     expiry = int(time.time()) + 60
+
+    async def start_worker(*, webrtc_request):
+        if expires_during_startup:
+            monkeypatch.setattr(
+                http_api, "time", MagicMock(wraps=time, time=lambda: expiry)
+            )
+
+        return http_api.WebRTCWorkerResult(answer={"type": "answer", "sdp": "answer"})
+
+    worker = AsyncMock(side_effect=start_worker)
+    monkeypatch.setattr(http_api, "start_worker", worker)
     issuer.get(
         "https://api.example/serverless/usage-check?nocache=true",
         payload=_dispatch_approval(operation="stream", expiresAt=expiry),
@@ -3143,7 +3149,12 @@ def test_delegated_stream_passes_issuer_deadline_to_worker(
 
     response = client.post("/initialise_webrtc_worker", **request)
 
-    assert response.status_code == 200
+    if expires_during_startup:
+        assert response.status_code == 401
+        assert "sdp" not in response.json()
+    else:
+        assert response.status_code == 200
+        assert response.json()["sdp"] == "answer"
     payload = worker.await_args.kwargs["webrtc_request"]
     assert payload._workflow_grant_expires_at == expiry
     assert payload.processing_timeout == 3600

@@ -23,6 +23,10 @@ from streamvision.webrtc_worker.entities import WebRTCWorkerRequest
         "close_error",
         "idle_expiry",
         "setup_expiry",
+        "answer_expiry",
+        "acknowledged_answer_expiry",
+        "blocked_transport_expiry",
+        "processing_expiry",
     ],
 )
 def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
@@ -83,11 +87,24 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
         host = SimpleNamespace(async_push_usage_payloads=AsyncMock())
         monkeypatch.setattr(webrtc, "get_webrtc_worker_host", lambda: host)
 
+        attempts = []
         answers = []
 
         async def send_answer(answer):
+            attempts.append(answer)
+            if ending == "blocked_transport_expiry" or (
+                ending == "answer_expiry" and answer.answer is not None
+            ):
+                await asyncio.Event().wait()
+
             answers.append(answer)
-            if ending in {"idle_expiry", "setup_expiry"}:
+            if ending == "acknowledged_answer_expiry":
+                # The queue accepted the write while its acknowledgement was pending.
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return
+            if ending.endswith("_expiry"):
                 return
 
             if ending == "cancel":
@@ -111,14 +128,17 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
             webrtc_offer={"type": "offer", "sdp": "v=0"},
             stream_output=[],
         )
-        if ending in {"idle_expiry", "setup_expiry"}:
+        if ending.endswith("_expiry"):
             request.api_key = "wfgr_example"
             expiry = int(time.time()) + 60
+            if ending == "processing_expiry":
+                # An idle peer must honor a shorter limit even with a live grant.
+                request.processing_timeout = 1
+            else:
+                monkeypatch.setattr(
+                    webrtc, "time", SimpleNamespace(time=lambda: expiry - 0.05)
+                )
             assert request.bind_workflow_grant(expiry)
-            # Leave just enough time to enter a blocked negotiation or idle wait.
-            monkeypatch.setattr(
-                webrtc, "time", SimpleNamespace(time=lambda: expiry - 0.05)
-            )
 
         task = asyncio.create_task(
             webrtc.init_rtc_peer_connection_with_loop(request, send_answer=send_answer)
@@ -135,11 +155,18 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
         else:
             await asyncio.wait_for(task, timeout=2)
 
-        if ending == "setup_expiry":
+        if ending in {"answer_expiry", "blocked_transport_expiry"}:
+            assert len(attempts) == 2
+            assert attempts[0].answer.sdp == "v=0"
+            assert attempts[1].answer is None
+            assert attempts[1].exception_type == "RoboflowAPINotAuthorizedError"
+        if ending == "blocked_transport_expiry":
+            assert answers == []
+        if ending in {"setup_expiry", "answer_expiry"}:
             assert len(answers) == 1
             assert answers[0].exception_type == "RoboflowAPINotAuthorizedError"
             assert answers[0].answer is None
-        if ending == "idle_expiry":
+        if ending in {"idle_expiry", "processing_expiry", "acknowledged_answer_expiry"}:
             assert len(answers) == 1
             assert answers[0].answer.sdp == "v=0"
 

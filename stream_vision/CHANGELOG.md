@@ -4,6 +4,12 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+### Fixed
+
+- Delegated WebRTC sessions stop at the earlier of the processing limit and the
+  authorization deadline, even when idle. Workers report expiration if the deadline
+  interrupts setup or delivery of the connection answer.
+
 ## `0.2.5`
 
 ### Fixed

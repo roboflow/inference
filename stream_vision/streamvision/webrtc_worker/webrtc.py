@@ -1003,13 +1003,18 @@ async def init_rtc_peer_connection_with_loop(
     _quiet_turn_bind_failures(asyncio.get_running_loop())
 
     async def reject_expired_grant():
-        await _deliver_answer(
-            send_answer,
-            WebRTCWorkerResult(
-                exception_type=RoboflowAPINotAuthorizedError.__name__,
-                error_message="Stream authorization expired",
-            ),
-        )
+        # A stalled answer queue must not stall session cleanup too.
+        try:
+            async with asyncio.timeout(1):
+                await _deliver_answer(
+                    send_answer,
+                    WebRTCWorkerResult(
+                        exception_type=RoboflowAPINotAuthorizedError.__name__,
+                        error_message="Stream authorization expired",
+                    ),
+                )
+        except TimeoutError:
+            logger.warning("Could not deliver the stream expiration notice in time")
 
     # A queued worker may start after the HTTP server checked authorization.
     expires_at = getattr(webrtc_request, "_workflow_grant_expires_at", None)
@@ -1539,30 +1544,31 @@ async def init_rtc_peer_connection_with_loop(
                     peer_connection.connectionState,
                 )
 
-                if expires_at is not None and expires_at <= time.time():
-                    await reject_expired_grant()
-                    return
+                if expires_at is None or expires_at > time.time():
+                    await _deliver_answer(
+                        send_answer,
+                        WebRTCWorkerResult(
+                            answer={
+                                "type": peer_connection.localDescription.type,
+                                "sdp": peer_connection.localDescription.sdp,
+                            },
+                        ),
+                    )
+                    answered = True
+                    # A transport may complete the write as its timeout fires.
+                    if cutoff.expired():
+                        return
 
-                answered = True
-                await _deliver_answer(
-                    send_answer,
-                    WebRTCWorkerResult(
-                        answer={
-                            "type": peer_connection.localDescription.type,
-                            "sdp": peer_connection.localDescription.sdp,
-                        },
-                    ),
-                )
-
-                logger.info("Answer sent, waiting for termination event")
-                await terminate_event.wait()
-                logger.info("Termination event received, closing WebRTC connection")
+                    logger.info("Answer sent, waiting for termination event")
+                    await terminate_event.wait()
+                    logger.info("Termination event received, closing WebRTC connection")
         except TimeoutError:
             if not cutoff.expired():
                 raise
 
-            if not answered:
-                await reject_expired_grant()
+        # If the deadline cancelled the SDP write, the caller still needs a result.
+        if not answered:
+            await reject_expired_grant()
     finally:
         for task in processing_tasks:
             task.cancel()

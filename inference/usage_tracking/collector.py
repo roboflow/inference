@@ -118,6 +118,33 @@ ERROR_STATUS_CODE_KEY = "error_status_code"
 ERROR_TYPE_KEY = "error_type"
 
 
+def _zip_queued_payloads(
+    usage_payloads: List[APIKeyUsage], ordinary_hashes: Optional[frozenset[APIKeyHash]]
+) -> List[APIKeyUsage]:
+    # A timed-out grant submission might already have been counted. Keep its
+    # timestamps and counters intact even when the queue compacts a full batch.
+    ordinary = []
+    delegated = []
+    for payload in usage_payloads:
+        keys = {}
+        grants = {}
+        for key, rows in payload.items():
+            can_merge = (
+                key in ordinary_hashes
+                if ordinary_hashes is not None
+                else not is_workflow_grant(key)
+            )
+            if can_merge:
+                keys[key] = rows
+            else:
+                grants[key] = rows
+        if grants:
+            delegated.extend(zip_usage_payloads([grants]))
+        if keys:
+            ordinary.append(keys)
+    return delegated + zip_usage_payloads(ordinary)
+
+
 class UsageCollector:
     _lock = Lock()
 
@@ -427,6 +454,16 @@ class UsageCollector:
             usage_key = f"{usage_key}:{stream_session_id}"
         return usage_key
 
+    def _ordinary_hashes(self) -> Optional[frozenset[APIKeyHash]]:
+        if not self._api_keys_hashing_enabled:
+            return None
+        # After a restart an unknown SQLite hash could belong to a grant.
+        return frozenset(
+            digest
+            for key, digest in self._hashed_api_keys.copy().items()
+            if not is_workflow_grant(key)
+        )
+
     def _enqueue_payload(self, payload: UsagePayload):
         logger.debug("Enqueuing usage payload")
         if not payload:
@@ -437,8 +474,8 @@ class UsageCollector:
             else:
                 usage_payloads = self._dump_usage_queue_no_lock()
                 usage_payloads.append(payload)
-                merged_usage_payloads = zip_usage_payloads(
-                    usage_payloads=usage_payloads,
+                merged_usage_payloads = _zip_queued_payloads(
+                    usage_payloads, self._ordinary_hashes()
                 )
                 # Distinct sessions may not compress below the queue capacity.
                 # Keep the merged payloads in one slot so enqueueing cannot
@@ -452,21 +489,23 @@ class UsageCollector:
         resource_id: str = "",
         api_key: str = "",
     ):
-        """Cache resource metadata without per-call origins or batch billing.
+        """Cache reusable resource metadata for ordinary API keys.
+
+        Workflow grants keep metadata on the usage row only. Origins and batch
+        billing details also remain specific to each call.
 
         Args:
             category: Usage category owning the resource.
             resource_details: Metadata to cache; the caller's mapping is unchanged.
             resource_id: Resource identifier, derived from cacheable metadata
                 when omitted.
-            api_key: API key whose resource metadata is cached.
+            api_key: Credential for the resource. Workflow grants skip this cache.
 
         Raises:
             ValueError: The usage category is empty.
         """
         if not category:
             raise ValueError("Category is compulsory when recording resource details.")
-        # A grant belongs to one run. Its metadata travels with the usage row.
         if is_workflow_grant(api_key):
             return
         if not resource_details or not isinstance(resource_details, dict):
@@ -799,9 +838,7 @@ class UsageCollector:
         usage_payloads = self._dump_usage_queue_with_lock()
         if not usage_payloads:
             return
-        merged_payloads: APIKeyUsage = zip_usage_payloads(
-            usage_payloads=usage_payloads,
-        )
+        merged_payloads = _zip_queued_payloads(usage_payloads, self._ordinary_hashes())
         self._offload_to_api(payloads=merged_payloads)
 
     def _offload_to_api(self, payloads: List[APIKeyUsage]):

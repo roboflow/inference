@@ -337,6 +337,33 @@ def send_usage_payload(
     return api_keys_hashes_failed
 
 
+def _zip_queued_payloads(
+    usage_payloads: List[APIKeyUsage], ordinary_hashes: Optional[frozenset[APIKeyHash]]
+) -> List[APIKeyUsage]:
+    # A timed-out grant submission might already have been counted. Keep its
+    # timestamps and counters intact even when the queue compacts a full batch.
+    ordinary = []
+    delegated = []
+    for payload in usage_payloads:
+        keys = {}
+        grants = {}
+        for key, rows in payload.items():
+            can_merge = (
+                key in ordinary_hashes
+                if ordinary_hashes is not None
+                else not key.startswith("wfgr_")
+            )
+            if can_merge:
+                keys[key] = rows
+            else:
+                grants[key] = rows
+        if grants:
+            delegated.extend(zip_usage_payloads([grants]))
+        if keys:
+            ordinary.append(keys)
+    return delegated + zip_usage_payloads(ordinary)
+
+
 class Delivery:
     """Moves recorded rows from the pending list to the queue and to the platform.
 
@@ -479,6 +506,17 @@ class Delivery:
             }
 
         return api_keys
+
+    def _ordinary_hashes(self) -> Optional[frozenset[APIKeyHash]]:
+        if not self._api_keys_hashing_enabled:
+            return None
+        # After a restart an unknown SQLite hash could belong to a grant.
+        with self._api_keys_lock:
+            return frozenset(
+                digest
+                for key, digest in self._hashed_api_keys.items()
+                if not key.startswith("wfgr_")
+            )
 
     def _known_hashes(self) -> Set[APIKeyHash]:
         with self._api_keys_lock:
@@ -791,7 +829,7 @@ class Delivery:
 
         dumped = self._take_raw_queue_locked()
         try:
-            merged = zip_usage_payloads(usage_payloads=[*dumped, payload])
+            merged = _zip_queued_payloads([*dumped, payload], self._ordinary_hashes())
             stored = self._put(merged) if merged else True
         except BaseException:
             self._restore_taken_queue_locked(dumped)
@@ -930,8 +968,9 @@ class Delivery:
         process that serves their key. The pass is bounded: it reads as many
         batches as the queue held when it started, and stops earlier when the
         queue runs empty, an empty batch is read or ``may_start`` refuses. Rows
-        not read stay queued. The payloads read are merged into one payload
-        per execution session, streams apart from images, with additional
+        not read stay queued. Ordinary keys are merged by execution session.
+        Workflow grants keep each queued window separate so retries have
+        stable counters. Both modes split streams from images, with additional
         payloads for rows closed by the list bound. Rows the platform did not
         accept go back to the queue while ``may_start`` allows queue writes,
         otherwise to the pending list. The pass is made whatever the backoff
@@ -972,7 +1011,7 @@ class Delivery:
     ) -> None:
         unsent = payloads
         try:
-            unsent = zip_usage_payloads(usage_payloads=payloads)
+            unsent = _zip_queued_payloads(payloads, self._ordinary_hashes())
             self._post_all(unsent, gate)
         finally:
             self._return_unsent(unsent, gate, deadline)

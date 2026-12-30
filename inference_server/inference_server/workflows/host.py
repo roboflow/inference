@@ -520,9 +520,6 @@ from inference_server.hosted.assume_identity import (  # noqa: E402
     ENFORCE_CREDITS_VERIFICATION_HEADER,
 )
 from inference_server.hosted.common import service_secret_is_valid  # noqa: E402
-from inference_server.hosted.workflow_dispatch import (  # noqa: E402
-    workflow_service_headers,
-)
 from inference_server.legacy import bridge as legacy_bridge  # noqa: E402
 from inference_server.legacy.bridge import LoopBridge  # noqa: E402
 from inference_server.legacy.errors import (  # noqa: E402
@@ -541,6 +538,9 @@ from inference_server.platform_http import (  # noqa: E402
     CLIENT_TIMEOUT_HEADER,
     _add_params_to_url,
     _platform_request,
+)
+from inference_server.workflow_credentials import (  # noqa: E402
+    workflow_service_headers,
 )
 from inference_server.workflows import definition_cache  # noqa: E402
 from inference_server.workflows.errors import (  # noqa: E402
@@ -800,6 +800,7 @@ def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> di
         raise RoboflowAPIConnectionError(
             "Cannot authorize a delegated platform request."
         )
+
     return headers
 
 
@@ -987,6 +988,9 @@ class ServerRoboflowPlatformClient:
     def get_roboflow_workspace(self, api_key: str) -> str:
         if not api_key:
             raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
+        if api_key.startswith("wfgr_"):
+            return self._fetch_roboflow_workspace(api_key=api_key)
+
         cache_key = sha256(api_key.encode("utf-8")).hexdigest()
         with _WORKSPACE_CACHE_LOCK:
             cached_workspace_id = _WORKSPACE_CACHE.get(cache_key)

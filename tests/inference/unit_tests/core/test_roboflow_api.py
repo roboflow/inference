@@ -5395,6 +5395,27 @@ def test_workflow_grant_authenticates_direct_platform_calls(
     assert roboflow_api.INTERNAL_SERVICE_SECRET_HEADER not in ordinary.headers
 
 
+def test_workspace_cache_only_reuses_ordinary_keys(monkeypatch, requests_mock):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    requests_mock.register_uri(ANY, ANY, json={"workspace": "owner"})
+
+    for _ in range(2):
+        assert get_roboflow_workspace("regular-cache-check") == "owner"
+    assert requests_mock.call_count == 1
+    for _ in range(2):
+        assert get_roboflow_workspace("wfgr_cache_check") == "owner"
+    assert requests_mock.call_count == 3
+
+
+def test_workflow_grant_refuses_lora_before_cache_or_request(
+    monkeypatch, requests_mock
+):
+    monkeypatch.setattr(roboflow_api, "MODELS_CACHE_AUTH_ENABLED", False)
+    with pytest.raises(roboflow_api.RoboflowAPINotAuthorizedError):
+        roboflow_api.get_roboflow_base_lora("wfgr_lora", "repo", "revision", "device")
+    assert not requests_mock.called
+
+
 @pytest.mark.parametrize("endpoint", ["", "apiproxy/google_vision_ocr"])
 def test_workflow_grant_rejects_redirects(monkeypatch, requests_mock, endpoint):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")

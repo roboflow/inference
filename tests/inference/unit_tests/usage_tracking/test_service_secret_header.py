@@ -133,8 +133,10 @@ def test_no_secret_header_when_secret_is_blank(monkeypatch, value):
 def test_unsendable_secret_does_not_stop_plan_and_usage_requests(
     monkeypatch, caplog, value
 ):
-    # The inference logger normally bypasses caplog's root handler.
-    monkeypatch.setattr(logging.getLogger("inference"), "propagate", True)
+    # Capture exactly once even if the suite already attaches caplog locally.
+    logger = logging.getLogger("inference")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
     monkeypatch.setattr(utils, "ROBOFLOW_INTERNAL_SERVICE_SECRET", value)
     roboflow_api.sendable_service_secret.cache_clear()
     caplog.set_level(logging.DEBUG)

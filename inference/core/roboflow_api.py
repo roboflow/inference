@@ -109,6 +109,7 @@ from inference.core.utils.requests import (
 )
 from inference.core.utils.url_utils import wrap_url
 from inference.core.version import __version__
+from inference.core.workflow_credentials import workflow_service_headers
 
 LOCAL_API_KEY = "local"
 
@@ -405,10 +406,6 @@ def _workflow_grant(api_key: Optional[str]) -> Optional[str]:
 
 
 def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> dict:
-    from inference.core.interfaces.http.workflow_dispatch import (
-        workflow_service_headers,
-    )
-
     headers = workflow_service_headers(
         grant=grant,
         secret=sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or ""),
@@ -422,10 +419,33 @@ def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> di
         raise RoboflowAPIConnectionError(
             "Cannot authorize a delegated platform request."
         )
+
     return headers
 
 
-@ttl_cache(ttl=MODELS_CACHE_AUTH_CACHE_TTL, maxsize=MODELS_CACHE_AUTH_CACHE_MAX_SIZE)
+def cache_ordinary_api_keys(function):
+    """Cache ordinary lookups while revalidating short-lived workflow grants.
+
+    Args:
+        function: Lookup with api_key as its first parameter.
+
+    Returns:
+        A lookup that never stores grants or reuses their authorization.
+    """
+    cached = ttl_cache(
+        ttl=MODELS_CACHE_AUTH_CACHE_TTL, maxsize=MODELS_CACHE_AUTH_CACHE_MAX_SIZE
+    )(function)
+
+    @functools.wraps(function)
+    def lookup(api_key, *args, **kwargs):
+        resolve = function if _workflow_grant(api_key) else cached
+        return resolve(api_key, *args, **kwargs)
+
+    lookup.cache_clear = cached.cache_clear
+    return lookup
+
+
+@cache_ordinary_api_keys
 @wrap_roboflow_api_errors()
 def get_roboflow_workspace(api_key: str) -> WorkspaceID:
     if not api_key:
@@ -436,7 +456,11 @@ def get_roboflow_workspace(api_key: str) -> WorkspaceID:
     if not grant:
         params.insert(0, ("api_key", api_key))
     api_url = _add_params_to_url(url=f"{API_BASE_URL.rstrip('/')}/", params=params)
-    api_key_info = _get_from_url(url=api_url, workflow_grant=grant)
+    api_key_info = (
+        _get_from_url(url=api_url, workflow_grant=grant)
+        if grant
+        else _get_from_url(url=api_url)
+    )
     workspace_id = _workspace_from_api_key_info(api_key_info)
     if not workspace_id_is_valid(workspace_id):
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
@@ -816,9 +840,9 @@ def get_roboflow_model_data(
             url=f"{api_base_url.rstrip('/')}/{endpoint_type.value}/{model_id}",
             params=params,
         )
-        api_data = _get_from_url(url=api_url, workflow_grant=grant)
         if grant:
-            return api_data
+            return _get_from_url(url=api_url, workflow_grant=grant)
+        api_data = _get_from_url(url=api_url)
         cache.set(
             api_data_cache_key,
             api_data,
@@ -866,9 +890,9 @@ def get_roboflow_instant_model_data(
             url=f"{api_base_url.rstrip('/')}/getWeights",
             params=params,
         )
-        api_data = _get_from_url(url=api_url, workflow_grant=grant)
         if grant:
-            return api_data
+            return _get_from_url(url=api_url, workflow_grant=grant)
+        api_data = _get_from_url(url=api_url)
         cache.set(
             api_data_cache_key,
             api_data,
@@ -916,7 +940,11 @@ def get_model_metadata_from_inference_models_registry(
         url=f"{API_BASE_URL.rstrip('/')}/models/v1/external/stat",
         params=query,
     )
-    raw_api_data = _get_from_url(url=api_url, headers=headers, workflow_grant=grant)
+    raw_api_data = (
+        _get_from_url(url=api_url, headers=headers, workflow_grant=grant)
+        if grant
+        else _get_from_url(url=api_url, headers=headers)
+    )
     model_metadata = raw_api_data["modelMetadata"]
     api_data = {
         "modelType": model_metadata["modelArchitecture"],
@@ -954,6 +982,11 @@ def _add_assume_identity_headers(headers: Dict[str, str]) -> None:
 def get_roboflow_base_lora(
     api_key: str, repo: str, revision: str, device_id: str
 ) -> dict:
+    if _workflow_grant(api_key):
+        raise RoboflowAPINotAuthorizedError(
+            "Base LoRA downloads do not support delegated workflow credentials."
+        )
+
     full_path = f"{repo.strip('/')}/{revision.strip('/')}"
     api_data_cache_key = f"roboflow_api_data:lora-bases:{full_path}"
     api_data = None

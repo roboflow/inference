@@ -11,6 +11,11 @@ def test_both_server_packages_ship_the_same_policy():
     legacy = repo / "inference/core/interfaces/http/workflow_dispatch.py"
     current = repo / "inference_server/inference_server/hosted/workflow_dispatch.py"
     assert legacy.read_bytes() == current.read_bytes()
+    legacy_credentials = repo / "inference/core/workflow_credentials.py"
+    current_credentials = (
+        repo / "inference_server/inference_server/workflow_credentials.py"
+    )
+    assert legacy_credentials.read_bytes() == current_credentials.read_bytes()
 
 
 @pytest.mark.parametrize(

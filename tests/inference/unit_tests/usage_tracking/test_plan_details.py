@@ -1,7 +1,115 @@
+import datetime
+import hashlib
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest import mock
+
+import requests_mock
 
 from inference.core.utils.sqlite_wrapper import SQLiteWrapper
+from inference.usage_tracking.payload_helpers import sha256_hash
 from inference.usage_tracking.plan_details import PlanDetails
+
+PLAN_URL = "https://api.example.com/usage/plan"
+
+
+def test_grant_quota_check_reuses_the_last_plan_through_a_rate_limited_refresh():
+    plans = PlanDetails(
+        PLAN_URL, "", sqlite_cache_enabled=False, api_plan_cache_ttl_seconds=60
+    )
+    key = "wfgr_session"
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    with requests_mock.Mocker() as api:
+        api.get(
+            PLAN_URL,
+            [
+                {"json": {"is_enterprise": True, "over_quota": False}},
+                {"status_code": 429},
+                {"json": {"is_enterprise": False, "over_quota": True}},
+            ],
+        )
+        for second in range(121):
+            plan = plans.get_api_key_plan(
+                key, date_time_now=now + datetime.timedelta(seconds=second)
+            )
+            assert plan["is_enterprise"] is True
+            assert plan["over_quota"] is False
+        assert api.call_count == 2
+        plan = plans.get_api_key_plan(
+            key, date_time_now=now + datetime.timedelta(seconds=123)
+        )
+        assert plan["over_quota"] is True
+        assert plan["is_enterprise"] is False
+        assert api.call_count == 3
+
+
+def test_grant_rejection_discards_the_previous_plan():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    key = "wfgr_session"
+    with requests_mock.Mocker() as api:
+        api.get(
+            PLAN_URL,
+            [
+                {"json": {"over_quota": False}},
+                {"status_code": 403},
+                {"status_code": 429},
+            ],
+        )
+        assert plans.get_api_key_plan(key)["over_quota"] is False
+        assert plans.refresh_api_key_plan_cache(key)["over_quota"] is True
+        assert plans.get_api_key_plan(key)["over_quota"] is True
+        assert api.call_count == 3
+    assert not plans._grant_plans
+
+
+def test_grant_plans_are_bounded_by_digest_and_never_reach_sqlite():
+    conn = sqlite3.connect(":memory:")
+    plans = PlanDetails(PLAN_URL, "", sqlite_connection=conn)
+    try:
+        with requests_mock.Mocker() as api:
+            api.get(PLAN_URL, json={"over_quota": False})
+            plans.get_api_key_plan("ordinary", sqlite_connection=conn)
+            for index in range(150):
+                plans.get_api_key_plan(f"wfgr_{index}", sqlite_connection=conn)
+        assert set(plans.api_keys_plans) == {sha256_hash("ordinary", length=-1)}
+        assert plans.load_from_cache(conn) == plans.api_keys_plans
+        assert 0 < len(plans._grant_plans) <= 64
+        assert hashlib.sha256(b"wfgr_149").hexdigest() in plans._grant_plans
+        assert hashlib.sha256(b"wfgr_0").hexdigest() not in plans._grant_plans
+        assert "wfgr_" not in repr(plans._grant_plans)
+    finally:
+        conn.close()
+
+
+def test_one_grant_lookup_does_not_block_another_or_mix_plans():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    started = Event()
+    release = Event()
+
+    def lookup(url, **kwargs):
+        slow = kwargs["headers"]["Authorization"] == "Bearer wfgr_slow"
+        if slow:
+            started.set()
+            release.wait(timeout=5)
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"over_quota": slow}
+        return response
+
+    with mock.patch("requests.get", side_effect=lookup) as get, ThreadPoolExecutor(
+        2
+    ) as pool:
+        slow = pool.submit(plans.get_api_key_plan, "wfgr_slow")
+        try:
+            assert started.wait(timeout=5)
+            fast = pool.submit(plans.get_api_key_plan, "wfgr_fast")
+            assert fast.result(timeout=2)["over_quota"] is False
+        finally:
+            release.set()
+        assert slow.result(timeout=2)["over_quota"] is True
+        assert plans.get_api_key_plan("wfgr_slow")["over_quota"] is True
+        assert plans.get_api_key_plan("wfgr_fast")["over_quota"] is False
+        assert get.call_count == 2
 
 
 def test_load_from_cache():

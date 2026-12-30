@@ -8,11 +8,13 @@ from queue import Queue
 from unittest import mock
 
 import pytest
+import requests
 
 from inference_server import configuration
 from inference_server.usage import collector as collector_module
 from inference_server.usage import delivery as delivery_module
 from inference_server.usage.collector import UsageCollector
+from inference_server.usage.payload_helpers import sha256_hash
 from inference_server.usage.queues import RedisQueue
 from tests.unit_tests.usage.conftest import SYSTEM_INFO
 from tests.unit_tests.usage.test_collector import (
@@ -183,8 +185,21 @@ def test_rows_recorded_before_the_host_is_known_carry_the_real_values_when_sent(
     assert {row["ip_address_hash"] for row in rows} == {"ab12c"}
 
 
-def test_workflow_grants_last_only_as_long_as_their_usage(collector):
+@pytest.mark.parametrize(
+    "capacity", [10, 1, None], ids=["flush", "queue-full", "sqlite"]
+)
+def test_workflow_grants_keep_retry_rows_separate_until_accepted(
+    collector, capacity, tmp_path, monkeypatch
+):
+    db_file = tmp_path / "usage.db"
+    if capacity is None:
+        monkeypatch.setattr(configuration, "TELEMETRY_USE_PERSISTENT_QUEUE", True)
+        collector = UsageCollector(sqlite_db_file_path=db_file)
+        collector._system_info = dict(SYSTEM_INFO)
+    else:
+        collector._delivery.queue.maxsize = capacity
     attempts = []
+    delegated = []
 
     def post(url, **kwargs):
         (row,) = kwargs["json"]
@@ -193,28 +208,44 @@ def test_workflow_grants_last_only_as_long_as_their_usage(collector):
         attempts.append((kwargs["headers"]["Authorization"], frames))
         if key == "wfgr_pending" and frames == 2:
             record(collector, api_key=key, frames=3)
-        if key == "wfgr_retry" and frames == 7:
+        if key == "wfgr_retry":
+            delegated.append(row)
+            if len(delegated) == 1:
+                raise requests.Timeout()
+        if key == "ordinary-key" and frames == 1:
             return mock.Mock(status_code=500)
         return mock.Mock(status_code=200)
 
     record(collector, api_key="wfgr_pending", frames=2)
-    record(collector, api_key="wfgr_retry", frames=7)
+    record(collector, api_key="wfgr_retry", frames=7, execution_duration=0.875)
     record(collector, api_key="ordinary-key", frames=1)
     with mock.patch(POST, side_effect=post):
         collector.flush()
+        if capacity is None:
+            stored = db_file.read_bytes()
+            assert b"wfgr_" not in stored
+            assert sha256_hash("wfgr_retry", length=-1).encode() in stored
         record(collector, api_key="wfgr_retry", frames=4)
+        record(collector, api_key="ordinary-key", frames=5)
         collector.flush()
 
     assert sorted(attempts) == [
         ("Bearer ordinary-key", 1),
+        ("Bearer ordinary-key", 6),
         ("Bearer wfgr_pending", 2),
         ("Bearer wfgr_pending", 3),
+        ("Bearer wfgr_retry", 4),
         ("Bearer wfgr_retry", 7),
-        ("Bearer wfgr_retry", 11),
+        ("Bearer wfgr_retry", 7),
     ]
+    first, retry, fresh = delegated
+    assert retry == first
+    assert fresh["exec_session_id"] == first["exec_session_id"]
+    assert fresh["execution_duration"] == 0.5
     assert collector._delivery.queue.empty()
     assert not collector._usage
-    assert not collector._delivery._hashed_api_keys
+    if capacity is not None:
+        assert not collector._delivery._hashed_api_keys
 
 
 def test_rows_written_to_redis_carry_the_real_host_values(monkeypatch):

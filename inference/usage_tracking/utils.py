@@ -18,7 +18,15 @@ FALSY_STRINGS = {"false", "0", "no", "off"}
 
 
 def is_workflow_grant(api_key: str) -> bool:
-    """Identify per-run credentials that must not populate long-lived caches."""
+    """Recognize the workflow grant prefix for usage cache selection.
+
+    Args:
+        api_key: Credential supplied with the usage row or plan lookup.
+
+    Returns:
+        True when the credential has the reserved workflow grant prefix.
+        Authentication is handled separately by the hosted server.
+    """
     return isinstance(api_key, str) and api_key.startswith("wfgr_")
 
 
