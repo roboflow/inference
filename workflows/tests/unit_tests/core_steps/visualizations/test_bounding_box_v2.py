@@ -138,6 +138,39 @@ def test_bounding_box_v2_matches_v1_on_an_image_held_as_a_tensor(
     assert np.array_equal(outputs[1], outputs[0])
 
 
+@pytest.mark.skipif(not TENSOR, reason="the GPU painter exists in tensor mode only")
+@pytest.mark.parametrize("copy_image", [True, False])
+def test_bounding_box_v2_draws_oriented_boxes_on_an_image_held_as_a_tensor(
+    copy_image: bool,
+) -> None:
+    import torch
+    from roboflow_workflows.execution_engine.entities.base import (
+        ImageParentMetadata,
+        WorkflowImageData,
+    )
+
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        tensor_image=torch.full((3, HEIGHT, WIDTH), 100, dtype=torch.uint8),
+    )
+
+    result = run_block(
+        make_block(block_module(CURRENT)),
+        image=image,
+        predictions=oriented(),
+        copy_image=copy_image,
+        **RED,
+    )
+
+    # The tensor painter draws upright rectangles only: an oriented box is
+    # drawn on the host, as on any other image.
+    output = pixels_of(result)
+    assert at(output, ON_OUTLINE + BESIDE_FRONT_EDGE) == [RED_BGR] * 4
+    assert at(output, ON_UPRIGHT_BOUNDS) == [GREY_BGR] * len(ON_UPRIGHT_BOUNDS)
+    # Without a copy the input image shows the drawing too.
+    assert np.array_equal(image.numpy_image, output) is not copy_image
+
+
 def test_bounding_box_v2_draws_the_outline_of_the_tilted_box() -> None:
     predictions = oriented()
     untouched = UntouchedInput(predictions)
