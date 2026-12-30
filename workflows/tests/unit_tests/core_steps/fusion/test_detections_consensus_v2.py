@@ -1167,7 +1167,7 @@ def _tracked_by_bytetrack(row: tuple, frames: int = 4):
 
 
 @pytest.mark.parametrize("tracked_first", [True, False])
-def test_tracked_and_untracked_oriented_sources_drop_the_tracker_ids(
+def test_tracked_and_untracked_oriented_sources_keep_the_tracker_id_of_each_row(
     tracked_first: bool,
 ) -> None:
     tracked = _tracked_by_bytetrack(
@@ -1181,11 +1181,79 @@ def test_tracked_and_untracked_oriented_sources_drop_the_tracker_ids(
 
     predictions = _run(v2, sources, required_votes=1)["predictions"]
 
-    assert sorted(row["detection_id"] for row in _rows(predictions)) == [
-        "forklift-other",
-        "forklift-tracked",
+    rows = serialise_native_obb(predictions)["predictions"]
+    assert {row["detection_id"]: row.get("tracker_id") for row in rows} == {
+        "forklift-tracked": _tracker_ids(tracked)[0],
+        "forklift-other": None,
+    }
+    assert ["tracker_id" in row for row in rows] == [
+        row["detection_id"] == "forklift-tracked" for row in rows
     ]
-    assert _tracker_ids(predictions) == []
+
+
+def _stating(detections, **values):
+    """Give the one row of an oriented source optional values, as blocks add them."""
+    if TENSOR:
+        return replace(
+            detections,
+            bboxes_metadata=[{**detections.bboxes_metadata[0], **values}],
+        )
+    for key, value in values.items():
+        if key == "tracker_id":
+            detections.tracker_id = np.array([value])
+        else:
+            detections.data[key] = np.array([value])
+    return detections
+
+
+@pytest.mark.parametrize("plain_source_states_every_row_values", [False, True])
+def test_rows_keep_the_optional_values_they_state(
+    plain_source_states_every_row_values: bool,
+) -> None:
+    # Three sources, one row each, no two rows match: every row is selected.
+    # A row keeps the optional values it states, as in Detections Combine; a
+    # row without one has none. `nearest_target_distance` and `velocity` stay
+    # only when every row states them (oriented JSON states them in every row
+    # or in none). Both data representations give this JSON.
+    every_row = {"nearest_target_distance": 1.0, "velocity": [0.0, 0.0]}
+    first = _stating(
+        _oriented((100.0, 100.0, 40.0, 20.0, 0.0, 0.9, 0, True, "row-a", "forklift")),
+        tracker_id=5,
+        area_px=12.0,
+        nearest_target_distance=3.5,
+        velocity=[1.0, 2.0],
+        source_detection_id="before-a",
+    )
+    second = _oriented(
+        (300.0, 100.0, 40.0, 20.0, 0.0, 0.8, 0, True, "row-b", "forklift")
+    )
+    if plain_source_states_every_row_values:
+        second = _stating(second, **every_row)
+    third = _stating(
+        _oriented((200.0, 220.0, 40.0, 20.0, 0.0, 0.7, 0, True, "row-c", "forklift")),
+        area_px=7.0,
+        nearest_target_distance=None,
+        velocity=[3.0, 4.0],
+    )
+
+    predictions = _run(v2, [first, second, third], required_votes=1)["predictions"]
+
+    assert_native_invariants(predictions)
+    keys = ["parent_id", "tracker_id", "area_px", "nearest_target_distance", "velocity"]
+    rows = {
+        row["detection_id"]: {key: row[key] for key in keys if key in row}
+        for row in serialise_native_obb(predictions)["predictions"]
+    }
+    expected = {
+        "row-a": {"parent_id": "before-a", "tracker_id": 5, "area_px": 12.0},
+        "row-b": {"parent_id": "image"},
+        "row-c": {"parent_id": "image", "area_px": 7.0},
+    }
+    if plain_source_states_every_row_values:
+        expected["row-a"].update(nearest_target_distance=3.5, velocity=[1.0, 2.0])
+        expected["row-b"].update(every_row)
+        expected["row-c"].update(nearest_target_distance=None, velocity=[3.0, 4.0])
+    assert rows == expected
 
 
 def test_tracked_oriented_source_alone_keeps_its_tracker_id() -> None:

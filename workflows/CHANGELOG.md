@@ -29,6 +29,7 @@ for contributor and maintainer responsibilities.
   - For a group that holds both ordinary and oriented detections, the confidence threshold is applied with a tolerance of 1e-7, so that both data representations decide alike.
   - With several sources of oriented detections, class IDs follow the sorted class names of those sources. Compare the result with the original predictions by class name.
   - Two consensus detections that would share a detection ID get new IDs.
+  - A consensus detection keeps the values that blocks added to the selected detection (for example `tracker_id`, `area_px`, and its source detection, written as `parent_id`), as Detections Combine does. A consensus detection whose selected detection has no such value gets none. `nearest_target_distance`, `velocity` and `smoothed_velocity` are kept only when every consensus detection of the image has them.
   - A source of oriented detections built without the `prediction_type` and `inference_id` data columns is accepted.
 
 ### Changed

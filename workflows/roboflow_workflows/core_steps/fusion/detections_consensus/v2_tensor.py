@@ -26,6 +26,7 @@ from pydantic import AliasChoices, ConfigDict, Field, PositiveInt
 from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.core_steps.common.oriented import (
     _NATIVE_FRAME_KEYS,
+    _OPTIONAL_ROW_KEYS,
     NATIVE_OBB_PREDICTION_TYPE,
     combined_native_header,
     empty_native_like,
@@ -50,6 +51,7 @@ from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     IMAGE_DIMENSIONS_KEY,
     INFERENCE_ID_KEY,
+    NEAREST_TARGET_DISTANCE_KEY,
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
     PARENT_ID_KEY,
@@ -60,6 +62,9 @@ from roboflow_workflows.execution_engine.constants import (
     ROOT_PARENT_ID_KEY,
     SCALING_RELATIVE_TO_PARENT_KEY,
     SCALING_RELATIVE_TO_ROOT_PARENT_KEY,
+    SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+    TRACKER_ID_KEY,
+    VELOCITY_KEY_IN_SV_DETECTIONS,
 )
 from roboflow_workflows.execution_engine.entities.base import Batch, OutputDefinition
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
@@ -1723,6 +1728,14 @@ def select_oriented_member_of_group(
     return candidates[areas.index(min(areas))]
 
 
+# Optional values that oriented JSON states in every row or in none.
+EVERY_ROW_OR_NONE_KEYS = (
+    NEAREST_TARGET_DISTANCE_KEY,
+    VELOCITY_KEY_IN_SV_DETECTIONS,
+    SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+)
+
+
 def merge_oriented_consensus_detections(
     consensus_detections: List[Tuple[int, int, float]],
     detections_from_sources: List[TensorNativeDetections],
@@ -1754,7 +1767,18 @@ def merge_oriented_consensus_detections(
             )
         entry.setdefault("class_name", get_class_names_of_rows(detections)[index])
         bboxes_metadata.append(entry)
-    # Sources can hold different extra values per row: keep the keys that all
+    # Each selected detection keeps the optional values it states (a tracker id,
+    # the values blocks add, its source detection), as in Detections Combine: a
+    # row without a value has none. Exception: `nearest_target_distance`,
+    # `velocity` and `smoothed_velocity` stay only when every selected detection
+    # states them. Oriented JSON states these in every row or in none: a NumPy
+    # row without one would read as "no target" or as having a value.
+    optional_keys = (TRACKER_ID_KEY,) + _OPTIONAL_ROW_KEYS
+    for key in EVERY_ROW_OR_NONE_KEYS:
+        if not all(key in entry for entry in bboxes_metadata):
+            for entry in bboxes_metadata:
+                entry.pop(key, None)
+    # Sources can hold different other values per row: keep the keys that all
     # the selected detections have and write the image frame of the header to
     # each, as Detections Combine does.
     shared_keys = [
@@ -1763,7 +1787,12 @@ def merge_oriented_consensus_detections(
         if all(key in entry for entry in bboxes_metadata[1:])
     ]
     bboxes_metadata = [
-        {key: entry[key] for key in shared_keys} for entry in bboxes_metadata
+        {
+            key: value
+            for key, value in entry.items()
+            if key in shared_keys or key in optional_keys
+        }
+        for entry in bboxes_metadata
     ]
     for entry in bboxes_metadata:
         for key in _NATIVE_FRAME_KEYS:
