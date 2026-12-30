@@ -119,13 +119,14 @@ def _votes(instance) -> dict:
     """Read the voting state of every track of the video.
 
     Left out: the last box, and the front of the locked class (see
-    ``_lock_heading``), which only oriented rows state.
+    ``_lock_heading``) and of the classes voted for, which only oriented rows
+    state.
     """
     return {
         tracker_id: {
             key: dict(value) if isinstance(value, dict) else value
             for key, value in state.items()
-            if key not in ("last_xyxy", "locked_heading")
+            if key not in ("last_xyxy", "locked_heading", "vote_headings")
         }
         for tracker_id, state in instance._per_video_state["video"]["tracks"].items()
     }
@@ -898,6 +899,72 @@ def test_class_lock_v2_in_a_workflow_keeps_a_row_when_the_locked_class_left_the_
         serialized[3]
     )
     # Frame 5: the lock is in force again.
+    assert (_names(carriers[5]), _locked(carriers[5])) == (["vehicle"], [True])
+    row = serialized[5]["predictions"][0]
+    assert (row["class"], row["class_id"], row["heading"]) == ("vehicle", 0, True)
+    assert row["confidence"] == pytest.approx(0.9)
+    assert serialized[5]["class_heading"] == VEHICLE_FRAME
+
+
+def test_class_lock_v2_in_a_workflow_keeps_a_row_when_the_frame_that_locks_does_not_hold_the_locked_class() -> (
+    None
+):
+    # `min_votes` is a Workflow input. Four frames of "vehicle" (a front) come
+    # with `min_votes` 10, so nothing is locked: the tracker reports the box
+    # from the second frame on, which gives "vehicle" three votes. Then one
+    # "load" (no front) comes in the same place with `min_votes` 2: that frame
+    # locks the track on "vehicle", and neither its row nor its class table
+    # holds "vehicle". The last frame is "vehicle" again, with `min_votes` 10.
+    workflow = deepcopy(TRACKER_AND_LOCK_WORKFLOW)
+    workflow["inputs"] = ORIENTED_WORKFLOW_INPUTS + [
+        {"type": "WorkflowParameter", "name": "limit", "kind": ["integer"]}
+    ]
+    workflow["steps"][1]["min_votes"] = "$inputs.limit"
+    payloads = (
+        [oriented_response(_vehicle(), class_heading=VEHICLE_FRAME)] * 4
+        + [oriented_response(_load(confidence=0.6), class_heading=LOAD_FRAME)]
+        + [oriented_response(_vehicle(), class_heading=VEHICLE_FRAME)]
+    )
+    limits = [10] * 4 + [2, 10]
+
+    serialized, carriers = [], []
+    for serialize, results in ((True, serialized), (False, carriers)):
+        engine = ExecutionEngine.init(workflow_definition=workflow)
+        try:
+            for payload, limit in zip(payloads, limits):
+                results.append(
+                    engine.run(
+                        runtime_parameters={
+                            "image": np.zeros((300, 400, 3), dtype=np.uint8),
+                            "predictions": [payload],
+                            "limit": limit,
+                        },
+                        serialize_results=serialize,
+                    )[0]["result"]
+                )
+        finally:
+            engine.close()
+
+    for carrier in carriers:
+        assert_native_invariants(carrier)
+    # Frame 3: no lock yet.
+    assert (_names(carriers[3]), _locked(carriers[3])) == (["vehicle"], [False])
+    assert len(tracker_ids_of(carriers[3])) == 1
+    # Frame 4: the row of the detector. "vehicle" had a front on the frames
+    # that voted for it, so the row without a front is not renamed.
+    assert (_names(carriers[4]), _locked(carriers[4])) == (["load"], [False])
+    assert tracker_ids_of(carriers[4]) == tracker_ids_of(carriers[3])
+    row = serialized[4]["predictions"][0]
+    assert (row["class"], row["class_id"], row["heading"]) == ("load", 1, False)
+    assert row["obb"] == pytest.approx([200.0, 150.0, 120.0, 40.0, np.pi / 6])
+    assert row["confidence"] == pytest.approx(0.6)
+    assert row["detection_id"] == "pallet-0"
+    assert serialized[4]["class_heading"] == LOAD_FRAME
+    assert serialized_tracker_ids(serialized[4]) == serialized_tracker_ids(
+        serialized[3]
+    )
+    # Frame 5: four votes are fewer than `min_votes` 10, so the lock that is in
+    # force here is the one that frame 4 set.
     assert (_names(carriers[5]), _locked(carriers[5])) == (["vehicle"], [True])
     row = serialized[5]["predictions"][0]
     assert (row["class"], row["class_id"], row["heading"]) == ("vehicle", 0, True)

@@ -40,12 +40,13 @@ for contributor and maintainer responsibilities.
     oriented detection and rebuilds the class table (`class_heading`). The
     detection keeps its own `heading`. A class has a front for all of its
     detections or for none. A track remembers whether its locked class had a
-    front on the frame that locked it. When the locked class had a front then
-    and the detection has none, or the reverse, the detection is returned as
-    it came in on that frame, with `class_locked` set to False. The same holds
-    when the class table of the frame says that the locked class has a front
-    and the detection has none, or the reverse. Votes and the lock are not
-    affected.
+    front on the frame that locked it; when that frame does not hold the
+    class, on the last frame that counted a vote for it. When the locked class
+    had a front then and the detection has none, or the reverse, the detection
+    is returned as it came in on that frame, with `class_locked` set to False.
+    The same holds when the class table of the frame says that the locked
+    class has a front and the detection has none, or the reverse. Votes and
+    the lock are not affected.
   The Workflow JSON of tracked oriented detections states the tracker id in
   `tracker_id`, as for other detections (see "Changed" below).
 

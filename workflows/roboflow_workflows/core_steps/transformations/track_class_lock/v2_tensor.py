@@ -153,15 +153,16 @@ its own front: a box that has a front keeps it, a box without a front stays with
 one. The class table of the prediction, which says for every class whether it has a
 front, is rebuilt from the detections. A class either has a front for all of its
 detections or for none. A track remembers whether its locked class had a front on
-the frame that locked it. When the locked class had a front then and the detection
-has none, or the reverse, the locked class is not written into that detection on
-that frame: the detection is returned as it came in, with `class_locked` set to
-False. The same holds when the class table of the frame says that the locked class
-has a front and the detection has none, or the reverse. Votes and the lock are not
-affected, and the other detections of the frame get their locked class as usual. A
-track that takes over a lock by re-attachment takes over the remembered value.
-Re-attachment (reattach_iou) compares the
-upright bounds of oriented boxes.
+the frame that locked it; when that frame does not hold the class, on the last
+frame that counted a vote for it. When the locked class had a front then and the
+detection has none, or the reverse, the locked class is not written into that
+detection on that frame: the detection is returned as it came in, with
+`class_locked` set to False. The same holds when the class table of the frame says
+that the locked class has a front and the detection has none, or the reverse. Votes
+and the lock are not affected, and the other detections of the frame get their
+locked class as usual. A track that takes over a lock by re-attachment takes over
+the remembered value. Re-attachment (reattach_iou) compares the upright bounds of
+oriented boxes.
 
 ## Requirements
 
@@ -370,7 +371,9 @@ def _vote_and_lock(
     other predictions). The value of a class is stored with the lock on the
     frame that establishes the lock (``locked_heading``), and
     ``lock_headings`` holds, per row, the value stored with the lock of its
-    track."""
+    track. Before the lock, every counted vote stores the value of its class
+    (``vote_headings``): the frame that establishes the lock may not hold
+    the locked class."""
     video_id = image.video_metadata.video_identifier
     video_state = self._per_video_state.setdefault(video_id, {"tracks": {}, "frame": 0})
     self._per_video_state.move_to_end(video_id)
@@ -424,6 +427,7 @@ def _vote_and_lock(
                 "class_ids": {},
                 "locked": None,
                 "locked_heading": None,
+                "vote_headings": {},
                 "last_seen": frame,
                 "challenger": None,
                 "streak": 0,
@@ -450,6 +454,11 @@ def _vote_and_lock(
                 st["conf_sum"][cname] += conf
                 if dets.class_id is not None:
                     _record_class_id(st, cname, int(dets.class_id[i]))
+                voted_heading = _heading_of_class(
+                    cname, class_heading, cname, row_heading
+                )
+                if voted_heading is not None:
+                    st["vote_headings"][cname] = voted_heading
             if st["votes"]:
                 ranked = heapq.nlargest(2, st["votes"].items(), key=lambda kv: kv[1])
                 top_c, top_v = ranked[0]
@@ -459,6 +468,11 @@ def _vote_and_lock(
                     st["locked_heading"] = _heading_of_class(
                         top_c, class_heading, cname, row_heading
                     )
+                    if st["locked_heading"] is None:
+                        # The frame that locks does not say it: its row
+                        # is of another class and its class table does
+                        # not list the locked class.
+                        st["locked_heading"] = st["vote_headings"].get(top_c)
         else:
             if qualifying and cname != st["locked"]:
                 if cname == st["challenger"]:
@@ -588,7 +602,10 @@ def _heading_of_class(
     The value is stored with the lock. Later frames compare their rows with it
     (see ``_rows_keeping_detected_class``), because the class table of a later
     frame may not list the locked class: a rename in an earlier step removes
-    the entry of a class that no row of the frame holds.
+    the entry of a class that no row of the frame holds. The frame that locks
+    may not list it either, so the same question is asked for the class of
+    every vote that is counted before the lock; the answer of the last vote
+    for the locked class is used when the frame that locks gives none.
 
     Args:
         name: The class that the track is locked on.
