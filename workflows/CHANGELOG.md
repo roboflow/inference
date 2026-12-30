@@ -32,9 +32,11 @@ for contributor and maintainer responsibilities.
   kind `oriented_object_detection_prediction`, and the schema of that kind
   lists them as optional fields. A Workflow input where only some oriented
   detections hold `nearest_target_distance` is refused, as for other
-  detections; with `ENABLE_TENSOR_DATA_REPRESENTATION`, the output of
-  Detections Combine v1 or Detections Stitch v1 after Nearest Neighbor
-  Detection Match v1 can be such JSON. The response of the Oriented Object
+  detections. One where only some hold `velocity` or `smoothed_velocity` is
+  refused as well: state the value for every detection or for none. With
+  `ENABLE_TENSOR_DATA_REPRESENTATION`, the output of Detections Combine v1 or
+  Detections Stitch v1 after Nearest Neighbor Detection Match v1 or Velocity
+  v1 on one input can be such JSON. The response of the Oriented Object
   Detection Model outside Workflows (HTTP API, SDK) is unchanged.
   Existing workflows get new keys in their JSON where oriented detections pass
   through one of the blocks below. These blocks do not accept the output of the

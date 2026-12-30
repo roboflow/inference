@@ -3418,7 +3418,9 @@ def test_workflow_input_with_optional_values_in_some_rows():
     from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     payload = _payload_with_optional_values(only_rows=(1,))
-    del payload["predictions"][1]["nearest_target_distance"]
+    # These three are stated in every row or in none (see the tests below).
+    for key in ("nearest_target_distance", "velocity", "smoothed_velocity"):
+        del payload["predictions"][1][key]
 
     serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
 
@@ -3457,6 +3459,36 @@ def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none()
 
 
 @pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+def test_workflow_input_states_a_vector_value_in_every_row_or_in_none(key):
+    """A NumPy column of vectors cannot hold "no value" for one row.
+
+    Property Definition and Detections Filter would read such a row as having
+    a value, so the input is refused.
+    """
+    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
+
+    def vectors(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [row.get(key, "no key") for row in serialized["predictions"]]
+
+    # What tensor Detections Combine writes after Velocity for one of its two
+    # inputs: a vector, no key. A null instead of no key is refused as well.
+    for without_value in ("no key", None):
+        some_rows = response()
+        some_rows["predictions"][0][key] = [1.0, -2.0]
+        if without_value is None:
+            some_rows["predictions"][1][key] = None
+        with pytest.raises(ValueError, match=f"{key} must be provided for every row"):
+            deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0][key] = [1.0, -2.0]
+    every_row["predictions"][1][key] = [3.0, 4.5]
+    assert vectors(every_row) == [[1.0, -2.0], [3.0, 4.5]]
+    assert vectors(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
 @pytest.mark.parametrize("order", ["some_rows_first", "every_row_first"])
 def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
     """`sv.Detections.merge` joins the two columns; before, their shapes differed."""
@@ -3466,7 +3498,8 @@ def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
     )
 
     some_rows, every_row = response(), response()
-    some_rows["predictions"][0][key] = [1.0, -2.0]
+    for row, value in zip(some_rows["predictions"], ([1.0, -2.0], [9.0, 9.0])):
+        row[key] = value
     for row, value in zip(every_row["predictions"], ([0.5, 0.25], [3.0, 4.5])):
         row[key] = value
         row["detection_id"] += "-second"
@@ -3474,16 +3507,19 @@ def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
         "some_rows_first": [[1.0, -2.0], "no key", [0.5, 0.25], [3.0, 4.5]],
         "every_row_first": [[0.5, 0.25], [3.0, 4.5], [1.0, -2.0], "no key"],
     }[order]
-    payloads = [some_rows, every_row]
+    # A workflow input states the value in every row or in none. A tensor
+    # carrier can hold it in some rows (tensor Detections Combine), so the
+    # carrier is built from one: the value of the second row is deleted.
+    carriers = [
+        native_obb_to_tensor(deserialize_native_obb("upload", payload))
+        for payload in (some_rows, every_row)
+    ]
+    del carriers[0].bboxes_metadata[1][key]
+    carriers = [native_obb_to_sv(carrier) for carrier in carriers]
     if order == "every_row_first":
-        payloads.reverse()
+        carriers.reverse()
 
-    merged = sv.Detections.merge(
-        [
-            native_obb_to_sv(deserialize_native_obb("upload", payload))
-            for payload in payloads
-        ]
-    )
+    merged = sv.Detections.merge(carriers)
 
     for carrier in (merged, native_obb_to_tensor(merged)):
         rows = serialise_native_obb(carrier)["predictions"]

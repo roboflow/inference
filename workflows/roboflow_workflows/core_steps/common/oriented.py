@@ -102,6 +102,10 @@ def _plain(value):
 # ordinary detections. So a response states `nearest_target_distance` in every
 # row or in none: `native_obb_from_inference` refuses one that states it in
 # some rows only, because it could not tell "no key" from null afterwards.
+# A response also states `velocity` and `smoothed_velocity` in every row or in
+# none: a NumPy column of vectors cannot hold "no value" for one row, so the
+# blocks that read it (Property Definition, Detections Filter) would take the
+# row as having one.
 # Not written, as before:
 # * `points`, `polygon`, `rect`/`width`/`height`/`angle` and `keypoints`: they
 #   describe a mask or keypoints, which oriented detections do not have;
@@ -389,6 +393,14 @@ def native_obb_from_inference(response):
         )
     for carrier_key, response_key, _ in _OPTIONAL_ROW_FIELDS:
         values = [row.get(response_key) for row in rows]
+        if (
+            carrier_key
+            in (VELOCITY_KEY_IN_SV_DETECTIONS, SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS)
+            and len({value is None for value in values}) == 2
+        ):
+            raise ValueError(
+                f"Native OBB {response_key} must be provided for every row"
+            )
         if any(value is not None for value in values) or (
             carrier_key == NEAREST_TARGET_DISTANCE_KEY
             and any(response_key in row for row in rows)
@@ -644,6 +656,11 @@ def native_obb_to_tensor(detections):
     for entry, values in zip(entries, optional):
         if TRACKER_ID_KEY in values:
             entry[TRACKER_ID_KEY] = _plain(values[TRACKER_ID_KEY])
+        # A vector value from a column where some rows have none is an object
+        # array, which a JSON encoder refuses. The entry holds a list.
+        for key, value in values.items():
+            if isinstance(value, np.ndarray) and value.dtype == object:
+                entry[key] = value.tolist()
     result = Detections(
         xyxy=torch.as_tensor(detections.xyxy),
         class_id=torch.as_tensor(detections.class_id),

@@ -6,6 +6,7 @@ representation the process is configured for. The helpers pick their branch
 from the carrier type.
 """
 
+import json
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -438,8 +439,25 @@ def test_tensor_rows_with_different_optional_values_convert_and_serialize() -> N
     assert serialized_optional_values(converted) == expected
     again = native_obb_to_tensor(converted)
     assert optional_values(again) == expected
+    # A tensor row holds the vector as a list, not as an object array, which a
+    # JSON encoder refuses.
+    assert type(again.bboxes_metadata[0]["velocity"]) is list
+    assert json.dumps(again.bboxes_metadata[0]["velocity"]) == "[1.0, -2.0]"
     assert serialise_native_obb(again) == serialise_native_obb(partial)
-    assert_native_invariants(partial)
+    # A workflow input states the two vector values in every row or in none,
+    # so the payload of `partial` cannot come back; check a copy without them.
+    without_vectors = replace(
+        partial,
+        bboxes_metadata=[
+            {
+                key: value
+                for key, value in entry.items()
+                if key not in ("velocity", "smoothed_velocity")
+            }
+            for entry in partial.bboxes_metadata
+        ],
+    )
+    assert_native_invariants(without_vectors)
 
 
 def test_carrier_helpers_keep_optional_values(kind: str) -> None:
