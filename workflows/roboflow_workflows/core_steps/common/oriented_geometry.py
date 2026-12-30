@@ -550,8 +550,25 @@ def min_area_obb(corners_stack: Any) -> np.ndarray:
     in ``float64``; the candidate with the smallest area wins, and a later
     candidate replaces an earlier one only when its area is strictly smaller.
     Because the extents are measured on all points, every input point lies
-    inside the result. For one rectangle, alone or repeated, the area of the
-    result is within 1e-9 relative of ``width * height``.
+    inside the result.
+
+    Accuracy for one rectangle, alone or repeated: the area of the result is
+    within 1e-9 relative of ``width * height`` when the short side is at least
+    1e-4 of the long side. This holds in the measured range: 5,000 random
+    rectangles per ratio, long side 50 to 5,000 px, centre within 8,000 px of
+    the origin, any turn. A thinner rectangle gets a larger error, for two
+    reasons, measured in the same range:
+
+    * the ``float64`` rounding of the corners grows relative to the short side.
+      The worst relative error stayed below 2e-10 at a ratio of 1e-4, 2e-9 at
+      1e-5, 2e-8 at 1e-6 and 2e-7 at 1e-7. The edges of the stored corners,
+      measured without ``float32``, give errors of the same size;
+    * the hull points are picked in ``float32``. At a ratio of 3e-8 and below
+      the two corners of a short side can merge there and the hull can shrink
+      to two points (76 of 5,000 rectangles at 3e-8, none at 1e-7). When the
+      two points are opposite corners, the diagonal is the only hull edge and
+      the area of the result is up to twice the true area. A 5,000 px long
+      rectangle at a ratio of 3e-8 is 0.00015 px thick.
 
     A point and collinear points are handled first, in ``float64`` and without
     ``cv2.minAreaRect`` (its ``float32`` angle would give a line a small positive
@@ -643,6 +660,8 @@ def _smallest_area_direction(local: np.ndarray) -> np.ndarray:
     """
     # OpenCV works in float32: centring keeps its precision. It only proposes
     # directions and hull points; all lengths below are measured in float64.
+    # A short side of 3e-8 of the long side or less can merge in float32: the
+    # hull can then hold only a diagonal, and the area is up to twice too large.
     local32 = local.astype(np.float32)
     angle = np.deg2rad(cv2.minAreaRect(local32)[2])
     candidates = [np.array([np.cos(angle), np.sin(angle)])]

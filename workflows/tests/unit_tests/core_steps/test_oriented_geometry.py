@@ -1269,6 +1269,29 @@ def test_min_area_obb_of_one_rectangle_has_the_area_of_that_rectangle(
         assert_points_inside(rectangle, members)
 
 
+@pytest.mark.parametrize("copies", [1, 2])
+@pytest.mark.parametrize("width, height", [(4000.0, 0.4), (500.0, 0.05)])
+@pytest.mark.parametrize("degrees", [0.0, 45.0, 113.0, 122.0, 169.0])
+def test_min_area_obb_keeps_the_area_at_the_thinnest_documented_ratio(
+    copies: int, width: float, height: float, degrees: float
+) -> None:
+    """The 1e-9 bound is documented down to a short side of 1e-4 of the long one.
+
+    Below that ratio the bound is not promised. At 3e-8 and below the hull
+    points, which are picked in ``float32``, can merge: a 4000 x 0.00003 px
+    rectangle at 122 degrees, centre (2100, 500), gets twice its area. The
+    docstring of ``min_area_obb`` states this; no test pins the doubled area.
+    """
+    for cx, cy in ((2100.0, 500.0), (-3000.0, 7000.0)):
+        members = np.array([box(cx, cy, width, height, degrees)] * copies)
+
+        rectangle = min_area_obb(members)
+
+        assert quad_area(rectangle[None])[0] == pytest.approx(width * height, rel=1e-9)
+        assert_corner_order(rectangle)
+        assert_points_inside(rectangle, members)
+
+
 def test_min_area_obb_of_a_group_contains_every_member_point() -> None:
     generator = np.random.default_rng(29)
     for _ in range(300):
