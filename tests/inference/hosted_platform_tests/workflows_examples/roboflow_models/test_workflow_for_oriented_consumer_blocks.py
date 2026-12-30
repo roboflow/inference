@@ -1,6 +1,9 @@
+import base64
 import math
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
+import cv2
+import numpy as np
 import pytest
 
 from inference_sdk import InferenceHTTPClient
@@ -32,6 +35,17 @@ SAME_RESPONSE_TOLERANCE = 1e-3
 OFFSET_WIDTH, OFFSET_HEIGHT = 21, 10
 WIDTH_GROWTH = 2 * (OFFSET_WIDTH // 2)
 HEIGHT_GROWTH = 2 * (OFFSET_HEIGHT // 2)
+
+# Pixel checks of the visualization: every image output comes back JPEG-encoded, so compare local windows only.
+# A drawn outline (2 px by default) covers a good part of a 7 x 7 window at the midpoint of each rotated edge; the
+# midpoints of the upright bounding rectangle's edges lie at least 16 px off the rotated outline of both boxes.
+EDGE_WINDOW_RADIUS = 3  # px: the window is 7 x 7 pixels
+DRAWN_EDGE_MIN_DIFFERENCE = 20.0  # mean of the largest channel difference over the window, in levels
+UNDRAWN_MAX_DIFFERENCE = 8.0
+# The label is drawn next to its box: look at the box's upright bounds grown by LABEL_MARGIN on every side.
+LABEL_MARGIN = 80  # px
+LABEL_PIXEL_DIFFERENCE = 40  # levels, largest channel difference
+LABEL_MIN_PIXELS = 400
 
 MODEL_INPUTS = [
     {"type": "WorkflowImage", "name": "image"},
@@ -114,6 +128,8 @@ VISUALIZATION_WORKFLOW = {
             "name": "visualization",
             "selector": "$steps.labels.image",
         },
+        {"type": "JsonField", "name": "original", "selector": "$inputs.image"},
+        {"type": "JsonField", "name": "boxes_image", "selector": "$steps.boxes.image"},
     ],
 }
 
@@ -125,13 +141,25 @@ CONSENSUS_WORKFLOW = {
         _class_filter("everything", sorted(CLASS_HEADING)),
         _class_filter("forklifts", ["forklift"]),
         {
+            "type": "roboflow_core/detection_offset@v2",
+            "name": "enlarged",
+            "predictions": "$steps.forklifts.predictions",
+            "offset_width": 300,
+            "offset_height": 10,
+            "units": "Pixels",
+        },
+        # The enlarged forklift overlaps the model forklift with polygon IoU 0.590 but upright IoU 0.474 (its bounds):
+        # only the polygon IoU passes 0.53. "min" keeps the smaller box of the two votes, the model box.
+        {
             "type": "roboflow_core/detections_consensus@v2",
             "name": "consensus",
             "predictions_batches": [
                 "$steps.everything.predictions",
-                "$steps.forklifts.predictions",
+                "$steps.enlarged.predictions",
             ],
             "required_votes": 2,
+            "iou_threshold": 0.53,
+            "detections_merge_coordinates_aggregation": "min",
         },
     ],
     "outputs": [
@@ -221,15 +249,16 @@ def _assert_expected_box(row: dict, step: str) -> None:
 
 
 def _model_rows(result: Dict[str, dict]) -> Dict[str, dict]:
-    """Check the model output as the oriented object detection test does; return its rows by class."""
-    native = result["predictions"]
-    _assert_oriented_frame(native, "model")
-    assert [row["class"] for row in native["predictions"]] == [
-        class_name for class_name, *_ in EXPECTED
-    ]
-    for row in native["predictions"]:
+    """Check the model output as the oriented object detection test does; return its rows by class.
+
+    Row order is not checked: the model sorts rows by confidence, and the tolerance intervals of the two
+    confidences overlap.
+    """
+    rows = _rows_by_class(result["predictions"], "model")
+    assert set(rows) == set(EXPECTED_BY_CLASS), "model: classes"
+    for row in rows.values():
         _assert_expected_box(row, "model")
-    return {row["class"]: row for row in native["predictions"]}
+    return rows
 
 
 def _rows_by_class(prediction: dict, step: str) -> Dict[str, dict]:
@@ -248,6 +277,54 @@ def _assert_model_box(row: dict, model_row: dict, step: str) -> None:
     _assert_expected_box(row, step)
 
 
+def _decode(image: str) -> np.ndarray:
+    return cv2.imdecode(
+        np.frombuffer(base64.b64decode(image), dtype=np.uint8), cv2.IMREAD_COLOR
+    )
+
+
+def _difference(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Per pixel: the largest absolute difference over the colour channels."""
+    return np.abs(first.astype(np.int16) - second.astype(np.int16)).max(axis=-1)
+
+
+def _window_difference(difference: np.ndarray, point: Tuple[float, float]) -> float:
+    x, y = int(round(point[0])), int(round(point[1]))
+    r = EDGE_WINDOW_RADIUS
+    window = difference[max(y - r, 0) : y + r + 1, max(x - r, 0) : x + r + 1]
+    return float(window.mean())
+
+
+def _rotated_edge_midpoints(obb: List[float]) -> List[Tuple[float, float]]:
+    """Midpoints of the 4 edges of the rotated box [cx, cy, width, height, clockwise radians]."""
+    cx, cy, width, height, theta = obb
+    cos, sin = math.cos(theta), math.sin(theta)
+    return [
+        (cx + width / 2 * cos, cy + width / 2 * sin),
+        (cx - width / 2 * cos, cy - width / 2 * sin),
+        (cx - height / 2 * sin, cy + height / 2 * cos),
+        (cx + height / 2 * sin, cy - height / 2 * cos),
+    ]
+
+
+def _upright_half_sizes(obb: List[float]) -> Tuple[float, float]:
+    _, _, width, height, theta = obb
+    cos, sin = abs(math.cos(theta)), abs(math.sin(theta))
+    return (width * cos + height * sin) / 2, (width * sin + height * cos) / 2
+
+
+def _upright_edge_midpoints(obb: List[float]) -> List[Tuple[float, float]]:
+    """Midpoints of the 4 edges of the upright bounding rectangle of the rotated box."""
+    cx, cy = obb[:2]
+    half_width, half_height = _upright_half_sizes(obb)
+    return [
+        (cx + half_width, cy),
+        (cx - half_width, cy),
+        (cx, cy + half_height),
+        (cx, cy - half_height),
+    ]
+
+
 @pytest.mark.flaky(retries=4, delay=1)
 def test_oriented_box_and_label_visualizations(
     object_detection_service_url: str,
@@ -263,11 +340,40 @@ def test_oriented_box_and_label_visualizations(
     )
 
     # then
-    _model_rows(result)
+    model_rows = _model_rows(result)
     # The SDK client decodes a workflow image output to a base64 string.
     visualization = result["visualization"]
     assert isinstance(visualization, str), "Expected the rendered image as base64"
     assert visualization, "Expected the rendered image"
+    original, boxes_image, final = (
+        _decode(result[name]) for name in ("original", "boxes_image", "visualization")
+    )
+    assert original.shape == boxes_image.shape == final.shape == (1200, 1920, 3)
+    boxes_drawn = _difference(boxes_image, original)
+    labels_drawn = _difference(final, boxes_image)
+    for class_name, row in model_rows.items():
+        obb = row["obb"]
+        # Bounding Box Visualization v2 draws the rotated outline ...
+        for point in _rotated_edge_midpoints(obb):
+            assert (
+                _window_difference(boxes_drawn, point) > DRAWN_EDGE_MIN_DIFFERENCE
+            ), f"no outline of {class_name} at {point}"
+        # ... not the upright bounding rectangle
+        for point in _upright_edge_midpoints(obb):
+            assert (
+                _window_difference(boxes_drawn, point) < UNDRAWN_MAX_DIFFERENCE
+            ), f"upright outline of {class_name} at {point}"
+        # Label Visualization v3 draws a label next to the box
+        cx, cy = obb[:2]
+        half_width, half_height = _upright_half_sizes(obb)
+        top = max(int(cy - half_height) - LABEL_MARGIN, 0)
+        left = max(int(cx - half_width) - LABEL_MARGIN, 0)
+        bottom = int(cy + half_height) + LABEL_MARGIN
+        right = int(cx + half_width) + LABEL_MARGIN
+        label_pixels = int(
+            (labels_drawn[top:bottom, left:right] > LABEL_PIXEL_DIFFERENCE).sum()
+        )
+        assert label_pixels >= LABEL_MIN_PIXELS, f"no label of {class_name}"
 
 
 @pytest.mark.flaky(retries=4, delay=1)
@@ -284,14 +390,14 @@ def test_oriented_detections_consensus_v2(
         CONSENSUS_WORKFLOW,
     )
 
-    # then: only the forklift is in both filtered sources; consensus returns its model detection
+    # then: only the forklift is in both sources (as itself and enlarged); consensus returns its model box
     model_rows = _model_rows(result)
     consensus_rows = _rows_by_class(result["consensus"], "consensus")
     assert set(consensus_rows) == {"forklift"}
     forklift = consensus_rows["forklift"]
     _assert_model_box(forklift, model_rows["forklift"], "consensus")
     assert forklift["detection_id"] == model_rows["forklift"]["detection_id"]
-    # both votes are the same detection, so the aggregated confidence is its confidence
+    # both votes carry the model forklift's confidence, so the aggregated confidence is its confidence
     assert forklift["confidence"] == pytest.approx(
         model_rows["forklift"]["confidence"], abs=SAME_RESPONSE_TOLERANCE
     )
