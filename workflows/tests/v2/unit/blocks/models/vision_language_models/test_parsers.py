@@ -1,4 +1,4 @@
-"""Retained Florence-2 decoding behavior and retired parser exports."""
+"""Florence-2 decoding behavior and parser helpers."""
 
 import json
 from typing import get_args
@@ -38,7 +38,7 @@ def test_every_detector_model_type_has_a_box_format() -> None:
     assert set(get_args(ModelType)) == set(MODEL_BOX_FORMATS) | {"florence-2"}
 
 
-def test_retired_parser_classes_are_not_public_exports() -> None:
+def test_private_parser_helpers_do_not_reexport_blocks() -> None:
     assert {"VLMAsClassifierBlock", "VLMAsDetectorBlock"}.isdisjoint(parsers.__all__)
     assert "decode_florence_2_detections" in parsers.__all__
 

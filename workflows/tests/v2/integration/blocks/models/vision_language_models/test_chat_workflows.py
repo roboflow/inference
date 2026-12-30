@@ -472,13 +472,21 @@ def test_claude_and_gemini_selector_limits_fail_before_requests(
 
 
 def test_all_vendor_key_parameters_are_private_in_the_catalogue():
-    from roboflow_workflows.v2.blocks.models.vision_language_models import BLOCKS
+    from roboflow_workflows.v2.blocks.models.vision_language_models import (
+        BLOCKS,
+        VLMAsClassifierBlock,
+        VLMAsDetectorBlock,
+    )
     from roboflow_workflows.v2.engine.introspection import describe_catalogue
 
     entries = describe_catalogue(Catalogue(BLOCKS))["blocks"]
     assert entries
     for entry in entries:
-        assert entry["params_schema"]["properties"]["api_key"]["private"] is True
+        properties = entry["params_schema"]["properties"]
+        if entry["type"] in (VLMAsClassifierBlock.type, VLMAsDetectorBlock.type):
+            assert "api_key" not in properties
+        else:
+            assert properties["api_key"]["private"] is True
 
 
 def test_selector_fed_gemini_alias_uses_the_same_replacement_as_a_literal():

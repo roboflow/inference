@@ -174,6 +174,8 @@
   "roboflow_core/qr_code_generator@v1": "v1:sha256:622777eff8b84835448a648878ba80636eab209899b91ca71e456001e8ff6863",
   "roboflow_core/barcode_detector@v1": "v1:sha256:5d8437807d8143b4db15ce558ceee76502fa2452dd7461903753aa76a11c56db",
   "roboflow_core/qr_code_detector@v1": "v1:sha256:7c7881a357b24f03a77af637af6ad04ed86f21fb2f89108c4c7d846ec7e0bfa3",
+  "roboflow_core/vlm_as_classifier@v2": "v1:sha256:892becaac01bc6eeccf6ecb7f8364f351456d0093f2c3ff515db9f3381a2c498",
+  "roboflow_core/vlm_as_detector@v2": "v1:sha256:e50756b743d9c8423d4f1a848110e152b3887af97bde116ba5841e07d635e434",
   "roboflow_core/openrouter@v3": "v1:sha256:ca66740f8e86bff375a05fd228e1e326e30f4d3e54c1f90dd3465fddccfd69a5",
   "roboflow_core/kimi_openrouter@v3": "v1:sha256:fabc767a6612c96721266d310dd113e9ecae884883525e2c45006dbd2fa79711",
   "roboflow_core/meta_vlm@v3": "v1:sha256:b9f2c66c6302937895651f8854e0c8d5d24209bf0e739cb1f56d3718546dc618",

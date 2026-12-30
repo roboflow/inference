@@ -71,8 +71,6 @@ def test_retired_identities_stay_rejected_and_active_q3_is_selective():
         "roboflow_core/llama_vision@v2",
         "roboflow_core/qwen3_5_openrouter@v1",
         "roboflow_core/qwen3_6_openrouter@v1",
-        "roboflow_core/vlm_as_classifier@v2",
-        "roboflow_core/vlm_as_detector@v2",
         "v2/lmm@v1",
     ]
     for identity in retired:

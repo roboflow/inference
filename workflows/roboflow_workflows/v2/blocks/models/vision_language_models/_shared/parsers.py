@@ -1,7 +1,6 @@
 """Decoding helpers used by the VLM parser blocks: box formats and Florence-2.
 
-``vlm_as_classifier/v2.py`` and ``vlm_as_detector/v2.py`` own their Params and
-``run``; their identities are retired from V2 discovery and public exports.
+The VLM classifier and detector formatters are available in the V2 catalogue.
 They read an answer produced by another block and decode it with
 ``decoding``, the decoder VLM blocks also use. Florence-2 still uses
 ``decode_florence_2_detections`` below.

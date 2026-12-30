@@ -6,13 +6,18 @@ Canonical type: ``roboflow_core/vlm_as_classifier@v2``.
 import uuid
 from typing import Any, Dict, List
 from pydantic import Field
+from roboflow_workflows.v2.blocks import workload as work
 from roboflow_workflows.v2.blocks.models.vision_language_models.decoding import (
     decode_classification,
     vlm_prediction_outputs,
 )
 from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.image_kinds import IMAGE_KIND
-from roboflow_workflows.v2.data.kinds import LIST_OF_VALUES_KIND, STRING_KIND
+from roboflow_workflows.v2.data.kinds import (
+    DICTIONARY_KIND,
+    LIST_OF_VALUES_KIND,
+    STRING_KIND,
+)
 from roboflow_workflows.v2.data.language import LANGUAGE_MODEL_OUTPUT_KIND
 from roboflow_workflows.v2.engine.declaration import Block, BlockParams, Ref
 
@@ -28,6 +33,7 @@ class VLMAsClassifierBlock(Block):
     """
 
     type = "roboflow_core/vlm_as_classifier@v2"
+    workload = work.DATA_TRANSFORMATION
     prunable = True
     metadata = {
         "name": "VLM As Classifier",
@@ -44,7 +50,9 @@ class VLMAsClassifierBlock(Block):
             ),
             examples=["$inputs.image", "$steps.crop.crops"],
         )
-        vlm_output: str | Ref(LANGUAGE_MODEL_OUTPUT_KIND, STRING_KIND) = Field(
+        vlm_output: str | Dict[str, Any] | Ref(
+            LANGUAGE_MODEL_OUTPUT_KIND, STRING_KIND, DICTIONARY_KIND
+        ) = Field(
             description=(
                 "Answer of a VLM or LLM step: text with JSON, raw or inside a Markdown "
                 "fence (the first ```json fence is read), or an already decoded dict."

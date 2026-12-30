@@ -25,8 +25,6 @@ RETIRED_V2_TYPES = (
     "roboflow_core/qwen3_6_openrouter@v1",
     "roboflow_core/qwen3vl@v1",
     "roboflow_core/sinks@v1",
-    "roboflow_core/vlm_as_classifier@v2",
-    "roboflow_core/vlm_as_detector@v2",
     "roboflow_core/cog_vlm@v1",
     "roboflow_core/yolo_world_model@v1",
 )

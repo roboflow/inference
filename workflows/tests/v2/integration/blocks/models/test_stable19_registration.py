@@ -47,8 +47,6 @@ _RETIRED = (
     "roboflow_core/qwen3_6_openrouter@v1",
     "roboflow_core/qwen3vl@v1",
     "v2/sinks@v1",
-    "roboflow_core/vlm_as_classifier@v2",
-    "roboflow_core/vlm_as_detector@v2",
     "v2/cog_vlm@v1",
     "v2/yolo_world_model@v1",
 )
@@ -68,8 +66,15 @@ def _catalogue(route):
 
 
 @pytest.mark.parametrize("route", ["create", "plugin", "factory"])
-def test_five_registrations_share_package_exports_and_default_discovery(route):
+def test_registrations_share_package_exports_and_default_discovery(route):
     catalogue = _catalogue(route)
+    for block, identity in (
+        (blocks.VLMAsDetectorBlock, "roboflow_core/vlm_as_detector@v2"),
+        (blocks.VLMAsClassifierBlock, "roboflow_core/vlm_as_classifier@v2"),
+    ):
+        assert block.__name__ in blocks.__all__
+        assert catalogue.block_types.count(identity) == 1
+        assert catalogue.entry(identity).spec is spec_of(block)
     for name, identity in _ADDED:
         block = getattr(models, name)
         assert getattr(blocks, name) is block
@@ -103,8 +108,6 @@ def test_retired_classes_are_not_default_package_exports():
         "LlamaVisionBlock",
         "Qwen35OpenRouterBlock",
         "Qwen36OpenRouterBlock",
-        "VLMAsClassifierBlock",
-        "VLMAsDetectorBlock",
         "LMMBlock",
         "LMMForClassificationBlock",
         "Qwen25VLBlock",

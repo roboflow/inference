@@ -1,8 +1,4 @@
-"""Active providers decode predictions before crop, classification and drawing.
-
-Requests use in-process fake OpenRouter transports. Florence-2's retained pure
-helper also supplies predictions to downstream filters without a parser block.
-"""
+"""Native VLM predictions and standalone classifier and detector formatters."""
 
 import json
 from typing import Any, Dict
@@ -10,8 +6,10 @@ from typing import Any, Dict
 import numpy as np
 import pytest
 import torch
+from roboflow_workflows.v2 import blocks
 from roboflow_workflows.v2.blocks.image.dynamic_crop.v1 import DynamicCropBlock
 from roboflow_workflows.v2.blocks.image.primitives.static_crop.v1 import StaticCropBlock
+from roboflow_workflows.v2.blocks.models.cache import ModelCache
 from roboflow_workflows.v2.blocks.models.vision_language_models._shared.parsers import (
     decode_florence_2_detections,
 )
@@ -295,3 +293,82 @@ def test_selected_classes_are_checked_at_run_time() -> None:
     # non-string name still fails at run time.
     with pytest.raises(StepExecutionError, match="strings"):
         _run(definition, inputs={"image": IMAGE, "classes": ["cat", 1]})
+
+
+@pytest.mark.parametrize("field", ["raw_output", "parsed_output"])
+def test_default_florence_detector_feeds_dynamic_crop(field) -> None:
+    calls = []
+
+    class Florence:
+        def prompt(self, images, *, prompt, task, input_color_format):
+            calls.append(task)
+            return [{task: {"bboxes": [[10, 20, 40, 60]], "labels": ["dog"]}}]
+
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/florence_2@v2",
+                "name": "florence",
+                "image": "$inputs.image",
+                "model_id": "florence",
+                "task_type": "object-detection",
+            },
+            {
+                "type": "roboflow_core/vlm_as_detector@v2",
+                "name": "decode",
+                "image": "$inputs.image",
+                "vlm_output": f"$steps.florence.{field}",
+                "model_type": "florence-2",
+            },
+            {
+                "type": "roboflow_core/dynamic_crop@v1",
+                "name": "crop",
+                "image": "$inputs.image",
+                "predictions": "$steps.decode.predictions",
+            },
+        ],
+        "outputs": [
+            _output("boxes", "$steps.decode.predictions"),
+            _output("error", "$steps.decode.error_status"),
+            _output("crops", "$steps.crop.crops"),
+        ],
+    }
+    plan = compile_workflow(definition, catalogue=blocks.create_catalogue())
+    resources = {"models": ModelCache(lambda request: Florence())}
+    with plan.create_session(resources) as session:
+        row = session.run({"image": IMAGE}).rows()[0]
+
+    assert calls == ["<OD>"]
+    assert row["error"] is False
+    assert row["boxes"].xyxy.tolist() == [[10, 20, 40, 60]]
+    assert row["crops"][0].size_hw == (40, 30)
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+def test_default_classifier_accepts_text_and_dictionary(as_text) -> None:
+    answer = {"class_name": "cat", "confidence": 0.9}
+    definition = {
+        "version": "2.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/vlm_as_classifier@v2",
+                "name": "decode",
+                "image": "$inputs.image",
+                "vlm_output": json.dumps(answer) if as_text else answer,
+                "classes": ["dog", "cat"],
+            }
+        ],
+        "outputs": [
+            _output("prediction", "$steps.decode.predictions"),
+            _output("error", "$steps.decode.error_status"),
+        ],
+    }
+    plan = compile_workflow(definition, catalogue=blocks.create_catalogue())
+    with plan.create_session() as session:
+        row = session.run({"image": IMAGE}).rows()[0]
+
+    assert row["error"] is False
+    assert row["prediction"].class_id.tolist() == [1]

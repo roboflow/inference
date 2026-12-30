@@ -31,7 +31,16 @@ from roboflow_workflows.v2.blocks.models.vision_language_models.zai_vlm.v2 impor
     ZaiVlmBlock,
 )
 
+from roboflow_workflows.v2.blocks.models.vision_language_models.vlm_as_classifier.v2 import (
+    VLMAsClassifierBlock,
+)
+from roboflow_workflows.v2.blocks.models.vision_language_models.vlm_as_detector.v2 import (
+    VLMAsDetectorBlock,
+)
+
 BLOCKS = (
+    VLMAsClassifierBlock,
+    VLMAsDetectorBlock,
     OpenRouterBlock,
     KimiOpenRouterBlock,
     MetaVlmBlock,
@@ -49,6 +58,8 @@ __all__ = [
     "OpenRouterBlock",
     "KimiOpenRouterBlock",
     "MetaVlmBlock",
+    "VLMAsClassifierBlock",
+    "VLMAsDetectorBlock",
     "ZaiVlmBlock",
     "GoogleGemmaBlock",
     "SpaceXAIBlock",

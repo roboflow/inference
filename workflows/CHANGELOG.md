@@ -95,6 +95,10 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Restore `roboflow_core/vlm_as_detector@v2` and
+  `roboflow_core/vlm_as_classifier@v2` in the default V2 catalogue. Both
+  accept JSON text or a decoded dictionary without another model call.
+
 - V2 VLM decoders discard zero-area boxes, including boxes that collapse
   after clipping or rounding, and flag the affected result.
 

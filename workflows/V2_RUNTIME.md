@@ -734,10 +734,37 @@ coordinate conversion and rounding is unusable. A box one pixel wide and
 one pixel high remains valid. An explicit empty list succeeds. A nonempty
 list with no usable entries yields `error_status=True` and `predictions=None`.
 
-The default Florence-2 block returns geometry in `parsed_output` in the
-model's processed-image coordinates. The separate Florence-2 detection
-parser requires equal box and label counts and skips zero-area boxes
-without rounding. The default V2 catalogue excludes that parser.
+### Standalone VLM formatters
+
+Use `roboflow_core/vlm_as_detector@v2` or `roboflow_core/vlm_as_classifier@v2`
+to convert JSON text or a decoded dictionary into native predictions.
+Both return `predictions`, `error_status` and `inference_id` without another
+model call. If the provider already supplies predictions, use them directly.
+Raw text alone does not carry the provider's token-limit status.
+
+For a Florence-2 object detection step named `florence`, add this step
+when the model's processed-image coordinates match the input image.
+
+```json
+{
+  "type": "roboflow_core/vlm_as_detector@v2",
+  "name": "boxes",
+  "image": "$inputs.image",
+  "vlm_output": "$steps.florence.parsed_output",
+  "model_type": "florence-2",
+  "task_type": "object-detection"
+}
+```
+
+The same step accepts `$steps.florence.raw_output`. Florence-2 returns
+geometry in processed-image pixels. A static crop or resize inside the model
+package can change that coordinate system. The formatter cannot undo those
+transforms. Pass an image in the matching frame or map the coordinates
+before formatting. The parser requires equal box and label counts for
+labelled tasks and skips zero-area boxes without rounding.
+
+For classification, provide `image`, `vlm_output` and the ordered `classes`
+list. A single-label answer can be `{"class_name": "cat", "confidence": 0.9}`.
 
 ### VLM classification IDs
 

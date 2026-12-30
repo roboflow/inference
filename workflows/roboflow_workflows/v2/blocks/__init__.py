@@ -190,6 +190,8 @@ from roboflow_workflows.v2.blocks.models.vision_language_models import (
     OpenAICompatibleBlock,
     OpenRouterBlock,
     SpaceXAIBlock,
+    VLMAsClassifierBlock,
+    VLMAsDetectorBlock,
     ZaiVlmBlock,
 )
 from roboflow_workflows.v2.blocks.roboflow_platform import (
@@ -648,6 +650,8 @@ __all__ = [
     "OpenRouterBlock",
     "KimiOpenRouterBlock",
     "MetaVlmBlock",
+    "VLMAsClassifierBlock",
+    "VLMAsDetectorBlock",
     "ZaiVlmBlock",
     "GoogleGemmaBlock",
     "SpaceXAIBlock",
