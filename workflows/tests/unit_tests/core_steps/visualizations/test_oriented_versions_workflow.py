@@ -124,7 +124,9 @@ def _definition() -> dict:
                 "type": "JsonField",
                 "name": "forklifts",
                 "selector": "$steps.forklifts.predictions",
-            }
+            },
+            # The input image, serialized the way the step outputs are.
+            {"type": "JsonField", "name": "unannotated", "selector": "$inputs.image"},
         ],
     }
 
@@ -181,16 +183,21 @@ def test_the_filter_passes_the_tilted_box_on_as_oriented_detections(outputs) -> 
 @pytest.mark.parametrize("name", sorted(STEPS) + ["comparison"])
 def test_every_new_version_draws_in_the_workflow(outputs, name: str) -> None:
     pixels = _pixels(outputs[name])
+    unannotated = _pixels(outputs["unannotated"])
 
     assert pixels.shape == (HEIGHT, WIDTH, 3)
-    # The serialized image is a JPEG: compare with a margin.
-    assert (np.abs(pixels.astype(int) - noise().astype(int)) > 60).any()
+    # Serialized images are JPEGs, and JPEG moves a pixel of noise by more than
+    # the margin: compare with the input image serialized the same way.
+    assert (np.abs(pixels.astype(int) - unannotated.astype(int)) > 60).any()
 
 
 def test_region_blocks_work_on_the_rotated_box_in_the_workflow(outputs) -> None:
-    # JPEG compression moves a pixel of noise by far less than 128.
+    # Both images went through the same JPEG compression: a pixel the block
+    # leaves alone differs by far less than 128, summed over the channels.
+    unannotated = _pixels(outputs["unannotated"]).astype(int)
+
     def far(name: str) -> np.ndarray:
-        difference = np.abs(_pixels(outputs[name]).astype(int) - noise().astype(int))
+        difference = np.abs(_pixels(outputs[name]).astype(int) - unannotated)
         return difference.sum(axis=2) > 128
 
     # Background Color keeps the box and blackens the rest of its bounds.
