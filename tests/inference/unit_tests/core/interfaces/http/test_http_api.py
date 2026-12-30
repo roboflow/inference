@@ -3113,6 +3113,43 @@ def test_serverless_dispatch_invalid_issuer_json(serverless_dispatch):
     execution.init.assert_not_called()
 
 
+def test_delegated_stream_passes_issuer_deadline_to_worker(
+    serverless_dispatch, monkeypatch
+):
+    client, issuer, _ = serverless_dispatch
+    worker = AsyncMock(
+        return_value=http_api.WebRTCWorkerResult(
+            answer={"type": "answer", "sdp": "answer"}
+        )
+    )
+    monkeypatch.setattr(http_api, "start_worker", worker)
+    expiry = int(time.time()) + 60
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true",
+        payload=_dispatch_approval(operation="stream", expiresAt=expiry),
+    )
+    request = _dispatch_request()
+    request["json"] = {
+        "api_key": "wfgr_example",
+        "workflow_configuration": {
+            "type": "WorkflowConfiguration",
+            "workflow_specification": {"steps": []},
+        },
+        "webrtc_offer": {"type": "offer", "sdp": "offer"},
+        "processing_session_started": "2099-01-01T00:00:00",
+        "processing_timeout": 7200,
+        "_workflow_grant_expires_at": expiry + 3600,
+    }
+
+    response = client.post("/initialise_webrtc_worker", **request)
+
+    assert response.status_code == 200
+    payload = worker.await_args.kwargs["webrtc_request"]
+    assert payload._workflow_grant_expires_at == expiry
+    assert payload.processing_timeout == 3600
+    assert payload.processing_session_started is None
+
+
 def test_serverless_dispatch_modal_quota_requires_session_callbacks(monkeypatch):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
     monkeypatch.setattr(http_api, "WEBRTC_WORKER_ENABLED", False)

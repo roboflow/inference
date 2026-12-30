@@ -12,6 +12,7 @@ from inference.core.utils.sqlite_wrapper import SQLiteWrapper
 from inference.usage_tracking.payload_helpers import APIKey, APIKeyHash, sha256_hash
 from inference.usage_tracking.utils import (
     internal_service_secret_headers,
+    is_workflow_grant,
     ssl_verify_for_endpoint,
 )
 
@@ -194,6 +195,9 @@ class PlanDetails(SQLiteWrapper):
                 type(exc).__name__,
             )
 
+        if is_workflow_grant(api_key):
+            return api_key_plan
+
         api_key_hash = api_key_plan[self._api_key_hash_col_name]
         self.api_keys_plans[api_key_hash] = api_key_plan
 
@@ -225,6 +229,11 @@ class PlanDetails(SQLiteWrapper):
                 self._is_billed_col_name: self._is_billed_default,
                 self._over_quota_col_name: self._over_quota_default,
             }
+
+        if is_workflow_grant(api_key):
+            return self.refresh_api_key_plan_cache(
+                api_key=api_key, sqlite_connection=sqlite_connection
+            )
 
         if date_time_now is None:
             date_time_now = datetime.datetime.now(tz=datetime.timezone.utc)

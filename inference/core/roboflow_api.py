@@ -215,6 +215,7 @@ class ServerlessUsageCheckResponse:
     workspace_db_id: Optional[WorkspaceID] = None
     under_cap: Optional[bool] = None
     error: Optional[str] = None
+    grant_expires_at: Optional[int] = None
 
 
 def raise_from_lambda(
@@ -399,17 +400,43 @@ def wrap_roboflow_api_errors_async(
     return decorator
 
 
+def _workflow_grant(api_key: Optional[str]) -> Optional[str]:
+    return api_key if api_key and api_key.startswith("wfgr_") else None
+
+
+def _workflow_headers(grant: str, method: str, url: str, wrapped_url: str) -> dict:
+    from inference.core.interfaces.http.workflow_dispatch import (
+        workflow_service_headers,
+    )
+
+    headers = workflow_service_headers(
+        grant=grant,
+        secret=sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or ""),
+        method=method,
+        api_base_url=API_BASE_URL,
+        url=url,
+        wrapped_url=wrapped_url,
+        verify_ssl=ROBOFLOW_API_VERIFY_SSL,
+    )
+    if not headers:
+        raise RoboflowAPIConnectionError(
+            "Cannot authorize a delegated platform request."
+        )
+    return headers
+
+
 @ttl_cache(ttl=MODELS_CACHE_AUTH_CACHE_TTL, maxsize=MODELS_CACHE_AUTH_CACHE_MAX_SIZE)
 @wrap_roboflow_api_errors()
 def get_roboflow_workspace(api_key: str) -> WorkspaceID:
     if not api_key:
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
 
-    api_url = _add_params_to_url(
-        url=f"{API_BASE_URL}/",
-        params=[("api_key", api_key), ("nocache", "true")],
-    )
-    api_key_info = _get_from_url(url=api_url)
+    grant = _workflow_grant(api_key)
+    params = [("nocache", "true")]
+    if not grant:
+        params.insert(0, ("api_key", api_key))
+    api_url = _add_params_to_url(url=f"{API_BASE_URL.rstrip('/')}/", params=params)
+    api_key_info = _get_from_url(url=api_url, workflow_grant=grant)
     workspace_id = _workspace_from_api_key_info(api_key_info)
     if not workspace_id_is_valid(workspace_id):
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
@@ -465,7 +492,7 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                 allow_redirects=follow_redirects,
             ) as response:
                 if not follow_redirects:
-                    _raise_for_redirect(response)
+                    _raise_for_redirect(response.status)
                 try:
                     api_key_safe_raise_for_status_aiohttp(response=response)
                 except Exception as error:
@@ -542,7 +569,9 @@ async def get_workflow_dispatch_authorization(
         return ServerlessUsageCheckResponse(status_code=401)
 
     return ServerlessUsageCheckResponse(
-        status_code=200, workspace_id=payload["workspace"]
+        status_code=200,
+        workspace_id=payload["workspace"],
+        grant_expires_at=payload["workflowGrant"]["expiresAt"],
     )
 
 
@@ -577,7 +606,7 @@ async def get_serverless_usage_check_async(
                 allow_redirects=follow_redirects,
             ) as response:
                 if not follow_redirects:
-                    _raise_for_redirect(response)
+                    _raise_for_redirect(response.status)
                 if response.status == 401:
                     return ServerlessUsageCheckResponse(status_code=401)
                 if response.status == 402:
@@ -755,9 +784,12 @@ def get_roboflow_model_data(
     # import this enum (prototypes/models_provider.CORE_MODEL_ENDPOINT_TYPE).
     # `ModelEndpointType(member)` is the identity for real members.
     endpoint_type = ModelEndpointType(endpoint_type)
+    # A grant authorizes only the models of one workflow. The legacy cache
+    # is keyed only by model id, so never read or populate it for grants.
     api_data_cache_key = f"roboflow_api_data:{endpoint_type.value}:{model_id}"
+    grant = _workflow_grant(api_key)
     api_data = None
-    if use_cache and not MODELS_CACHE_AUTH_ENABLED:
+    if not grant and use_cache and not MODELS_CACHE_AUTH_ENABLED:
         api_data = cache.get(api_data_cache_key)
     if api_data is not None:
         logger.debug(f"Loaded model data from cache with key: {api_data_cache_key}.")
@@ -768,7 +800,7 @@ def get_roboflow_model_data(
             ("device", device_id),
             ("dynamic", "true"),
         ]
-        if api_key is not None and api_key != LOCAL_API_KEY:
+        if api_key is not None and api_key != LOCAL_API_KEY and not grant:
             params.append(("api_key", api_key))
 
         if (
@@ -781,10 +813,12 @@ def get_roboflow_model_data(
 
         api_base_url = urllib.parse.urljoin(API_BASE_URL, INTERNAL_WEIGHTS_URL_SUFFIX)
         api_url = _add_params_to_url(
-            url=f"{api_base_url}/{endpoint_type.value}/{model_id}",
+            url=f"{api_base_url.rstrip('/')}/{endpoint_type.value}/{model_id}",
             params=params,
         )
-        api_data = _get_from_url(url=api_url)
+        api_data = _get_from_url(url=api_url, workflow_grant=grant)
+        if grant:
+            return api_data
         cache.set(
             api_data_cache_key,
             api_data,
@@ -805,8 +839,9 @@ def get_roboflow_instant_model_data(
     service_secret: Optional[str] = None,
 ) -> dict:
     api_data_cache_key = f"{cache_prefix}:{model_id}"
+    grant = _workflow_grant(api_key)
     api_data = None
-    if not MODELS_CACHE_AUTH_ENABLED:
+    if not grant and not MODELS_CACHE_AUTH_ENABLED:
         api_data = cache.get(api_data_cache_key)
     if api_data is not None:
         logger.debug(f"Loaded model data from cache with key: {api_data_cache_key}.")
@@ -815,7 +850,7 @@ def get_roboflow_instant_model_data(
         params = [
             ("model", model_id),
         ]
-        if api_key is not None and api_key != LOCAL_API_KEY:
+        if api_key is not None and api_key != LOCAL_API_KEY and not grant:
             params.append(("api_key", api_key))
 
         if (
@@ -828,10 +863,12 @@ def get_roboflow_instant_model_data(
 
         api_base_url = urllib.parse.urljoin(API_BASE_URL, INTERNAL_WEIGHTS_URL_SUFFIX)
         api_url = _add_params_to_url(
-            url=f"{api_base_url}/getWeights",
+            url=f"{api_base_url.rstrip('/')}/getWeights",
             params=params,
         )
-        api_data = _get_from_url(url=api_url)
+        api_data = _get_from_url(url=api_url, workflow_grant=grant)
+        if grant:
+            return api_data
         cache.set(
             api_data_cache_key,
             api_data,
@@ -854,8 +891,9 @@ def get_model_metadata_from_inference_models_registry(
     # This endpoint is only used for auth and model/task type lookup. Actual
     # artifact downloads still go through the inference-models weights provider.
     api_data_cache_key = f"{cache_prefix}:{model_id}"
+    grant = _workflow_grant(api_key)
     api_data = None
-    if not MODELS_CACHE_AUTH_ENABLED:
+    if not grant and not MODELS_CACHE_AUTH_ENABLED:
         api_data = cache.get(api_data_cache_key)
     if api_data is not None:
         logger.debug(f"Loaded model data from cache with key: {api_data_cache_key}.")
@@ -870,14 +908,15 @@ def get_model_metadata_from_inference_models_registry(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
-    _add_assume_identity_headers(headers=headers)
+    if not grant:
+        if ROBOFLOW_INTERNAL_SERVICE_SECRET:
+            headers[INTERNAL_SERVICE_SECRET_HEADER] = ROBOFLOW_INTERNAL_SERVICE_SECRET
+        _add_assume_identity_headers(headers=headers)
     api_url = _add_params_to_url(
-        url=f"{API_BASE_URL}/models/v1/external/stat",
+        url=f"{API_BASE_URL.rstrip('/')}/models/v1/external/stat",
         params=query,
     )
-    raw_api_data = _get_from_url(url=api_url, headers=headers)
+    raw_api_data = _get_from_url(url=api_url, headers=headers, workflow_grant=grant)
     model_metadata = raw_api_data["modelMetadata"]
     api_data = {
         "modelType": model_metadata["modelArchitecture"],
@@ -885,6 +924,8 @@ def get_model_metadata_from_inference_models_registry(
         "modelVariant": model_metadata.get("modelVariant"),
         "modelLatencyMs": model_metadata.get("modelLatencyMs"),
     }
+    if grant:
+        return api_data
     cache.set(
         api_data_cache_key,
         api_data,
@@ -2073,16 +2114,23 @@ def _get_from_url(
     url: str,
     json_response: bool = True,
     headers: Optional[dict] = None,
+    workflow_grant: Optional[str] = None,
 ) -> Union[Response, dict]:
     if OFFLINE_MODE:
         raise ConnectionError("OFFLINE_MODE is enabled - cannot make API requests.")
     full_url = wrap_url(url)
+    if workflow_grant:
+        headers = {
+            **(headers or {}),
+            **_workflow_headers(workflow_grant, "GET", url, full_url),
+        }
     try:
         response = requests.get(
             full_url,
             headers=build_roboflow_api_headers(explicit_headers=headers),
             timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
             verify=ROBOFLOW_API_VERIFY_SSL,
+            allow_redirects=not workflow_grant,
         )
 
     except (ConnectionError, Timeout, requests.exceptions.ConnectionError) as error:
@@ -2091,6 +2139,8 @@ def _get_from_url(
                 message="Connectivity error", inner_error=error
             ) from error
         raise error
+    if workflow_grant:
+        _raise_for_redirect(response.status_code)
     try:
         api_key_safe_raise_for_status(response=response)
     except Exception as error:
@@ -2379,14 +2429,14 @@ def build_api_key_check_headers(
     )
 
 
-def _raise_for_redirect(response: aiohttp.ClientResponse) -> None:
+def _raise_for_redirect(status: int) -> None:
     """Reject a 3xx answer to a request that does not follow redirects.
 
     The error text names only the status, never the URL, which holds the key.
     """
-    if 300 <= response.status < 400:
+    if 300 <= status < 400:
         raise RoboflowAPIUnsuccessfulRequestError(
-            f"Unexpected redirect from Roboflow API (status {response.status})."
+            f"Unexpected redirect from Roboflow API (status {status})."
         )
 
 
@@ -2459,12 +2509,17 @@ def post_to_roboflow_api(
     @wrap_roboflow_api_errors(http_errors_handlers=http_errors_handlers)
     def _make_request():
         url_params = []
-        if api_key and api_key != LOCAL_API_KEY:
+        grant = _workflow_grant(api_key)
+        if api_key and api_key != LOCAL_API_KEY and not grant:
             url_params.append(("api_key", api_key))
         if params:
             url_params.extend(params)
 
         api_base_url = _api_base_url_for_endpoint(endpoint=endpoint).rstrip("/")
+        if grant and api_base_url != API_BASE_URL.rstrip("/"):
+            raise RoboflowAPIConnectionError(
+                "Cannot send a delegated credential to an API proxy override."
+            )
         full_url = _add_params_to_url(
             url=f"{api_base_url}/{endpoint.strip('/')}", params=url_params
         )
@@ -2476,13 +2531,14 @@ def post_to_roboflow_api(
             if is_api_proxy_endpoint
             else ROBOFLOW_API_REQUEST_TIMEOUT
         )
-        headers = build_roboflow_api_headers(
-            explicit_headers=(
-                {ROBOFLOW_CLIENT_TIMEOUT_HEADER: str(timeout)}
-                if is_api_proxy_endpoint
-                else None
+        explicit_headers = {}
+        if is_api_proxy_endpoint:
+            explicit_headers[ROBOFLOW_CLIENT_TIMEOUT_HEADER] = str(timeout)
+        if grant:
+            explicit_headers.update(
+                _workflow_headers(grant, "POST", full_url, wrapped_url)
             )
-        )
+        headers = build_roboflow_api_headers(explicit_headers=explicit_headers)
 
         for attempt in range(3):
             response = requests.post(
@@ -2491,7 +2547,10 @@ def post_to_roboflow_api(
                 headers=headers,
                 timeout=timeout,
                 verify=ROBOFLOW_API_VERIFY_SSL,
+                allow_redirects=not grant,
             )
+            if grant:
+                _raise_for_redirect(response.status_code)
             if (
                 endpoint.strip("/") != "apiproxy/google_vision_ocr"
                 or response.status_code not in (502, 503, 504)

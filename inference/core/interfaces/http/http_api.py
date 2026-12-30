@@ -1123,6 +1123,10 @@ class HttpInterface(BaseInterface):
                                     "Workflow authorization failed",
                                 )
                             workspace_id = result.workspace_id
+                            if dispatch.operation == "stream":
+                                request.state.workflow_grant_expires_at = (
+                                    result.grant_expires_at
+                                )
                         elif (
                             cache_entry
                             and cache_entry.expires_at >= time.time()
@@ -2974,10 +2978,22 @@ class HttpInterface(BaseInterface):
                     ):
                         request.is_preview = True
 
+                expiry = getattr(r.state, "workflow_grant_expires_at", None)
+                if request.api_key and request.api_key.startswith("wfgr_"):
+                    # Older streamvision packages cannot enforce the deadline.
+                    bind = getattr(request, "bind_workflow_grant", None)
+                    if bind is None or not bind(expiry):
+                        raise RoboflowAPINotAuthorizedError(
+                            "Invalid stream authorization"
+                        )
+
                 logger.debug("Received initialise_webrtc_worker request")
                 worker_result: WebRTCWorkerResult = await start_worker(
                     webrtc_request=request,
                 )
+                if expiry is not None and expiry <= time.time():
+                    raise RoboflowAPINotAuthorizedError("Stream authorization expired")
+
                 if worker_result.exception_type is not None:
                     if worker_result.exception_type == "WorkflowSyntaxError":
                         # Reconstruct exception from serialized worker result.

@@ -103,6 +103,7 @@ from .stream_session import stream_session_id as stream_session_id_var
 from .utils import (
     collect_func_params,
     internal_service_secret_headers,
+    is_workflow_grant,
     ssl_verify_for_endpoint,
 )
 
@@ -271,16 +272,14 @@ class UsageCollector:
         return usage_payloads
 
     def _calculate_api_key_hash(self, api_key: APIKey) -> APIKeyHash:
-        api_key_hash = ""
-        if not api_key:
-            api_key = API_KEY
-        if api_key:
-            api_key_hash = self._hashed_api_keys.get(api_key)
-            if not api_key_hash:
-                if self._api_keys_hashing_enabled:
-                    api_key_hash = sha256_hash(api_key, length=-1)
-                else:
-                    api_key_hash = api_key
+        api_key = api_key or API_KEY or ""
+        # Memory and Redis rows already carry the key. Only SQLite needs a
+        # process-local lookup to recover the credential from the stored hash.
+        if not api_key or not self._api_keys_hashing_enabled:
+            return api_key
+        api_key_hash = self._hashed_api_keys.get(api_key)
+        if not api_key_hash:
+            api_key_hash = sha256_hash(api_key, length=-1)
             self._hashed_api_keys[api_key] = api_key_hash
         return api_key_hash
 
@@ -467,6 +466,9 @@ class UsageCollector:
         """
         if not category:
             raise ValueError("Category is compulsory when recording resource details.")
+        # A grant belongs to one run. Its metadata travels with the usage row.
+        if is_workflow_grant(api_key):
+            return
         if not resource_details or not isinstance(resource_details, dict):
             logger.debug(
                 "Tried to record non-dict resource details, '%s'", resource_details
@@ -810,9 +812,13 @@ class UsageCollector:
             self._settings.api_usage_endpoint_url
         )
 
-        hashes_to_api_keys = dict(a[::-1] for a in self._hashed_api_keys.items())
+        hashes_to_api_keys = {
+            key_hash: key for key, key_hash in self._hashed_api_keys.copy().items()
+        }
 
         for payload in payloads:
+            if not self._api_keys_hashing_enabled:
+                hashes_to_api_keys = {key: key for key in payload}
             for api_key_hash, resource_payloads in payload.items():
                 if api_key_hash not in hashes_to_api_keys:
                     logger.debug(
@@ -840,8 +846,8 @@ class UsageCollector:
             )
             if api_keys_hashes_failed:
                 logger.debug(
-                    "Failed to send usage following usage payloads: %s",
-                    api_keys_hashes_failed,
+                    "Failed to send usage for %s API keys",
+                    len(api_keys_hashes_failed),
                 )
             for api_key_hash in list(payload.keys()):
                 if api_key_hash not in api_keys_hashes_failed:

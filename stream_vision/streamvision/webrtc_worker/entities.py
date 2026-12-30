@@ -1,8 +1,9 @@
 import datetime
+import time
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 from streamvision.stream.environment import (
     WEBRTC_MODAL_FUNCTION_TIME_LIMIT,
     WEBRTC_REALTIME_PROCESSING,
@@ -56,6 +57,34 @@ class WebRTCWorkerRequest(BaseModel):
 
     workspace_id: Optional[str] = None
     session_id: Optional[str] = None
+
+    # Retained by multiprocessing and Modal pickling, never accepted from JSON.
+    _workflow_grant_expires_at: Optional[int] = PrivateAttr(default=None)
+
+    def bind_workflow_grant(self, expires_at: Optional[int]) -> bool:
+        """Apply an issuer-approved deadline before handing a session to a worker.
+
+        Args:
+            expires_at: Verified expiry in Unix seconds from the hosted middleware.
+
+        Returns:
+            Whether there is still time to start the authorized stream.
+        """
+        if not isinstance(expires_at, int) or expires_at <= time.time():
+            return False
+
+        timeout = (
+            self.processing_timeout if self.processing_timeout is not None else 3600
+        )
+        if timeout <= 0:
+            return False
+
+        # A caller-supplied start time must never extend a delegated session.
+        self.processing_session_started = None
+        self.processing_timeout = min(timeout, 3600)
+        self._workflow_grant_expires_at = expires_at
+
+        return True
 
 
 class WebRTCVideoMetadata(BaseModel):

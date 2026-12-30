@@ -17,6 +17,11 @@ TRUTHY_STRINGS = {"true", "1", "yes", "on"}
 FALSY_STRINGS = {"false", "0", "no", "off"}
 
 
+def is_workflow_grant(api_key: str) -> bool:
+    """Identify per-run credentials that must not populate long-lived caches."""
+    return isinstance(api_key, str) and api_key.startswith("wfgr_")
+
+
 def coerce_optional_bool(value: Any) -> Optional[bool]:
     """Interpret a tri-state flag that may arrive as a bool or as a string.
 

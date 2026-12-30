@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Type
@@ -5365,6 +5366,171 @@ def test_build_roboflow_api_headers_always_sets_version_header() -> None:
     assert result[roboflow_api.ROBOFLOW_INFERENCE_VERSION_HEADER] == __version__
     assert result[roboflow_api.ALLOW_CHUNKED_RESPONSE_HEADER] == "true"
     assert result["custom"] == "value"
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["", "apiproxy/google_vision_ocr", "apiproxy/openai/decisions"]
+)
+def test_workflow_grant_authenticates_direct_platform_calls(
+    monkeypatch, requests_mock, endpoint
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", " internal ")
+    requests_mock.register_uri(ANY, ANY, json={"workspace": "owner"})
+    if endpoint:
+        post_to_roboflow_api(endpoint, "wfgr_scoped")
+    else:
+        assert get_roboflow_workspace("wfgr_scoped") == "owner"
+    request = requests_mock.last_request
+    assert "wfgr_" not in request.url
+    assert request.headers["Authorization"] == "Bearer wfgr_scoped"
+    assert request.headers[roboflow_api.INTERNAL_SERVICE_SECRET_HEADER] == "internal"
+
+    if endpoint:
+        post_to_roboflow_api(endpoint, "ordinary")
+    else:
+        assert get_roboflow_workspace("ordinary") == "owner"
+    ordinary = requests_mock.last_request
+    assert ordinary.qs["api_key"] == ["ordinary"]
+    assert "Authorization" not in ordinary.headers
+    assert roboflow_api.INTERNAL_SERVICE_SECRET_HEADER not in ordinary.headers
+
+
+@pytest.mark.parametrize("endpoint", ["", "apiproxy/google_vision_ocr"])
+def test_workflow_grant_rejects_redirects(monkeypatch, requests_mock, endpoint):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    requests_mock.register_uri(
+        ANY,
+        ANY,
+        status_code=307,
+        headers={"Location": "https://other.example/"},
+        json={"workspace": "other"},
+    )
+    with pytest.raises(RoboflowAPIUnsuccessfulRequestError):
+        if endpoint:
+            post_to_roboflow_api(endpoint, "wfgr_redirect")
+        else:
+            get_roboflow_workspace("wfgr_redirect")
+    assert requests_mock.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {
+            "API_BASE_URL": "http://api.example",
+            "API_PROXY_BASE_URL": "http://api.example",
+        },
+        {"ROBOFLOW_API_VERIFY_SSL": False},
+        {"API_PROXY_BASE_URL": "https://api.example.other.example"},
+        {"ROBOFLOW_INTERNAL_SERVICE_SECRET": "bad\nvalue"},
+        {"ROBOFLOW_INTERNAL_SERVICE_SECRET": ""},
+    ],
+)
+def test_workflow_grant_refuses_untrusted_platform_request(
+    monkeypatch, requests_mock, settings
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    for key, value in settings.items():
+        monkeypatch.setattr(roboflow_api, key, value)
+    with pytest.raises(RoboflowAPIConnectionError):
+        post_to_roboflow_api("apiproxy/openai/decisions", "wfgr_denied")
+    assert not requests_mock.called
+
+
+def test_workflow_grant_never_uses_gateway_or_other_origins(monkeypatch, requests_mock):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    monkeypatch.setattr(
+        roboflow_api, "INTERNAL_WEIGHTS_URL_SUFFIX", "https://other.example/"
+    )
+    with pytest.raises(RoboflowAPIConnectionError):
+        get_roboflow_model_data("wfgr_blocked", "sample/1", "ort", "device")
+    monkeypatch.setattr(url_utils, "SECURE_GATEWAY", "https://gateway.example")
+    with pytest.raises(RoboflowAPIConnectionError):
+        post_to_roboflow_api("apiproxy/google_vision_ocr", "wfgr_blocked")
+    with pytest.raises(RoboflowAPIConnectionError):
+        get_roboflow_workspace("wfgr_blocked")
+    assert not requests_mock.called
+
+
+@pytest.mark.parametrize(
+    "endpoint,params",
+    [
+        ("apiproxy/email", None),
+        ("apiproxy/openai", [("api_key", "other")]),
+        ("apiproxy/openai/../email", None),
+    ],
+)
+def test_workflow_grant_rejects_unapproved_or_ambiguous_posts(
+    monkeypatch, requests_mock, endpoint, params
+):
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    with pytest.raises(RoboflowAPIConnectionError):
+        post_to_roboflow_api(endpoint, "wfgr_denied", params=params)
+    assert not requests_mock.called
+
+
+@pytest.mark.parametrize("suffix", ["", "serverless"])
+@pytest.mark.parametrize("route", ["ort", "core_model", "getWeights", "stat"])
+def test_workflow_model_grants_never_share_cached_responses(
+    monkeypatch, requests_mock, route, suffix
+):
+    monkeypatch.setattr(roboflow_api, "INTERNAL_WEIGHTS_URL_SUFFIX", suffix)
+    monkeypatch.setattr(roboflow_api, "MODELS_CACHE_AUTH_ENABLED", False)
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    cache = MagicMock()
+    monkeypatch.setattr(roboflow_api, "cache", cache)
+    payload = {"modelMetadata": {"modelArchitecture": "test", "taskType": "test"}}
+    requests_mock.get(ANY, [{"json": payload}, {"status_code": 401}])
+
+    def read(key):
+        if route == "stat":
+            return get_model_metadata_from_inference_models_registry(key, "sample/1")
+        if route == "getWeights":
+            return roboflow_api.get_roboflow_instant_model_data(key, "sample")
+        return get_roboflow_model_data(key, "sample/1", route, "device")
+
+    read("wfgr_saved")
+    with pytest.raises(RoboflowAPINotAuthorizedError):
+        read("wfgr_other")
+    cache.get.assert_not_called()
+    cache.set.assert_not_called()
+    assert requests_mock.call_count == 2
+    for request, key in zip(
+        requests_mock.request_history, ("wfgr_saved", "wfgr_other")
+    ):
+        assert "wfgr_" not in request.url
+        assert request.headers["Authorization"] == f"Bearer {key}"
+        assert (
+            request.headers[roboflow_api.INTERNAL_SERVICE_SECRET_HEADER] == "internal"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_only_approved_dispatches_carry_grant_expiry(monkeypatch, authorized):
+    from inference.core.interfaces.http.workflow_dispatch import WorkflowDispatch
+
+    monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal")
+    expiry = int(time.time()) + 120
+    payload = {
+        "workspace": "owner",
+        "workspaceId": "id",
+        "underCap": True,
+        "workflowGrant": {
+            "workflowId": "a" if authorized else "other",
+            "operation": "stream",
+            "expiresAt": expiry,
+        },
+    }
+    with aioresponses() as issuer:
+        issuer.get(
+            f"{API_BASE_URL}/serverless/usage-check?nocache=true", payload=payload
+        )
+        result = await roboflow_api.get_workflow_dispatch_authorization(
+            WorkflowDispatch("wfgr_scoped", "a", "stream")
+        )
+    assert result.status_code == (200 if authorized else 401)
+    assert result.grant_expires_at == (expiry if authorized else None)
 
 
 def test_post_to_roboflow_api_uses_api_base_url_by_default_for_api_proxy(

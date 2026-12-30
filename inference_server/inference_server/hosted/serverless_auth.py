@@ -91,6 +91,7 @@ class AuthorizationCacheEntry:
     workspace_db_id: Optional[str] = None
     status_code: int = 200
     message: Optional[str] = None
+    grant_expires_at: Optional[int] = None
 
 
 @dataclass
@@ -382,7 +383,9 @@ def _check_workflow_dispatch(
 
     # Keep the original credential downstream. Never cache or enable assume-identity.
     return None, AuthorizationCacheEntry(
-        expires_at=_now(), workspace_id=payload["workspace"]
+        expires_at=_now(),
+        workspace_id=payload["workspace"],
+        grant_expires_at=payload["workflowGrant"]["expiresAt"],
     )
 
 
@@ -403,6 +406,11 @@ async def _authorize_dispatch(
         return Denial(401, UNAUTHORIZED_MESSAGE), None, True
 
     denial, entry = await asyncio.to_thread(_check_workflow_dispatch, dispatch)
+    if entry is not None and dispatch.operation == "stream":
+        request.scope.setdefault("state", {})[
+            "workflow_grant_expires_at"
+        ] = entry.grant_expires_at
+
     return denial, entry, dispatch.billable
 
 

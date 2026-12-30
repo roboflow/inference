@@ -32,7 +32,9 @@ class RedisQueue:
             try:
                 payload = json.dumps(payload)
             except Exception as exc:
-                logger.error("Failed to parse payload '%s' to JSON - %s", payload, exc)
+                logger.error(
+                    "Failed to serialise usage records: %s", type(exc).__name__
+                )
                 return
         with self._lock:
             try:
@@ -56,7 +58,7 @@ class RedisQueue:
                         results,
                     )
             except Exception as exc:
-                logger.error("Failed to store usage records '%s', %s", payload, exc)
+                logger.error("Failed to store usage records: %s", type(exc).__name__)
 
     @staticmethod
     def full() -> bool:

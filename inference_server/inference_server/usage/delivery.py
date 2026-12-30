@@ -344,7 +344,7 @@ class Delivery:
     collector, the pending list, the queue, or the sender that took it from the
     queue. A stage gives a row up only after the next one confirmed it, except
     rows counted as dropped and rows counted as unconfirmed, which are not kept.
-    A sender takes from the queue only rows whose API key hash it registered;
+    A sender takes from shared storage only rows whose API key hash it registered;
     a platform that does not accept its requests defers the sender thread with
     a doubling backoff capped at ``SEND_BACKOFF_CAP_S``, the rows staying queued.
     """
@@ -448,7 +448,7 @@ class Delivery:
         return threads
 
     def register_api_key(self, api_key: APIKey) -> APIKeyHash:
-        """Remember an API key and return the hash rows carry instead of it.
+        """Return the row key, registering it only when the queue stores hashes.
 
         Args:
             api_key: API key to register.
@@ -457,17 +457,21 @@ class Delivery:
             The key itself unless hashing is enabled, otherwise its SHA-256
             hexadecimal digest without the last character.
         """
+        # Memory and Redis already carry the key in the row. Retaining a
+        # second copy here would keep every workflow grant for the process lifetime.
+        if not self._api_keys_hashing_enabled:
+            return api_key
         with self._api_keys_lock:
             api_key_hash = self._hashed_api_keys.get(api_key)
             if not api_key_hash:
-                if self._api_keys_hashing_enabled:
-                    api_key_hash = sha256_hash(api_key, length=-1)
-                else:
-                    api_key_hash = api_key
+                api_key_hash = sha256_hash(api_key, length=-1)
                 self._hashed_api_keys[api_key] = api_key_hash
         return api_key_hash
 
-    def _api_keys_by_hash(self) -> Dict[APIKeyHash, APIKey]:
+    def _api_keys_by_hash(self) -> Optional[Dict[APIKeyHash, APIKey]]:
+        """Snapshot the lookup for hashed rows. Raw rows need no lookup."""
+        if not self._api_keys_hashing_enabled:
+            return None
         with self._api_keys_lock:
             api_keys = {
                 api_key_hash: api_key
@@ -921,8 +925,8 @@ class Delivery:
     ) -> bool:
         """Take payloads from the queue and post them, one request per API key.
 
-        Only rows whose API key hash this delivery registered are taken when
-        the queue can tell them apart; rows of other hashes are left for the
+        In a shared queue only rows whose API key hash this delivery
+        registered are taken. Rows of other hashes are left for the
         process that serves their key. The pass is bounded: it reads as many
         batches as the queue held when it started, and stops earlier when the
         queue runs empty, an empty batch is read or ``may_start`` refuses. Rows
@@ -944,7 +948,7 @@ class Delivery:
             True when no operation was refused by ``may_start``.
         """
         gate = _SendGate(may_start or _always)
-        known_hashes = self._known_hashes()
+        known_hashes = self._known_hashes() if self._api_keys_hashing_enabled else None
         with lock_guard(self._queue_lock, deadline) as held:
             if not held:
                 return False
@@ -978,13 +982,18 @@ class Delivery:
             configuration.TELEMETRY_API_USAGE_ENDPOINT_URL
         )
         ssl_verify = ssl_verify_for_endpoint(api_usage_endpoint_url)
-        hashes_to_api_keys = self._api_keys_by_hash()
+        registered_keys = self._api_keys_by_hash()
         secret_headers = usage_secret_headers(api_usage_endpoint_url)
         extra_headers = usage_request_headers(secret_headers)
 
         accepted = False
         rejected = False
         for payload in payloads:
+            hashes_to_api_keys = (
+                registered_keys
+                if registered_keys is not None
+                else {key: key for key in payload}
+            )
             attempted = {
                 api_key_hash
                 for api_key_hash in payload

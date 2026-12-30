@@ -1,7 +1,9 @@
 import asyncio
 import inspect
 import logging
+import pickle
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +14,16 @@ from streamvision.webrtc_worker.entities import WebRTCWorkerRequest
 
 
 @pytest.mark.parametrize(
-    "ending", ["cancel", "closed", "failed", "setup_error", "close_error"]
+    "ending",
+    [
+        "cancel",
+        "closed",
+        "failed",
+        "setup_error",
+        "close_error",
+        "idle_expiry",
+        "setup_expiry",
+    ],
 )
 def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
     async def run():
@@ -61,6 +72,8 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
             await processing_started.wait()
             if ending == "setup_error":
                 raise ValueError("bad offer")
+            if ending == "setup_expiry":
+                await asyncio.Event().wait()
 
         peer.setRemoteDescription = AsyncMock(side_effect=set_remote)
         monkeypatch.setattr(webrtc, "RTCPeerConnectionWithLoop", lambda **kw: peer)
@@ -70,7 +83,13 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
         host = SimpleNamespace(async_push_usage_payloads=AsyncMock())
         monkeypatch.setattr(webrtc, "get_webrtc_worker_host", lambda: host)
 
+        answers = []
+
         async def send_answer(answer):
+            answers.append(answer)
+            if ending in {"idle_expiry", "setup_expiry"}:
+                return
+
             if ending == "cancel":
                 asyncio.current_task().cancel("watchdog timeout")
             else:
@@ -92,6 +111,15 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
             webrtc_offer={"type": "offer", "sdp": "v=0"},
             stream_output=[],
         )
+        if ending in {"idle_expiry", "setup_expiry"}:
+            request.api_key = "wfgr_example"
+            expiry = int(time.time()) + 60
+            assert request.bind_workflow_grant(expiry)
+            # Leave just enough time to enter a blocked negotiation or idle wait.
+            monkeypatch.setattr(
+                webrtc, "time", SimpleNamespace(time=lambda: expiry - 0.05)
+            )
+
         task = asyncio.create_task(
             webrtc.init_rtc_peer_connection_with_loop(request, send_answer=send_answer)
         )
@@ -107,6 +135,14 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
         else:
             await asyncio.wait_for(task, timeout=2)
 
+        if ending == "setup_expiry":
+            assert len(answers) == 1
+            assert answers[0].exception_type == "RoboflowAPINotAuthorizedError"
+            assert answers[0].answer is None
+        if ending == "idle_expiry":
+            assert len(answers) == 1
+            assert answers[0].answer.sdp == "v=0"
+
         assert processing_stopped.is_set()
         assert transports_closed.is_set()
         peer.close.assert_awaited_once()
@@ -121,6 +157,35 @@ def test_session_finishes_cleanup_before_returning(monkeypatch, caplog, ending):
     assert any(record.levelno == logging.ERROR for record in caplog.records) == (
         ending == "failed"
     )
+
+
+@pytest.mark.parametrize("expired_in_queue", [False, True])
+def test_worker_requires_live_issuer_deadline_before_building_pipeline(
+    monkeypatch, expired_in_queue
+):
+    expiry = int(time.time()) + 60
+    request = WebRTCWorkerRequest(
+        api_key="wfgr_example",
+        workflow_configuration={"type": "WorkflowConfiguration"},
+        webrtc_offer={"type": "offer", "sdp": "v=0"},
+        _workflow_grant_expires_at=expiry + 3600,
+    )
+    assert request._workflow_grant_expires_at is None
+    if expired_in_queue:
+        assert request.bind_workflow_grant(expiry)
+        request = pickle.loads(pickle.dumps(request))
+        assert request._workflow_grant_expires_at == expiry
+        monkeypatch.setattr(webrtc, "time", SimpleNamespace(time=lambda: expiry))
+
+    host = MagicMock()
+    monkeypatch.setattr(webrtc, "get_webrtc_worker_host", lambda: host)
+    answers = []
+    asyncio.run(webrtc.init_rtc_peer_connection_with_loop(request, answers.append))
+
+    assert len(answers) == 1
+    assert answers[0].exception_type == "RoboflowAPINotAuthorizedError"
+    assert answers[0].answer is None
+    host.init_workflow_pipeline.assert_not_called()
 
 
 def test_cancelled_frame_finishes_before_workflow_executors_are_joined(monkeypatch):

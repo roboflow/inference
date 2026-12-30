@@ -41,6 +41,8 @@ from inference.usage_tracking.payload_helpers import (
     sha256_hash,
     zip_usage_payloads,
 )
+from inference.usage_tracking.plan_details import PlanDetails
+from inference.usage_tracking.redis_queue import RedisQueue
 from inference_sdk.config import outbound_service_secret
 from inference_sdk.http.errors import HTTPCallErrorError
 
@@ -77,6 +79,108 @@ def inherited_suppression():
         yield
     finally:
         usage_billing_suppressed.reset(token)
+
+
+@pytest.fixture
+def memory_collector(usage_collector_with_mocked_threads):
+    collector = usage_collector_with_mocked_threads
+    collector._queue = Queue()
+    collector._api_keys_hashing_enabled = False
+    collector._system_info = {
+        "hostname": "host",
+        "ip_address_hash": "ip",
+        "is_gpu_available": False,
+    }
+    collector._plan_details = PlanDetails(
+        api_plan_endpoint_url="https://example.com/plan",
+        webrtc_plans_endpoint_url="https://example.com/webrtc_plans",
+        sqlite_cache_enabled=False,
+    )
+    return collector
+
+
+def test_workflow_grants_last_only_as_long_as_their_usage(memory_collector):
+    collector = memory_collector
+    attempts = []
+
+    def record(key, frames):
+        collector.record_usage(
+            source="",
+            category="workflows",
+            resource_id="test-workflow",
+            resource_details={"billable": True},
+            api_key=key,
+            frames=frames,
+        )
+
+    def post(url, **kwargs):
+        (row,) = kwargs["json"]
+        key = row["api_key"]
+        attempts.append(
+            (
+                kwargs["headers"]["Authorization"],
+                row["processed_frames"],
+                row["enterprise"],
+            )
+        )
+        if key == "wfgr_pending" and row["processed_frames"] == 2:
+            record(key, 3)  # The next window starts before this one is accepted.
+        if key == "wfgr_retry" and row["processed_frames"] == 7:
+            return mock.Mock(status_code=500)
+        return mock.Mock(status_code=200)
+
+    record("wfgr_pending", 2)
+    record("wfgr_retry", 7)
+    record("ordinary-key", 1)
+    with mock.patch.object(requests, "get") as plan, mock.patch.object(
+        requests, "post", side_effect=post
+    ):
+        plan.return_value.status_code = 200
+        plan.return_value.json.return_value = {"is_enterprise": False}
+        collector.push_usage_payloads()
+        record("wfgr_retry", 4)
+        collector.push_usage_payloads()
+
+    assert sorted(attempts) == [
+        ("Bearer ordinary-key", 1, False),
+        ("Bearer wfgr_pending", 2, False),
+        ("Bearer wfgr_pending", 3, False),
+        ("Bearer wfgr_retry", 7, False),
+        ("Bearer wfgr_retry", 11, False),
+    ]
+    assert collector._queue.empty()
+    assert not collector._usage
+    assert not collector._hashed_api_keys
+    assert set(collector._resource_details) == {"ordinary-key"}
+    assert set(collector._plan_details.api_keys_plans) == {
+        sha256_hash("ordinary-key", length=-1)
+    }
+
+
+def test_redis_handoff_does_not_retain_workflow_grants(memory_collector):
+    redis_cache = mock.Mock()
+    pipeline = redis_cache.client.pipeline.return_value
+    pipeline.execute.return_value = [True, True]
+    memory_collector._queue = RedisQueue(redis_cache=redis_cache)
+    memory_collector.record_usage(
+        source="", category="workflows", resource_id="test", api_key="wfgr_redis"
+    )
+    memory_collector.push_usage_payloads()
+
+    payload = json.loads(pipeline.set.call_args.kwargs["value"])
+    assert set(payload) == {"wfgr_redis"}
+    assert not memory_collector._hashed_api_keys
+
+
+def test_redis_errors_do_not_log_workflow_grants():
+    redis_cache = mock.Mock()
+    redis_cache.client.pipeline.side_effect = RuntimeError("wfgr_test")
+    queue = RedisQueue(redis_cache=redis_cache)
+    with mock.patch("inference.usage_tracking.redis_queue.logger.error") as error:
+        queue.put({"wfgr_test": object()})
+        queue.put({"wfgr_test": {}})
+    assert error.call_count == 2
+    assert "wfgr_test" not in str(error.call_args_list)
 
 
 def test_create_empty_usage_dict(usage_collector_with_mocked_threads):

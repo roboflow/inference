@@ -183,6 +183,40 @@ def test_rows_recorded_before_the_host_is_known_carry_the_real_values_when_sent(
     assert {row["ip_address_hash"] for row in rows} == {"ab12c"}
 
 
+def test_workflow_grants_last_only_as_long_as_their_usage(collector):
+    attempts = []
+
+    def post(url, **kwargs):
+        (row,) = kwargs["json"]
+        key = row["api_key"]
+        frames = row["processed_frames"]
+        attempts.append((kwargs["headers"]["Authorization"], frames))
+        if key == "wfgr_pending" and frames == 2:
+            record(collector, api_key=key, frames=3)
+        if key == "wfgr_retry" and frames == 7:
+            return mock.Mock(status_code=500)
+        return mock.Mock(status_code=200)
+
+    record(collector, api_key="wfgr_pending", frames=2)
+    record(collector, api_key="wfgr_retry", frames=7)
+    record(collector, api_key="ordinary-key", frames=1)
+    with mock.patch(POST, side_effect=post):
+        collector.flush()
+        record(collector, api_key="wfgr_retry", frames=4)
+        collector.flush()
+
+    assert sorted(attempts) == [
+        ("Bearer ordinary-key", 1),
+        ("Bearer wfgr_pending", 2),
+        ("Bearer wfgr_pending", 3),
+        ("Bearer wfgr_retry", 7),
+        ("Bearer wfgr_retry", 11),
+    ]
+    assert collector._delivery.queue.empty()
+    assert not collector._usage
+    assert not collector._delivery._hashed_api_keys
+
+
 def test_rows_written_to_redis_carry_the_real_host_values(monkeypatch):
     monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
     monkeypatch.setattr(configuration, "REDIS_HOST", "redis.local")
@@ -193,11 +227,13 @@ def test_rows_written_to_redis_carry_the_real_host_values(monkeypatch):
     with mock.patch.object(
         UsageCollector, "system_info", return_value=dict(SYSTEM_INFO)
     ):
-        record(usage_collector)
+        record(usage_collector, api_key="wfgr_redis")
         usage_collector.record_system_info()
         usage_collector.flush()
 
     stored = json.loads(client.executed[0][0][1]["value"])
+    assert set(stored) == {"wfgr_redis"}
+    assert not usage_collector._delivery._hashed_api_keys
     row = next(iter(next(iter(stored.values())).values()))
     assert row["hostname"] == "host1"
     assert row["ip_address_hash"] == "ab12c"
