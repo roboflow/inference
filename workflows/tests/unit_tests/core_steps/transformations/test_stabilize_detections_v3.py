@@ -16,6 +16,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     serialise_native_obb,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_xyxy
+from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
@@ -528,6 +529,67 @@ def test_stabilizer_v3_requires_tracker_ids_on_oriented_detections() -> None:
         run(block(CURRENT), image=image(), detections=oriented(oriented_row()))
 
 
+def _tracked_row(tracker_id: typing.Optional[int], **changes) -> dict:
+    """An oriented row as the Workflow JSON states it; ``None`` is a row without an id."""
+    row = oriented_row(**changes)
+    return row if tracker_id is None else dict(row, tracker_id=tracker_id)
+
+
+def _partly_tracked_rows(tracker_ids: tuple, shift: float = 0.0) -> list:
+    """Upright 60x40, 90x40, 120x40 px boxes at x = 50, 175, 300 (plus ``shift``)."""
+    return [
+        _tracked_row(
+            tracker_id,
+            cx=50.0 + 125.0 * index + shift,
+            width=60.0 + 30.0 * index,
+            degrees=0.0,
+            detection_id=f"forklift-{index}",
+        )
+        for index, tracker_id in enumerate(tracker_ids)
+    ]
+
+
+@pytest.mark.parametrize("tracker_ids", [(1, None), (None, 2), (1, None, None)])
+def test_stabilizer_v3_rejects_oriented_detections_with_a_missing_tracker_id(
+    tracker_ids: tuple,
+) -> None:
+    detections = oriented(*_partly_tracked_rows(tracker_ids))
+
+    with pytest.raises(ValueError, match="tracker_id not initialized"):
+        run(block(CURRENT), image=image(), detections=detections)
+
+
+def test_stabilizer_v3_keeps_its_state_when_it_rejects_an_oriented_frame() -> None:
+    # Fully tracked, fully tracked and moved by 10 px, empty, fully tracked.
+    valid = [
+        oriented(*_partly_tracked_rows((1, 2, 3))),
+        oriented(*_partly_tracked_rows((1, 2, 3), shift=10.0)),
+        oriented(),
+        oriented(*_partly_tracked_rows((1, 2, 3), shift=30.0)),
+    ]
+    # Tracks 2 and 3 lose their ids and all boxes jump by 40 px.
+    invalid = oriented(*_partly_tracked_rows((1, None, None), shift=40.0))
+
+    alone = _stabilize(CURRENT, valid)
+    instance = block(CURRENT)
+    with_rejected = []
+    for frame, detections in enumerate(valid):
+        with pytest.raises(ValueError, match="tracker_id not initialized"):
+            run(instance, image=image(frame), detections=deepcopy(invalid))
+        with_rejected.append(
+            run(instance, image=image(frame), detections=deepcopy(detections))[OUTPUT]
+        )
+
+    assert differences(alone, with_rejected) == []
+    assert [tracker_ids_of(output) for output in alone] == [[1, 2, 3]] * 4
+    # Frame 1: 0.2 * 10 px; the three boxes keep their widths.
+    assert [row["obb"] for row in serialise_native_obb(alone[1])["predictions"]] == [
+        pytest.approx([52.0, 150.0, 60.0, 40.0, 0.0]),
+        pytest.approx([177.0, 150.0, 90.0, 40.0, 0.0]),
+        pytest.approx([302.0, 150.0, 120.0, 40.0, 0.0]),
+    ]
+
+
 def test_stabilizer_v3_manifest() -> None:
     instance = block(CURRENT)
     manifest = instance.get_manifest()
@@ -690,3 +752,63 @@ def test_stabilizer_v3_in_a_workflow_omits_a_restored_row_that_contradicts_the_c
     assert (row["class"], row["heading"]) == ("vehicle", True)
     assert row["detection_id"] == "forklift-0"
     assert serialized[4]["class_heading"] == dict(last_frame, vehicle=True)
+
+
+def test_stabilizer_v3_in_a_workflow_rejects_a_missing_tracker_id_and_keeps_its_state() -> (
+    None
+):
+    # The rows state their tracker ids in the Workflow JSON, as the output of a
+    # fusion step whose sources are not all tracked does.
+    workflow = {
+        "version": "1.0",
+        "inputs": ORIENTED_WORKFLOW_INPUTS,
+        "steps": [
+            {
+                "type": "roboflow_core/stabilize_detections@v3",
+                "name": "stabilizer",
+                "image": "$inputs.image",
+                "detections": "$inputs.predictions",
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "result",
+                "selector": "$steps.stabilizer.tracked_detections",
+            }
+        ],
+    }
+    valid = [
+        oriented_response(*_partly_tracked_rows((1, 2, 3))),
+        oriented_response(*_partly_tracked_rows((1, 2, 3), shift=10.0)),
+        oriented_response(),
+    ]
+    invalid = oriented_response(*_partly_tracked_rows((1, None, None), shift=40.0))
+
+    alone, with_rejected = [], []
+    for results, reject in ((alone, False), (with_rejected, True)):
+        engine = ExecutionEngine.init(workflow_definition=workflow)
+        try:
+            for payload in valid:
+                if reject:
+                    with pytest.raises(
+                        StepExecutionError, match="tracker_id not initialized"
+                    ):
+                        run_workflow(engine, invalid, serialize=True)
+                results.append(run_workflow(engine, payload, serialize=True)["result"])
+        finally:
+            engine.close()
+
+    assert with_rejected == alone
+    for result in alone:
+        assert serialized_tracker_ids(result) == [1, 2, 3]
+        assert [row["detection_id"] for row in result["predictions"]] == [
+            "forklift-0",
+            "forklift-1",
+            "forklift-2",
+        ]
+    assert [row["obb"] for row in alone[1]["predictions"]] == [
+        pytest.approx([52.0, 150.0, 60.0, 40.0, 0.0]),
+        pytest.approx([177.0, 150.0, 90.0, 40.0, 0.0]),
+        pytest.approx([302.0, 150.0, 120.0, 40.0, 0.0]),
+    ]

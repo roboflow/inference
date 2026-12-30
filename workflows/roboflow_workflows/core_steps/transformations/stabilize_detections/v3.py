@@ -248,11 +248,16 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
         and moved one by one.
         """
         metadata = image.video_metadata
-        if len(detections) > 0 and detections.tracker_id is None:
+        tracker_ids = [] if detections.tracker_id is None else detections.tracker_id
+        # Oriented rows that state a tracker id only for some of them hold
+        # `None` for the others. Checked before any state is read or written.
+        if len(detections) > 0 and (
+            detections.tracker_id is None
+            or any(tracker_id is None for tracker_id in tracker_ids)
+        ):
             raise ValueError(
                 f"tracker_id not initialized, {self.__class__.__name__} requires detections to be tracked"
             )
-        tracker_ids = [] if detections.tracker_id is None else detections.tracker_id
         corners = native_corners(detections)
         cached = self._batch_of_last_known_oriented.setdefault(
             metadata.video_identifier, {}
