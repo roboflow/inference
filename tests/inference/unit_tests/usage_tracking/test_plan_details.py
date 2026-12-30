@@ -24,6 +24,8 @@ PLAN_URL = "https://api.example.com/usage/plan"
         {"exc": requests.Timeout},
         {"text": "invalid"},
         {"json": {}},
+        {"json": {"over_quota": 0}},
+        {"json": {"over_quota": "false"}},
     ],
 )
 def test_unknown_grant_quota_blocks_only_until_a_successful_lookup(failure):
@@ -133,6 +135,32 @@ def test_grant_quota_check_reuses_the_last_plan_through_a_rate_limited_refresh()
         assert plan["over_quota"] is True
         assert plan["is_enterprise"] is False
         assert api.call_count == 3
+
+
+def test_unavailable_expired_plan_yields_its_slot_to_a_current_grant():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    later = now + datetime.timedelta(seconds=121)
+    with requests_mock.Mocker() as api:
+        api.get(PLAN_URL, json={"over_quota": False, "is_enterprise": False})
+        plans.get_api_key_plan("wfgr_expired", date_time_now=now)
+        for index in range(63):
+            plans.get_api_key_plan(f"wfgr_{index}", date_time_now=later)
+        api.get(
+            PLAN_URL,
+            [
+                {"status_code": 503},
+                {"json": {"over_quota": False}},
+                {"status_code": 503},
+            ],
+        )
+        expired = plans.get_api_key_plan("wfgr_expired", date_time_now=later)
+        assert expired["is_enterprise"] is False
+        assert expired["over_quota"] is True
+        plans.get_api_key_plan("wfgr_new", date_time_now=later)
+        current = plans.get_api_key_plan("wfgr_0", date_time_now=later)
+        assert current["over_quota"] is False
+        assert api.call_count == 66
 
 
 def test_grant_rejection_discards_the_previous_plan():

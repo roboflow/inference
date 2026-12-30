@@ -6,7 +6,7 @@ The Modal spawn is mocked so no Modal app deploy or network call happens.
 import asyncio
 import sys
 import types
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -76,7 +76,16 @@ def _enter_modal_branch(monkeypatch):
 
 @pytest.mark.parametrize(
     "status, expected",
-    [(503, 503), (429, 503), (401, 401), (403, 401), (402, 402), (200, 402)],
+    [
+        (503, 503),
+        (429, 503),
+        (423, 423),
+        (404, 503),
+        (401, 401),
+        (403, 401),
+        (402, 402),
+        (200, 402),
+    ],
 )
 def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
     monkeypatch, status, expected
@@ -93,6 +102,7 @@ def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
 
     _enter_modal_branch(monkeypatch)
     monkeypatch.setattr(webrtc_worker, "WEBRTC_MODAL_USAGE_QUOTA_ENABLED", True)
+    monkeypatch.setattr(webrtc_worker, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
     spawn = MagicMock()
     stubs = _install_modal_stubs(monkeypatch, spawn)
     stubs.is_over_quota = utils.is_over_quota
@@ -118,7 +128,12 @@ def test_grant_quota_failure_stops_before_spawn_and_reports_the_cause(
         assert response.status_code == expected
         spawn.assert_not_called()
         stubs.register_webrtc_session.assert_not_called()
-        worker_watchdog._watchdog_thread()
+        with patch.object(utils.logger, "warning") as warning:
+            worker_watchdog._watchdog_thread()
+        if expected != 402:
+            warning.assert_called_once()
+            assert len(warning.call_args.args) == 1
+            assert request.api_key not in warning.call_args.args[0]
         stopped.assert_called_once()
         assert api.call_count == (1 if status == 200 else 2)
         if expected != 402:

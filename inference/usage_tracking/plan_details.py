@@ -1,12 +1,12 @@
 import datetime
 import os
 import sqlite3
+from collections import OrderedDict
 from threading import Lock
 from typing import Dict, NamedTuple, Optional, Union
 from weakref import WeakValueDictionary
 
 import requests
-from cachetools import LRUCache
 from pydantic import BaseModel
 
 from inference.core.env import MODEL_CACHE_DIR, OFFLINE_MODE
@@ -33,6 +33,8 @@ class _GrantPlan(NamedTuple):
 
 
 class PlanDetails(SQLiteWrapper):
+    _MAX_GRANT_PLANS = 64
+
     def __init__(
         self,
         api_plan_endpoint_url: str,
@@ -98,7 +100,7 @@ class PlanDetails(SQLiteWrapper):
         self.api_keys_plans: Dict[APIKeyHash, Dict[str, Union[str, bool]]] = {}
         # The WebRTC watchdog polls every second. Keep only a bounded set of
         # plan snapshots by full grant digest, separate from persisted API keys.
-        self._grant_plans = LRUCache(maxsize=64)
+        self._grant_plans: OrderedDict[str, _GrantPlan] = OrderedDict()
         self._grant_plans_lock = Lock()
         self._grant_refresh_locks = WeakValueDictionary()
         self._grant_ttl = datetime.timedelta(
@@ -172,12 +174,14 @@ class PlanDetails(SQLiteWrapper):
             checked_at = now or datetime.datetime.now(tz=datetime.timezone.utc)
             with self._grant_plans_lock:
                 cached = self._grant_plans.get(digest)
-            if not force and cached and checked_at <= cached.valid_until:
-                plan = cached.flags.copy()
-            else:
-                plan = self._refresh_plan(
-                    api_key, sqlite_connection=None, checked_at=checked_at
-                )
+                if not force and cached and checked_at <= cached.valid_until:
+                    self._grant_plans.move_to_end(digest)
+                    plan = cached.flags.copy()
+                    return plan
+
+            plan = self._refresh_plan(
+                api_key, sqlite_connection=None, checked_at=checked_at
+            )
             return plan
 
     def _refresh_plan(self, api_key, *, sqlite_connection, checked_at=None):
@@ -228,6 +232,8 @@ class PlanDetails(SQLiteWrapper):
                     if grant and not rate_limited:
                         if response.status_code in (401, 403):
                             api_key_plan["quota_error"] = "denied"
+                        elif response.status_code == 423:
+                            api_key_plan["quota_error"] = "paused"
                         elif response.status_code != 402:
                             api_key_plan["quota_error"] = "unavailable"
                         with self._grant_plans_lock:
@@ -274,12 +280,16 @@ class PlanDetails(SQLiteWrapper):
                     self._grant_plans[api_key_hash] = _GrantPlan(
                         checked_at, checked_at + self._grant_ttl, api_key_plan.copy()
                     )
+                    self._grant_plans.move_to_end(api_key_hash)
+                    if len(self._grant_plans) > self._MAX_GRANT_PLANS:
+                        self._grant_plans.popitem(last=False)
                     return api_key_plan
 
                 cached = self._grant_plans.get(api_key_hash)
                 # At most one extra interval from the successful lookup, even
                 # if every subsequent refresh is rate limited.
                 if cached and checked_at <= cached.fetched_at + 2 * self._grant_ttl:
+                    self._grant_plans.move_to_end(api_key_hash)
                     if rate_limited:
                         self._grant_plans[api_key_hash] = cached._replace(
                             valid_until=cached.fetched_at + 2 * self._grant_ttl
@@ -290,7 +300,10 @@ class PlanDetails(SQLiteWrapper):
                 # Keep the last plan classification for usage reports. An expired
                 # decision cannot authorize a stream or delay the next refresh.
                 if cached:
+                    # Evict stale metadata before an active stream's decision.
+                    self._grant_plans.move_to_end(api_key_hash, last=False)
                     api_key_plan = cached.flags.copy()
+
                 api_key_plan[self._over_quota_col_name] = True
                 api_key_plan["quota_error"] = "unavailable"
                 return api_key_plan
@@ -341,6 +354,7 @@ class PlanDetails(SQLiteWrapper):
         if is_workflow_grant(api_key):
             plan = self._grant_plan(api_key, now=date_time_now, force=False)
             return plan
+
         if date_time_now is None:
             date_time_now = datetime.datetime.now(tz=datetime.timezone.utc)
         api_key_hash = sha256_hash(api_key, length=-1)

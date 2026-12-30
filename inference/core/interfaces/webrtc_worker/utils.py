@@ -22,6 +22,7 @@ from inference.core.cache.redis import RedisCache
 from inference.core.exceptions import (
     RoboflowAPIConnectionError,
     RoboflowAPINotAuthorizedError,
+    RoboflowAPIUsagePausedError,
 )
 from inference.core.utils.roboflow import get_model_id_chunks
 from inference.models.aliases import resolve_roboflow_model_alias
@@ -67,6 +68,11 @@ def is_over_quota(api_key: str, *, raise_on_error: bool = False) -> bool:
 
     Returns:
         True when usage must stop, including an unverifiable grant quota.
+
+    Raises:
+        RoboflowAPINotAuthorizedError: The startup check rejected the grant.
+        RoboflowAPIUsagePausedError: The startup check reported paused usage.
+        RoboflowAPIConnectionError: Startup could not verify the usage plan.
     """
     api_key_plan_details = usage_collector._plan_details.get_api_key_plan(
         api_key=api_key
@@ -76,9 +82,16 @@ def is_over_quota(api_key: str, *, raise_on_error: bool = False) -> bool:
         if raise_on_error:
             if error == "denied":
                 raise RoboflowAPINotAuthorizedError("Workflow grant rejected")
+            if error == "paused":
+                raise RoboflowAPIUsagePausedError("Workflow usage paused")
+
             raise RoboflowAPIConnectionError("Workflow usage plan unavailable")
-        logger.warning("Workflow quota check failed: %s", error)
+
+        logger.warning(
+            "Stopping stream because its workflow usage plan could not be verified"
+        )
         return True
+
     is_over_quota = api_key_plan_details.get(
         usage_collector._plan_details._over_quota_col_name
     )

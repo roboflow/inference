@@ -162,10 +162,11 @@ class Watchdog:
                 and get_webrtc_worker_host().is_over_quota(self._api_key)
             ):
                 logger.error(
-                    "Usage quota check failed, heartbeats: %s", self._total_heartbeats
+                    "Stopped by usage quota check, heartbeats: %s",
+                    self._total_heartbeats,
                 )
                 self.on_timeout(
-                    message=f"Usage quota check failed, heartbeats: {self._total_heartbeats}"
+                    message=f"Stopped by usage quota check, heartbeats: {self._total_heartbeats}"
                 )
                 break
 
