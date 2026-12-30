@@ -282,6 +282,23 @@ class ImageParentMetadata:
     origin_coordinates: Optional[OriginCoordinatesSystem] = None
 
 
+def pixel_edges_transform(transform: np.ndarray) -> np.ndarray:
+    """Convert a pixel-index homography to the edge coordinates used by boxes.
+
+    Args:
+        transform: Matrix mapping pixel centers indexed from zero.
+
+    Returns:
+        A homography where the first pixel center is (0.5, 0.5).
+    """
+    shift = np.eye(3)
+    shift[:2, 2] = 0.5
+    inverse = np.eye(3)
+    inverse[:2, 2] = -0.5
+    edge_transform = shift @ transform @ inverse
+    return edge_transform
+
+
 def compose_perspective_transform(
     transform: np.ndarray, *, previous: Optional[Tuple[float, ...]]
 ) -> Tuple[float, ...]:
@@ -298,7 +315,10 @@ def compose_perspective_transform(
         transform = transform @ np.asarray(previous).reshape(3, 3)
 
     coefficients = transform.ravel()
-    pivot = coefficients[np.argmax(np.abs(coefficients))]
+    pivot = coefficients[-1]
+    if abs(pivot) < 1e-12:
+        pivot = coefficients[np.argmax(np.abs(coefficients))]
+
     if pivot:
         coefficients = coefficients / pivot
 
@@ -315,6 +335,11 @@ class WorkflowImageData:
       * ``tensor_image``: CHW uint8 RGB on ``WORKFLOWS_IMAGE_TENSOR_DEVICE``;
         ``(1, H, W)`` for single-channel images. Single-channel data carries no
         BGR/RGB semantics, so it is never channel-reversed in either direction.
+
+    Geometry contract: a block that moves pixels must pass the composed
+    perspective_transform to copy_and_replace or explicitly set
+    source_projection_unavailable=True. A new canvas can have the same
+    dimensions as the original, so shape alone cannot establish alignment.
 
     Mutation contract: representations may be cached simultaneously (fan-out
     readers alternate between them for free) and are exposed as the raw mutable
@@ -431,6 +456,29 @@ class WorkflowImageData:
             workflow_root_ancestor_metadata = kwargs["workflow_root_ancestor_metadata"]
         if "video_metadata" in kwargs:
             video_metadata = kwargs["video_metadata"]
+
+        inherit_frame = (
+            "perspective_transform" not in kwargs
+            and "source_projection_unavailable" not in kwargs
+        )
+        if inherit_frame:
+            shape = None
+            if kwargs.get("numpy_image") is not None:
+                shape = numpy_image.shape[:2]
+            elif kwargs.get("tensor_image") is not None:
+                shape = tuple(tensor_image.shape[-2:])
+
+            # Checking the grid must not fetch or decode an unread source.
+            origin_shape = None
+            if origin_image_data._numpy_image is not None:
+                origin_shape = origin_image_data._numpy_image.shape[:2]
+            elif origin_image_data._tensor_image is not None:
+                origin_shape = tuple(origin_image_data._tensor_image.shape[-2:])
+
+            if shape is not None and origin_shape is not None and shape != origin_shape:
+                kwargs["source_projection_unavailable"] = True
+                inherit_frame = False
+
         projection = kwargs.get(
             "perspective_transform", origin_image_data.perspective_transform
         )
@@ -448,7 +496,7 @@ class WorkflowImageData:
                 else origin_image_data._read_shape_without_materialization()
             )
 
-        return cls(
+        result = cls(
             parent_metadata=parent_metadata,
             workflow_root_ancestor_metadata=workflow_root_ancestor_metadata,
             image_reference=image_reference,
@@ -469,6 +517,10 @@ class WorkflowImageData:
                 origin_image_data.source_projection_unavailable,
             ),
         )
+        if inherit_frame and origin_image_data.source_projection_unavailable:
+            result._unprojectable_frame_id = origin_image_data.unprojectable_frame_id
+
+        return result
 
     @classmethod
     def create_crop(
@@ -648,7 +700,7 @@ class WorkflowImageData:
         """Compose a known root-to-image mapping with a new image transform.
 
         Args:
-            transform: Projective matrix mapping this image to the new frame.
+            transform: Pixel-index matrix mapping this image to the new frame.
 
         Returns:
             Root-to-new-frame coefficients, or None if the mapping is unavailable.
@@ -656,6 +708,7 @@ class WorkflowImageData:
         if self.source_projection_unavailable:
             return None
 
+        transform = pixel_edges_transform(transform)
         previous = self.perspective_transform
         if previous is None:
             root = self._workflow_root_ancestor_metadata.origin_coordinates

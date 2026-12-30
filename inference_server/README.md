@@ -116,7 +116,7 @@ Settings are also read from a `.env` file in the working directory (in the CPU, 
 | `INFERENCE_DECODE_MAX_MEGAPIXELS` | `512.0` | Decompression-bomb ceiling: images above this many megapixels are refused before or after decode; `0` disables this ceiling. The legacy routes also apply Pillow's own pixel limit (`Image.MAX_IMAGE_PIXELS`) when they read an encoded image, and `0` does not lift it |
 | `API_BASE_URL` | `https://api.roboflow.com` | Roboflow API for auth |
 | `AUTH_CACHE_TTL_S` | `3600` | Seconds a key the Roboflow API accepted stays cached per server process; a revoked key keeps working on a server for up to this long. It governs the shared validation cache only: the hosted serverless middleware adds its own cache of accepted keys, keyed by the key itself with a fixed 3600 s lifetime, so a revoked key can keep working there for up to this long plus 3600 s |
-| `AUTH_CACHE_FAIL_TTL_S` | `60` | Seconds a key the Roboflow API rejected stays cached, so repeated requests with an invalid key do not call the API again; API outages and 5xx/429 answers are never cached |
+| `AUTH_CACHE_FAIL_TTL_S` | `60` | Seconds a key the Roboflow API rejected (401, 402, 403, 404 or 423) stays cached, so repeated requests with an invalid key do not call the API again; API outages and every other answer than 200 are never cached and get 502 |
 | `AUTH_CACHE_MAX_SIZE` | `10000` | Max cached keys in the shared validation cache (stored as hashes; the limit is applied before an insert, so it can hold one additional entry); on overflow expired entries go first, then those expiring soonest, whether the key is valid or not |
 | `ENABLE_CONTROL_PLANE_ROUTES` | `false` | Enables model list/load/unload and server info/metrics routes; they accept any valid key without workspace scoping |
 | `INFERENCE_MAX_ACTIVE_MODELS` | `8` | Max concurrently loaded models (direct gateway); LRU drain-unload on overflow, `<=0` unbounded |
@@ -225,8 +225,23 @@ A few legacy behaviours are not (yet) available here:
   pipeline processes, reached through `STREAM_MANAGER_HOST` /
   `STREAM_MANAGER_PORT` / `STREAM_MANAGER_OPERATIONS_TIMEOUT`) and stops it on
   shutdown; with `NUM_WORKERS` above 1 only the first manager can bind the port.
-  The WebRTC worker routes (`/initialise_webrtc_worker`, `/webrtc/session/*`)
-  are not ported; requests to these paths 404.
+- `POST /initialise_webrtc_worker` is served when `WEBRTC_WORKER_ENABLED=true`
+  (default `false`; legacy defaults to `true`) and `roboflow-workflows` is
+  installed. With the route enabled the server does not start without
+  `streamvision`, and starting a worker needs the `modal` package (without it
+  the route answers 500); the `streams` extra installs both. Workers
+  run only as functions of a Modal application that is already deployed; this
+  server never deploys it. The route answers 501 unless both
+  `WEBRTC_MODAL_TOKEN_ID` and `WEBRTC_MODAL_TOKEN_SECRET` are set, and 503 when
+  the application named by `WEBRTC_MODAL_APP_NAME` is not deployed. A failure
+  reported by the worker answers the legacy status code:
+  `WebRTCConfigurationError`, `WorkflowSyntaxError` and `WorkflowError` carry the
+  worker's message with credentials redacted, while every other reported failure
+  answers a fixed message and the worker's message is only logged. With the route
+  enabled, the server refuses to start when `WEBRTC_MODAL_USAGE_QUOTA_ENABLED`,
+  `WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED` or `WEBRTC_MODAL_ENFORCE_REGION` is on:
+  those features are not ported. The heartbeat routes
+  (`/webrtc/session/heartbeat`, `/webrtc/session/heartbeat/end`) are not ported.
 - Several routes and parameters that legacy accepted now return 501 instead
   of the real behaviour: `/sam3_3d/infer`; `/sam3/embed_image` with
   `SAM3_EXEC_MODE=remote` (concept and visual segmentation are proxied to the

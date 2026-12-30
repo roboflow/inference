@@ -13,9 +13,17 @@ from uuid import uuid4
 import cv2
 import numpy as np
 import supervision as sv
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    _as_corners,
+    _host_float64,
+    corners_to_xyxy,
+)
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAME_KEY,
+    INFERENCE_ID_KEY,
     PERSPECTIVE_TRANSFORM_KEY,
+    PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
 )
@@ -25,9 +33,27 @@ from roboflow_workflows.execution_engine.entities.base import (
 )
 
 NATIVE_OBB = "native_obb"
+# Prediction type and inference id (maintainer decision D3b, 2026-12-30).
+# Oriented detections built by this module state both, as ordinary ones do:
+# * a NumPy carrier, per row, in the data columns `prediction_type` and
+#   `inference_id`. Never in its header: `sv.Detections.merge` needs equal
+#   headers, and two predictions have two inference ids;
+# * a tensor carrier, per row as well, and once per image in its header, where
+#   the tensor siblings of the sink blocks read them. A carrier without rows
+#   has no row to take the id from, so its header states the type only;
+# * a prediction without an inference id (a VLM answer, a workflow input
+#   without one, a carrier built outside this module) gets a fresh uuid4, as
+#   the outputs of the VLM detection formatters do. Every carrier then has the
+#   same columns, which `sv.Detections.merge` requires;
+# * `serialise_native_obb` writes neither, so Workflow JSON is unchanged.
+# Accepted regression: a carrier built without the two columns outside this
+# module no longer merges directly with one built here (Detections Stitch v1,
+# Detections Consensus v1). `_native_obb_to_sv` adds the columns, so workflow
+# inputs and Detections Combine keep working for such a carrier.
+NATIVE_OBB_PREDICTION_TYPE = "oriented-object-detection"
+_MAX_TRANSFORM_COEFFICIENT = 1e12
 UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
 CORNERS = "xyxyxyxy"
-INPUT_FRAME_DEFAULTS = "_native_obb_input_frame_defaults"
 _NATIVE_FRAME_KEYS = (
     "image_dimensions",
     "parent_id",
@@ -172,6 +198,7 @@ def native_obb_from_inference(response):
         else np.empty((0, 4))
     )
     height, width = response["image"]["height"], response["image"]["width"]
+    inference_id = str(response.get(INFERENCE_ID_KEY) or uuid4())
     parent_ids = [row.get("parent_id") for row in rows]
     if any(value is not None for value in parent_ids) and any(
         not isinstance(value, str) or not value for value in parent_ids
@@ -189,6 +216,10 @@ def native_obb_from_inference(response):
             "detection_id": np.asarray(detection_ids, dtype=str),
             NATIVE_OBB: np.ones(len(rows), dtype=bool),
             "image_dimensions": np.tile([height, width], (len(rows), 1)),
+            PREDICTION_TYPE_KEY: np.asarray(
+                [NATIVE_OBB_PREDICTION_TYPE] * len(rows), dtype=str
+            ),
+            INFERENCE_ID_KEY: np.asarray([inference_id] * len(rows), dtype=str),
         },
         metadata={
             NATIVE_OBB: True,
@@ -208,9 +239,20 @@ def native_obb_from_inference(response):
         if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
             raise ValueError("perspective_transform must contain nine finite numbers.")
 
+        # Bound both the uploaded values and the scale used for subsequent warps.
+        if np.max(np.abs(coefficients)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "perspective_transform coefficients exceed the magnitude limit."
+            )
+
         transform = compose_perspective_transform(
             coefficients.reshape(3, 3), previous=None
         )
+        if np.max(np.abs(transform)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "Normalized perspective_transform exceeds the magnitude limit."
+            )
+
         # Normalization can underflow a coefficient. Check the matrix we return.
         # A one-pixel perspective output can be singular and still carry zero boxes.
         if rows and any(
@@ -278,7 +320,7 @@ def serialise_native_obb(detections):
             row.update(geometry_type="quadrilateral", corners=corners.tolist())
         else:
             row["obb"] = rectangle
-        if "parent_id" in data and data["parent_id"][i]:
+        if "parent_id" in data:
             row["parent_id"] = str(data["parent_id"][i])
         rows.append(row)
     dimensions = detections.metadata.get("image_dimensions")
@@ -338,13 +380,9 @@ def deserialize_native_obb(parameter, detections):
         rows = detections["predictions"]
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
-            ids = result.data.setdefault(
+            result.data.setdefault(
                 key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
             )
-            # Keep legacy columns unchanged for other blocks. Consensus needs
-            # to distinguish placeholders for absent or null IDs from real IDs.
-            if rows and rows[0].get(key) is None:
-                result.metadata.setdefault(INPUT_FRAME_DEFAULTS, {})[key] = ids[0]
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,
                 raw_detections=rows,
@@ -357,6 +395,10 @@ def deserialize_native_obb(parameter, detections):
     serialise_native_obb(result)
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         result = native_obb_to_tensor(result)
+    else:
+        # Header copies come from a tensor carrier; a NumPy carrier has none.
+        for key in (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY):
+            result.metadata.pop(key, None)
     return result
 
 
@@ -399,6 +441,10 @@ def native_obb_to_tensor(detections):
 
     detections = _native_obb_to_sv(detections)
     metadata = dict(detections.metadata)
+    # Once per image in the header as well; a value it already states is kept.
+    metadata.setdefault(PREDICTION_TYPE_KEY, NATIVE_OBB_PREDICTION_TYPE)
+    if len(detections):
+        metadata.setdefault(INFERENCE_ID_KEY, str(detections.data[INFERENCE_ID_KEY][0]))
     metadata["class_names"] = (
         {
             int(c): str(n)
@@ -422,12 +468,19 @@ def native_obb_to_tensor(detections):
 
 
 def _native_obb_to_sv(detections):
+    # A carrier, or a tensor row, that states no type or no inference id gets
+    # the oriented type and one id: that of the tensor header, or a fresh one.
+    header = getattr(detections, "image_metadata", None) or {}
+    stated = {
+        PREDICTION_TYPE_KEY: NATIVE_OBB_PREDICTION_TYPE,
+        INFERENCE_ID_KEY: str(header.get(INFERENCE_ID_KEY) or uuid4()),
+    }
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
     else:
         from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
-        entries = detections.bboxes_metadata or []
+        entries = [{**stated, **e} for e in detections.bboxes_metadata or []]
         # Device host mirrors are derived caches, not SV detection columns.
         keys = set().union(*(e.keys() for e in entries)).difference(HOST_MIRROR_KEYS)
         result = sv.Detections(
@@ -437,6 +490,9 @@ def _native_obb_to_sv(detections):
             data={key: np.asarray([e[key] for e in entries]) for key in keys},
             metadata=deepcopy(detections.image_metadata or {}),
         )
+    for key, value in stated.items():
+        if key not in result.data:
+            result.data[key] = np.asarray([value] * len(result), dtype=str)
     # The image header owns the frame. Rows only fill absent boundary fields;
     # compatibility copies must follow the header before further transformations.
     for key in _NATIVE_FRAME_KEYS:
@@ -508,6 +564,18 @@ def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> N
 
 
 def _same_projection(a, b) -> bool:
+    # A scaled upload can trigger the near-zero pivot fallback for only one
+    # matrix. Scale the smaller one up so the absolute tolerance stays strict.
+    if a[-1] != b[-1]:
+        scale_a, scale_b = np.max(np.abs(a)), np.max(np.abs(b))
+        if scale_a == 0 or scale_b == 0:
+            return False
+
+        if scale_a < scale_b:
+            a = np.multiply(a, scale_b / scale_a)
+        elif scale_b < scale_a:
+            b = np.multiply(b, scale_a / scale_b)
+
     # A tie in the largest coefficient can make equivalent normalized
     # homographies differ by a global sign after floating-point rounding.
     return np.allclose(a, b, rtol=1e-9, atol=1e-12) or np.allclose(
@@ -714,3 +782,450 @@ def merge_native_semantics(first, second):
             raise ValueError("Conflicting native class heading semantics")
         combined[name] = heading
     return combined
+
+
+def native_obb_to_sv(detections):
+    """Copy either carrier into a normalised ``sv.Detections`` in its own frame.
+
+    The public form of ``_native_obb_to_sv``. The values equal those of the
+    private function, with one exception: the header never holds
+    ``prediction_type`` or ``inference_id``. The rows hold them, in the data
+    columns of the same names. A NumPy carrier never states the two values in
+    its header: ``sv.Detections.merge`` needs equal headers, and two
+    predictions have two inference ids. ``native_obb_to_tensor`` writes the
+    header values again from the rows.
+
+    The result shares no array with the input, so it can be edited in place.
+    The private function returns ``xyxy``, ``confidence`` and ``class_id`` as
+    views of the source tensors when those live on the host; this function
+    copies them.
+
+    The header owns the image frame (``image_dimensions``, the parent and root
+    parent ids, coordinates and dimensions, the two scalings). A frame key the
+    header lacks is first filled from row 0. Every frame key the header then
+    holds is written to all rows as one data column.
+
+    Args:
+        detections: Native oriented detections, as ``sv.Detections`` or as
+            ``inference_models`` ``Detections``.
+
+    Returns:
+        A new ``sv.Detections`` whose frame columns follow the header. Its
+        header holds neither ``prediction_type`` nor ``inference_id``.
+    """
+    result = _native_obb_to_sv(detections)
+    for key in (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY):
+        result.metadata.pop(key, None)
+    if not isinstance(detections, sv.Detections):
+        result.xyxy = result.xyxy.copy()
+        result.confidence = result.confidence.copy()
+        result.class_id = result.class_id.copy()
+    return result
+
+
+# Public names for the other conversion helpers. The underscore names stay
+# because other modules import them.
+native_obb_in_frame = _native_obb_in_frame
+combined_native_header = _combined_native_header
+
+
+def _copied_rows(detections, *, dropped=()) -> list:
+    """Copy the per-row entries of a tensor carrier, without the ``dropped`` keys.
+
+    NumPy arrays, lists and dicts are copied, so an in-place edit of the copy
+    cannot reach the source. Other values (strings, numbers, tensors) are
+    immutable or are never written in place, so they are shared.
+    """
+    entries = detections.bboxes_metadata or []
+    if len(entries) != len(detections):
+        raise ValueError("Native OBB per-row metadata is required")
+    return [
+        {
+            key: (
+                deepcopy(value)
+                if isinstance(value, (np.ndarray, list, dict))
+                else value
+            )
+            for key, value in entry.items()
+            if key not in dropped
+        }
+        for entry in entries
+    ]
+
+
+def native_corners(detections) -> np.ndarray:
+    """Read the ordered corners of every row.
+
+    Args:
+        detections: Native oriented detections, as ``sv.Detections`` (NumPy mode)
+            or ``inference_models`` ``Detections`` (tensor mode).
+
+    Returns:
+        A new ``float64`` array of shape ``(N, 4, 2)``, one box per detection;
+        ``(0, 4, 2)`` when empty.
+
+    Raises:
+        ValueError: If a row has no corners, or if the stored corners do not
+            hold exactly four points per detection.
+    """
+    count = len(detections)
+    if isinstance(detections, sv.Detections):
+        stored = detections.data.get(CORNERS, [])
+    else:
+        stored = [(e or {}).get(CORNERS) for e in detections.bboxes_metadata or []]
+    if len(stored) != count or any(box is None for box in stored):
+        raise ValueError("Native OBB corners are required")
+    return np.array(stored, dtype=np.float64).reshape(count, 4, 2)
+
+
+def replace_native_corners(detections, corners):
+    """Return a copy with new corners and matching upright bounds.
+
+    ``xyxy`` becomes the bounds of the new corners, in its existing dtype
+    promoted with ``float32`` (so ``float32`` and ``float64`` bounds keep their
+    dtype). Headings, classes and the header are kept. In tensor mode the device
+    of ``xyxy`` is kept and the per-box host mirror (the copy of the old bounds
+    that visualization blocks read) is dropped. The input is not modified.
+
+    What the copy shares with the input: nothing in NumPy mode (a deep copy). In
+    tensor mode the header and the per-row values are copied; the ``confidence``
+    and ``class_id`` tensors are shared, as everywhere in the tensor blocks,
+    which replace tensors and never write into them.
+
+    Args:
+        detections: Native oriented detections in either representation.
+        corners: New corners of shape ``(N, 4, 2)``, one box per row, in the
+            same row order. An array, a nested sequence or a tensor.
+
+    Returns:
+        A new carrier of the same type.
+
+    Raises:
+        ValueError: If ``corners`` does not hold one box per row.
+    """
+    corners = _as_corners(corners).copy()
+    if len(corners) != len(detections):
+        raise ValueError(
+            f"Expected corners of shape ({len(detections)}, 4, 2); got {corners.shape}."
+        )
+    bounds = corners_to_xyxy(corners)
+    if isinstance(detections, sv.Detections):
+        result = deepcopy(detections)
+        result.data[CORNERS] = corners
+        result.xyxy = bounds.astype(np.promote_types(result.xyxy.dtype, np.float32))
+        return result
+
+    import torch
+    from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
+
+    entries = _copied_rows(detections, dropped=HOST_MIRROR_KEYS)
+    for entry, box in zip(entries, corners):
+        entry[CORNERS] = box
+    return replace(
+        detections,
+        xyxy=torch.as_tensor(
+            bounds,
+            dtype=torch.promote_types(detections.xyxy.dtype, torch.float32),
+            device=detections.xyxy.device,
+        ),
+        image_metadata=deepcopy(detections.image_metadata),
+        bboxes_metadata=entries,
+    )
+
+
+def sync_xyxy_from_corners(detections):
+    """Return a copy whose ``xyxy`` equals the upright bounds of its corners.
+
+    Use it after any change to the corners. See ``replace_native_corners`` for
+    the dtype, the device, the host mirror and what the copy shares.
+
+    Args:
+        detections: Native oriented detections in either representation.
+
+    Returns:
+        A new carrier of the same type.
+    """
+    return replace_native_corners(detections, native_corners(detections))
+
+
+def empty_native_like(detections):
+    """Return a zero-row copy that keeps every column and the whole header.
+
+    Use it for an empty result instead of ``sv.Detections.empty()``, which drops
+    the header and with it the native identity, the class table and the image
+    frame. A tensor carrier keeps the dtype and the device of its tensors.
+
+    Args:
+        detections: Native oriented detections in either representation.
+
+    Returns:
+        A new carrier of the same type with zero rows and a copied header.
+    """
+    if isinstance(detections, sv.Detections):
+        result = detections[:0]
+        result.metadata = deepcopy(detections.metadata)
+        return result
+    return replace(
+        detections,
+        xyxy=detections.xyxy[:0],
+        class_id=detections.class_id[:0],
+        confidence=detections.confidence[:0],
+        image_metadata=deepcopy(detections.image_metadata),
+        bboxes_metadata=[],
+    )
+
+
+def _native_rows(detections):
+    """Read ``(class names, headings, class ids, header)`` of either carrier."""
+    if isinstance(detections, sv.Detections):
+        data, header = detections.data, detections.metadata
+        if len(detections) and ("class_name" not in data or "heading" not in data):
+            raise ValueError("Native OBB class names and heading are required")
+        return (
+            [str(name) for name in data.get("class_name", [])],
+            list(data.get("heading", [])),
+            [int(value) for value in (detections.class_id if len(detections) else [])],
+            header,
+        )
+
+    header = detections.image_metadata or {}
+    entries = detections.bboxes_metadata or []
+    class_ids = [int(value) for value in detections.class_id.detach().cpu().tolist()]
+    known = header.get("class_names") or {}
+    if len(entries) != len(class_ids) or any(
+        "heading" not in entry or ("class_name" not in entry and class_id not in known)
+        for entry, class_id in zip(entries, class_ids)
+    ):
+        raise ValueError("Native OBB class names and heading are required")
+    names = [
+        str(entry.get("class_name", known.get(class_id)))
+        for entry, class_id in zip(entries, class_ids)
+    ]
+    return names, [entry["heading"] for entry in entries], class_ids, header
+
+
+def relabel_native(detections, new_names, *, new_class_ids=None):
+    """Return a copy with new class names, keeping each row's heading.
+
+    A row keeps its own ``heading`` flag: the box still has, or still lacks, a
+    front. The header ``class_heading`` table is rebuilt in three steps:
+
+    1. keep the entries of classes that no row was renamed away from;
+    2. drop the entries of classes that at least one row was renamed away from;
+    3. add ``new name -> heading`` for every row.
+
+    Step 3 raises when a row disagrees with a kept entry or with another row, so
+    one class name never stands for both headed and unheaded boxes. A swap of two
+    names is therefore allowed.
+
+    Class ids are kept unless ``new_class_ids`` is given. The helper writes what
+    it is given and does not check that one class id stands for one class name:
+    a caller that changes names passes the matching ids.
+
+    Besides the per-row ``class_name``, two more places name the class of a
+    row, and both follow the new names when they exist:
+
+    * the per-row ``class`` value, the override that Track Class Lock writes and
+      reads before ``class_name`` (a per-row entry in tensor mode, a data column
+      on a NumPy carrier converted from a tensor carrier);
+    * the header ``class_names`` map of a tensor carrier (one name per class
+      id). The entries of ids that no row holds any more are removed, and every
+      id that rows hold gets the new name of the first such row, as Detections
+      Combine does. Other entries are kept.
+
+    When class ids change in tensor mode, the per-box host mirror is dropped and
+    the new ``class_id`` tensor keeps the dtype and the device of the old one.
+    The input is not modified. The copy shares what
+    ``replace_native_corners`` shares (in tensor mode: ``xyxy`` and
+    ``confidence``, and ``class_id`` when it is kept).
+
+    Args:
+        detections: Native oriented detections in either representation.
+        new_names: One class name per row, in row order.
+        new_class_ids: Optional whole-number class id per row; a sequence, an
+            array or a tensor.
+
+    Returns:
+        A new carrier of the same type.
+
+    Raises:
+        RuntimeInputError: If the new names give one class two different
+            ``heading`` values.
+        ValueError: If the lengths do not match the rows, or if the carrier
+            lacks class names, headings or the ``class_heading`` table.
+    """
+    count = len(detections)
+    new_names = [str(name) for name in new_names]
+    if len(new_names) != count:
+        raise ValueError(f"Expected {count} class names; got {len(new_names)}.")
+    old_names, headings, old_class_ids, header = _native_rows(detections)
+    class_ids = old_class_ids
+    if new_class_ids is not None:
+        if hasattr(new_class_ids, "tolist"):
+            new_class_ids = new_class_ids.tolist()
+        class_ids = [int(value) for value in new_class_ids]
+        if len(class_ids) != count:
+            raise ValueError(f"Expected {count} class ids; got {len(class_ids)}.")
+    if not isinstance(header.get("class_heading"), dict):
+        raise ValueError("Native OBB frozen class_heading metadata is required")
+    renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
+    class_heading = {
+        name: bool(value)
+        for name, value in header["class_heading"].items()
+        if name not in renamed_away
+    }
+    for name, heading in zip(new_names, headings):
+        if class_heading.setdefault(name, bool(heading)) != bool(heading):
+            raise RuntimeInputError(
+                public_message=f"Cannot assign class '{name}' to oriented detections "
+                "with and without a heading. A class either has a front for all of "
+                "its detections or for none.",
+                context="workflow_execution | native_obb",
+            )
+    # Ids that no row holds any more leave the map; every id that rows hold
+    # gets the new name of its first row.
+    vacated = set(old_class_ids).difference(class_ids)
+    class_names = {
+        class_id: name
+        for class_id, name in (header.get("class_names") or {}).items()
+        if class_id not in vacated
+    }
+    class_names.update(zip(reversed(class_ids), reversed(new_names)))
+
+    if isinstance(detections, sv.Detections):
+        result = deepcopy(detections)
+        for key in ("class_name", CLASS_NAME_KEY):
+            if key in result.data or (count and key == "class_name"):
+                result.data[key] = np.asarray(new_names, dtype=str)
+        if new_class_ids is not None:
+            result.class_id = np.asarray(class_ids, dtype=int)
+        result.metadata["class_heading"] = class_heading
+        if "class_names" in result.metadata:
+            result.metadata["class_names"] = class_names
+        return result
+
+    import torch
+    from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
+
+    entries = _copied_rows(
+        detections, dropped=HOST_MIRROR_KEYS if new_class_ids is not None else ()
+    )
+    for entry, name in zip(entries, new_names):
+        entry["class_name"] = np.str_(name)
+        if CLASS_NAME_KEY in entry:
+            entry[CLASS_NAME_KEY] = name
+    tensor_class_id = detections.class_id
+    if new_class_ids is not None:
+        tensor_class_id = torch.as_tensor(
+            class_ids, dtype=tensor_class_id.dtype, device=tensor_class_id.device
+        )
+    return replace(
+        detections,
+        class_id=tensor_class_id,
+        image_metadata={
+            **deepcopy(detections.image_metadata or {}),
+            "class_heading": class_heading,
+            "class_names": class_names,
+        },
+        bboxes_metadata=entries,
+    )
+
+
+def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
+    """Check the rules every block output with oriented detections must keep.
+
+    This is a test helper. No block calls it, so it adds nothing to any
+    execution path. It lives in this module, next to the carrier it describes,
+    because both test trees (the package tests under ``workflows/tests`` and the
+    server tests under ``tests/workflows``) and plugin authors can import it
+    from the installed package; the two test trees cannot import each other.
+    The rules:
+
+    1. the value is a native oriented carrier, also when it has zero rows, and
+       its header holds ``native_obb`` (True), ``class_heading`` (a dict) and
+       ``image_dimensions``;
+    2. every row has corners, and ``xyxy`` equals their upright bounds within
+       ``atol`` pixels;
+    3. every row's ``heading`` equals ``class_heading`` of its class;
+    4. in tensor mode, a per-box host mirror of ``xyxy`` or of the class id
+       equals the tensor it mirrors (visualization blocks read the mirror);
+    5. the carrier can leave the workflow and come back: ``serialise_native_obb``
+       accepts it, the payload matches ``OrientedWorkflowInferenceResponse`` and
+       ``native_obb_from_inference`` reads it. This is the second half of plan
+       test T4, so a block test needs no separate serialization check;
+    6. the carrier states its prediction type and its inference id: a NumPy
+       carrier in the two data columns, a tensor carrier at least the type in
+       its header. A block that rebuilds a carrier must carry them over.
+
+    Args:
+        detections: A block output in either representation.
+        atol: Tolerance in pixels for the bounds in rules 2 and 4.
+
+    Raises:
+        AssertionError: Listing every broken rule.
+    """
+    if not is_native_obb(detections):
+        raise AssertionError("not a native oriented detections carrier")
+    is_sv = isinstance(detections, sv.Detections)
+    header = detections.metadata if is_sv else (detections.image_metadata or {})
+    problems = []
+    if header.get(NATIVE_OBB) is not True:
+        problems.append(f"header `{NATIVE_OBB}` is not True")
+    class_heading = header.get("class_heading")
+    if not isinstance(class_heading, dict):
+        problems.append("header `class_heading` is not a dict")
+        class_heading = {}
+    if header.get("image_dimensions") is None:
+        problems.append("header `image_dimensions` is missing")
+    stated = set(detections.data) if is_sv else set(header)
+    for key in (PREDICTION_TYPE_KEY,) + ((INFERENCE_ID_KEY,) if is_sv else ()):
+        if key not in stated:
+            problems.append(f"the carrier does not state `{key}`")
+    try:
+        corners = native_corners(detections)
+        names, headings, class_ids, _ = _native_rows(detections)
+    except (ValueError, KeyError, TypeError) as error:
+        problems.append(f"rows cannot be read: {error}")
+    else:
+        xyxy = _host_float64(detections.xyxy).reshape(-1, 4)
+        if not np.allclose(xyxy, corners_to_xyxy(corners), rtol=0.0, atol=atol):
+            problems.append("`xyxy` differs from the upright bounds of the corners")
+        for index, (name, heading) in enumerate(zip(names, headings)):
+            if name not in class_heading or class_heading[name] != bool(heading):
+                problems.append(
+                    f"row {index}: `heading` is {bool(heading)} but `class_heading` "
+                    f"of '{name}' is {class_heading.get(name)}"
+                )
+        from roboflow_workflows.core_steps.common.tensor_native import (
+            HOST_CLASS_ID_KEY,
+            HOST_XYXY_KEY,
+        )
+
+        rows = [] if is_sv else (detections.bboxes_metadata or [])
+        for index, entry in enumerate(rows):
+            if HOST_XYXY_KEY in entry and not np.allclose(
+                entry[HOST_XYXY_KEY], xyxy[index], rtol=0.0, atol=atol
+            ):
+                problems.append(f"row {index}: stale host mirror of `xyxy`")
+            if entry.get(HOST_CLASS_ID_KEY, class_ids[index]) != class_ids[index]:
+                problems.append(f"row {index}: stale host mirror of `class_id`")
+    # Whatever a step raises is the finding, so every exception type is caught
+    # here; this is test-only code.
+    try:
+        from roboflow_workflows.core_steps.common.oriented_entities import (
+            OrientedWorkflowInferenceResponse,
+        )
+
+        payload = serialise_native_obb(detections)
+        OrientedWorkflowInferenceResponse.model_validate(payload)
+        native_obb_from_inference(payload)
+    except Exception as error:
+        problems.append(
+            "the carrier does not serialize and read back: "
+            f"{type(error).__name__}: {error}"
+        )
+    if problems:
+        raise AssertionError(
+            "Native oriented detections break the carrier rules:\n- "
+            + "\n- ".join(problems)
+        )

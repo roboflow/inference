@@ -16,18 +16,53 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- With the default NumPy data representation, selecting an oriented object
+  detection model in a block for ordinary detections (for example Object
+  Detection Model) now returns an input error (HTTP 400) instead of a server
+  error (HTTP 500). The message is unchanged. Behaviour with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` is unchanged.
+- Oriented detections now state their `prediction_type`
+  (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
+  other detections do. A prediction without an inference id (a VLM answer, a
+  Workflow input without `inference_id`) gets a new one.
+  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
+  output of the Oriented Object Detection Model directly. The change applies
+  to oriented detections that reach them through a block that passes them on
+  (for example Detections Filter): Custom Metadata no longer answers that it
+  received no inference ids, and Model Monitoring Inference Aggregator reports
+  their model type and inference id.
+  Dataset Upload v1 and v2 now send the inference id of an oriented prediction
+  when they register the image (URL parameter `inference_id`): the id of the
+  prediction, or the new one when it had none, as they do for other
+  detections. Before, they registered the image without an inference id.
+  Existing blocks that read these two values now get them for oriented
+  detections. Known effects: a block that uses the query language (for example
+  Detections Filter) and reads the `prediction_type` property gets
+  `oriented-object-detection` where it got no value. Detections List Roll-Up v1
+  labels its output `instance-segmentation`, as it does for every input that
+  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
+  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
+  report the inference id of the first input for all rows, as they do for
+  other detections.
+  Workflow JSON for oriented detections is unchanged.
+  One case stops working, with the default NumPy data representation: a custom
+  or plugin block that builds oriented detections itself, without the
+  `prediction_type` and `inference_id` data columns, can no longer send them
+  to Detections Stitch v1 or Detections Consensus v1 together with detections
+  from a model. The step fails with `All data dictionaries must have the same
+  keys to merge`. Add the two columns in that block.
+
+## `0.10.0`
+
+Bundled execution engine: `1.22.0`.
+
 ### Added
 
 - Oriented Object Detection Model and Oriented Box Visualization now appear
   in their respective Workflow Builder categories. Search for `OBB` or
   `rotated bounding boxes` to find both blocks.
-- Add Oriented Detections Consensus. Compare native footprints by rotated IoU
-  and preserve the selected contributor's ordered corners, front and detection ID.
-  Winners with duplicate IDs receive fresh IDs so crops remain distinct.
-  Each selected output votes once per object in a shared image frame. Select
-  independent outputs because a filtered copy can vote separately from its source.
-  For multiple sources, class IDs follow the sorted combined class names. Match
-  by class name when comparing the result with a model's original predictions.
 - Expose `detection_id` through `DetectionsPropertyExtract` and `ExtractDetectionProperty` to join tracker IDs to original predictions and filter individual detections by ID.
 - Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
 - Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
@@ -47,9 +82,6 @@ for contributor and maintainer responsibilities.
   used by the returned boxes. Projected detections include `original_image`
   when the original dimensions are known. To draw boxes on the original
   image, apply the inverse of `perspective_transform` to each corner.
-- In legacy local tensor execution, the Object Detection Model block now
-  rejects oriented models because it cannot preserve box angles. Use the
-  Oriented Object Detection Model block instead.
 - After Camera Calibration or Stability AI Outpainting, an explicit null
   `perspective_transform` means the original coordinates are unavailable.
   Use `coordinates_system: own` to draw on the processed image.
@@ -60,26 +92,26 @@ for contributor and maintainer responsibilities.
   crop offset and original size so Detections Combine can reuse them.
   Older results without an offset can still match a top-left crop of the
   same size. For other crops, regenerate the results to include the offset.
-- Detections Combine keeps `original_image` when either input provides it.
+- Detections Combine accepts equivalent oriented box transforms even when
+  one matrix is multiplied by a tiny nonzero scale factor. It keeps
+  `original_image` when either input provides it.
   It reports an input error if the original dimensions disagree or if it
   cannot verify that both sets of oriented detections use the same image
   coordinate system.
 
 ### Execution engine
 
+- Engine `1.22.0` records oriented box mappings in pixel-edge coordinates.
+  A full-width box spans 0 to the image width, including after a flip.
+  `copy_and_replace` checks for canvas size changes only when the original
+  pixels are already in memory. It never loads the source just to compare
+  sizes. If the sizes differ and the block supplies no mapping,
+  `perspective_transform` is null. Copies that preserve the same pixel
+  grid can still be combined even when the original mapping is unknown.
 - After Camera Calibration, resizing or warping a crop starts a new coordinate
   system for oriented boxes. Detections Combine now returns the same box
   positions in either input order when combining corrected predictions with
   new detections on the warped image.
-- **Breaking change**. A Workflow can compile when an output allows several
-  prediction types or uses a wildcard. If that output sends oriented detections
-  to a block input that does not support them, execution now raises
-  `RuntimeInputError`. This includes serialized predictions. Dictionary inputs
-  can still read the response as data.
-  For example, Detections Filter could previously pass oriented detections to
-  Bounding Box Visualization, Label Visualization, Byte Tracker or Detection
-  Offset. Use Oriented Box Visualization to draw rotated boxes. For other
-  operations, choose a block that accepts oriented detections.
 
 ## `0.9.0`
 
@@ -96,6 +128,7 @@ Bundled execution engine: `1.21.0`.
 
 ### Fixed
 
+- Blocks that read JSON from a VLM answer no longer fail when the model adds a note with coordinates in brackets after the JSON, for example `[]` followed by `Note: the animal at [94, 245, 638, 773] is a fox.` A note after the JSON is ignored, including corrections written in prose or as bare coordinates. If the note contains another object or list of objects, the answer is read as before.
 - A clip whose window already ended when it is requested no longer waits for another frame if the frame after the window was skipped, either because the encoder's queue was full or because `clip_fps` left it out. The recorder closes the window once the frames queued before it are encoded. Decision Model asks for such a clip while the stream waits for its answer, so that frame could not arrive: the clip timed out after 5 seconds and the block returned no answer.
 - Google Gemini blocks (`roboflow_core/google_gemini@v4` to `@v8`) now wait up to 300 s, not 120 s, for an answer
   when the step uses your own Google API key, so long generations no longer fail with a read timeout. Steps on the
@@ -155,6 +188,8 @@ Bundled execution engine: `1.21.0`.
 
 - `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
 - Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
+- Bounding Box Visualization (`roboflow_core/bounding_box_visualization@v1`) paints square-cornered boxes on a CUDA image with one Triton kernel launch and one small table upload per frame, where it used about 25 torch operations. The pixels are the same, including where boxes overlap (the later box wins). On an NVIDIA L40S with a 1920×1920 frame the painter's host CPU time per frame falls from about 440 µs to about 60 µs at 10 boxes and from about 760 µs to about 170 µs at 300 boxes. The first frame with boxes compiles the kernel (about one second, once per process). The previous torch painter still draws rounded corners, images on other devices, frames with more than 1024 boxes or borders thicker than 64 pixels, and everything when Triton is not installed or the kernel cannot be compiled.
+- Label Visualization (`roboflow_core/label_visualization@v1`) pastes labels with square-cornered backgrounds (`border_radius` 0, the default) on a CUDA image with one Triton kernel launch and one small table upload per frame, where it used about ten torch operations. The pixels are the same, including where labels overlap (the later label wins). On an NVIDIA L40S with a 1920×1920 frame the paste's host CPU time per frame falls from about 180 µs to about 60 µs at 10 labels and from about 1.1 ms to about 0.7 ms at 300 labels; preparing the labels on the host, the larger part of the block's time, is unchanged. The first frame with labels compiles the kernel (about one second, once per process). The previous torch paste still handles rounded backgrounds, images on other devices, frames with more than 1024 labels, and everything when Triton is not installed or the kernel cannot be compiled.
 
 ## `0.6.0`
 

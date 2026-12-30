@@ -1,0 +1,786 @@
+"""Carrier helpers for oriented detections, on both carriers.
+
+Every test that takes ``kind`` runs for the NumPy carrier (``sv.Detections``)
+and for the tensor carrier (``inference_models`` ``Detections``), whichever
+representation the process is configured for. The helpers pick their branch
+from the carrier type.
+"""
+
+import math
+from copy import deepcopy
+
+import numpy as np
+import pytest
+import supervision as sv
+import torch
+from roboflow_workflows.core_steps.common import oriented
+from roboflow_workflows.core_steps.common.oriented import (
+    CORNERS,
+    assert_native_invariants,
+    combined_native_header,
+    empty_native_like,
+    is_native_obb,
+    native_corners,
+    native_obb_from_inference,
+    native_obb_in_frame,
+    native_obb_to_sv,
+    native_obb_to_tensor,
+    relabel_native,
+    replace_native_corners,
+    serialise_native_obb,
+    sync_xyxy_from_corners,
+)
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    corners_to_xyxy,
+    grow_obb,
+    quad_area,
+    translate_obb,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    HOST_CLASS_ID_KEY,
+    HOST_CONFIDENCE_KEY,
+    HOST_MIRROR_KEYS,
+    HOST_XYXY_KEY,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
+from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAME_KEY,
+    INFERENCE_ID_KEY,
+    PREDICTION_TYPE_KEY,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    WorkflowImageData,
+)
+
+HEIGHT, WIDTH = 300, 400
+# (centre x, centre y, width, height, degrees, class id, heading, class name)
+FORKLIFT = (200.0, 150.0, 120.0, 40.0, 30.0, 0, True, "forklift")
+PALLET = (90.0, 60.0, 60.0, 30.0, -20.0, 1, False, "pallet")
+TILTED_BOUNDS = [138.0385, 102.6795, 261.9615, 197.3205]
+
+
+@pytest.fixture(params=["numpy", "tensor"])
+def kind(request) -> str:
+    return request.param
+
+
+def build(kind: str, *rows, class_heading: dict = None, inference_id: str = None):
+    """Build the carrier a model block emits for the given rows.
+
+    ``inference_id`` is the id the model response states; ``None`` is a
+    response without one.
+    """
+    response = {
+        **({} if inference_id is None else {INFERENCE_ID_KEY: inference_id}),
+        "task_type": "oriented-object-detection",
+        "image": {"width": WIDTH, "height": HEIGHT},
+        "class_heading": class_heading or {"forklift": True, "pallet": False},
+        "predictions": [
+            {
+                "obb": [cx, cy, width, height, math.radians(degrees)],
+                "confidence": 0.9 - 0.1 * index,
+                "class_id": class_id,
+                "heading": heading,
+                "detection_id": f"detection-{index}",
+                "class": name,
+            }
+            for index, (
+                cx,
+                cy,
+                width,
+                height,
+                degrees,
+                class_id,
+                heading,
+                name,
+            ) in enumerate(rows)
+        ],
+    }
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+    )
+    detections = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response), image
+    )
+    return native_obb_to_tensor(detections) if kind == "tensor" else detections
+
+
+def with_host_mirror(detections):
+    """Attach the per-box host mirror a tensor block can attach."""
+    xyxy = detections.xyxy.detach().cpu().numpy()
+    for index, entry in enumerate(detections.bboxes_metadata):
+        entry[HOST_XYXY_KEY] = [float(value) for value in xyxy[index]]
+        entry[HOST_CLASS_ID_KEY] = int(detections.class_id[index])
+        entry[HOST_CONFIDENCE_KEY] = float(detections.confidence[index])
+    return detections
+
+
+def header(detections) -> dict:
+    if isinstance(detections, sv.Detections):
+        return detections.metadata
+    return detections.image_metadata
+
+
+def xyxy(detections) -> np.ndarray:
+    values = detections.xyxy
+    if not isinstance(detections, sv.Detections):
+        values = values.detach().cpu().numpy()
+    return np.asarray(values, dtype=np.float64)
+
+
+def class_ids(detections) -> list:
+    values = detections.class_id
+    if not isinstance(detections, sv.Detections):
+        values = values.detach().cpu().numpy()
+    return [int(value) for value in values]
+
+
+def row_values(detections, key: str) -> list:
+    """Read one per-row value of every row, from either carrier."""
+    if isinstance(detections, sv.Detections):
+        return [value for value in detections.data[key]]
+    return [entry[key] for entry in detections.bboxes_metadata]
+
+
+def same_value(first, second) -> bool:
+    """Compare two carrier values of any depth, dtypes and types included."""
+    if isinstance(first, dict):
+        return (
+            isinstance(second, dict)
+            and first.keys() == second.keys()
+            and all(same_value(first[key], second[key]) for key in first)
+        )
+    if isinstance(first, (list, tuple)):
+        return (
+            type(first) is type(second)
+            and len(first) == len(second)
+            and all(same_value(a, b) for a, b in zip(first, second))
+        )
+    if isinstance(first, torch.Tensor):
+        return (
+            isinstance(second, torch.Tensor)
+            and first.dtype == second.dtype
+            and first.device == second.device
+            and torch.equal(first, second)
+        )
+    if isinstance(first, np.ndarray):
+        return (
+            isinstance(second, np.ndarray)
+            and first.dtype == second.dtype
+            and np.array_equal(first, second)
+        )
+    return type(first) is type(second) and first == second
+
+
+def assert_same_carrier(first, second) -> None:
+    """Both carriers hold the same values in every field, host mirror included."""
+    assert type(first) is type(second)
+    for field in ("xyxy", "confidence", "class_id"):
+        assert same_value(getattr(first, field), getattr(second, field)), field
+    if isinstance(first, sv.Detections):
+        assert same_value(dict(first.data), dict(second.data))
+        assert same_value(first.metadata, second.metadata)
+    else:
+        assert same_value(first.bboxes_metadata, second.bboxes_metadata)
+        assert same_value(first.image_metadata, second.image_metadata)
+
+
+def rows(detections) -> list:
+    """Read (class, class id, heading, geometry) of every serialized row."""
+    return [
+        (
+            row["class"],
+            row["class_id"],
+            row["heading"],
+            np.round(row.get("obb", row.get("corners")), 6).tolist(),
+        )
+        for row in serialise_native_obb(detections)["predictions"]
+    ]
+
+
+# ------------------------------------------------------------ public names
+
+
+def test_public_names_are_the_existing_private_functions() -> None:
+    assert native_obb_in_frame is oriented._native_obb_in_frame
+    assert combined_native_header is oriented._combined_native_header
+
+
+STATED_IN_ROWS = (PREDICTION_TYPE_KEY, INFERENCE_ID_KEY)
+
+
+def test_native_obb_to_sv_gives_the_values_of_the_private_function(kind: str) -> None:
+    for detections in (build(kind, FORKLIFT, PALLET), build(kind)):
+        public = native_obb_to_sv(detections)
+        private = oriented._native_obb_to_sv(detections)
+        # The one difference: the public result never states the prediction
+        # type or the inference id in its header. Its rows state them.
+        if kind == "tensor":
+            assert PREDICTION_TYPE_KEY in private.metadata
+        for key in STATED_IN_ROWS:
+            private.metadata.pop(key, None)
+            assert key not in public.metadata
+            assert key in public.data
+
+        assert type(public) is sv.Detections
+        assert_same_carrier(public, private)
+        assert serialise_native_obb(public) == serialise_native_obb(detections)
+
+
+def test_native_obb_to_sv_drops_header_copies_of_a_numpy_carrier() -> None:
+    detections = build("numpy", FORKLIFT, inference_id="A")
+    detections.metadata[PREDICTION_TYPE_KEY] = "oriented-object-detection"
+    detections.metadata[INFERENCE_ID_KEY] = "A"
+    before = deepcopy(detections)
+
+    result = native_obb_to_sv(detections)
+
+    assert not set(STATED_IN_ROWS) & set(result.metadata)
+    assert row_values(result, INFERENCE_ID_KEY) == ["A"]
+    assert_same_carrier(detections, before)
+
+
+def test_two_converted_tensor_carriers_merge_and_keep_their_inference_ids() -> None:
+    # Two predictions have two inference ids. A tensor carrier states its id in
+    # the header as well; `sv.Detections.merge` needs equal headers.
+    # Both predictions hold the same class, so the two headers differ only in
+    # the inference id.
+    first = native_obb_to_tensor(build("numpy", FORKLIFT, inference_id="A"))
+    second = native_obb_to_tensor(build("numpy", FORKLIFT, inference_id="B"))
+    assert header(first)[INFERENCE_ID_KEY] == "A"
+    assert header(second)[INFERENCE_ID_KEY] == "B"
+    with pytest.raises(ValueError, match="Conflicting metadata.*'inference_id'"):
+        sv.Detections.merge(
+            [oriented._native_obb_to_sv(first), oriented._native_obb_to_sv(second)]
+        )
+
+    merged = sv.Detections.merge([native_obb_to_sv(first), native_obb_to_sv(second)])
+
+    assert row_values(merged, INFERENCE_ID_KEY) == ["A", "B"]
+    assert row_values(merged, PREDICTION_TYPE_KEY) == ["oriented-object-detection"] * 2
+    assert not set(STATED_IN_ROWS) & set(merged.metadata)
+    assert [row[0] for row in rows(merged)] == ["forklift", "forklift"]
+    # The way back states the id in the header again, from the rows.
+    again = native_obb_to_tensor(native_obb_to_sv(first))
+    assert header(again)[INFERENCE_ID_KEY] == "A"
+    assert header(again)[PREDICTION_TYPE_KEY] == "oriented-object-detection"
+    assert row_values(again, INFERENCE_ID_KEY) == ["A"]
+
+
+def test_native_obb_to_sv_result_can_be_edited_in_place(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    before = deepcopy(detections)
+
+    result = native_obb_to_sv(detections)
+    result.xyxy[:, [0, 2]] += 50.0
+    result.confidence[:] = 0.1
+    result.class_id[:] = 7
+    result.data[CORNERS] += 50.0
+    result.metadata["class_heading"]["crate"] = True
+
+    assert_same_carrier(detections, before)
+    if kind == "tensor":
+        # The reason this function exists: on the host, the private conversion
+        # returns views of the source tensors.
+        private = oriented._native_obb_to_sv(detections)
+        assert np.shares_memory(private.xyxy, detections.xyxy.numpy())
+        assert not np.shares_memory(result.xyxy, detections.xyxy.numpy())
+
+
+# ---------------------------------------------------------------- corners
+
+
+def test_native_corners_returns_a_copy_of_every_row(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    corners = native_corners(detections)
+    corners[:] = 0.0
+
+    assert corners.shape == (2, 4, 2) and corners.dtype == np.float64
+    assert corners_to_xyxy(native_corners(detections))[0] == pytest.approx(
+        TILTED_BOUNDS, abs=1e-4
+    )
+
+
+def test_native_corners_rejects_rows_without_corners(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    if kind == "numpy":
+        del detections.data[CORNERS]
+    else:
+        del detections.bboxes_metadata[1][CORNERS]
+
+    with pytest.raises(ValueError, match="corners are required"):
+        native_corners(detections)
+
+
+def test_native_corners_never_changes_the_number_of_rows(kind: str) -> None:
+    # One row that holds 8 points must not be read as two boxes.
+    detections = build(kind, FORKLIFT)
+    eight_points = np.zeros((8, 2))
+    if kind == "numpy":
+        detections.data[CORNERS] = eight_points[None]
+    else:
+        detections.bboxes_metadata[0][CORNERS] = eight_points
+
+    with pytest.raises(ValueError):
+        native_corners(detections)
+
+
+def test_replace_native_corners_sets_corners_and_bounds(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    before = deepcopy(detections)
+    moved = translate_obb(native_corners(detections), 10, -5)
+
+    result = replace_native_corners(detections, moved)
+
+    assert type(result) is type(detections)
+    assert np.array_equal(native_corners(result), moved)
+    assert xyxy(result) == pytest.approx(xyxy(detections) + [10, -5, 10, -5])
+    assert header(result) == header(detections)
+    assert header(result) is not header(detections)
+    assert [row[:3] for row in rows(result)] == [row[:3] for row in rows(detections)]
+    assert_native_invariants(result)
+    assert_same_carrier(detections, before)
+
+
+def test_replace_native_corners_accepts_lists_and_tensors(kind: str) -> None:
+    detections = build(kind, FORKLIFT)
+    grown = grow_obb(native_corners(detections), 20, 10)
+
+    from_list = replace_native_corners(detections, grown.tolist())
+    from_tensor = replace_native_corners(detections, torch.tensor(grown))
+    grown[:] = 0.0  # the carrier keeps its own copy of the corners
+
+    assert quad_area(native_corners(from_list)) == pytest.approx([140.0 * 50.0])
+    assert np.array_equal(native_corners(from_tensor), native_corners(from_list))
+
+
+def test_replace_native_corners_rejects_another_number_of_rows(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    with pytest.raises(ValueError, match=r"\(2, 4, 2\)"):
+        replace_native_corners(detections, native_corners(detections)[:1])
+    with pytest.raises(ValueError):
+        replace_native_corners(detections, np.zeros((2, 8)))
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_replace_native_corners_keeps_the_dtype_of_the_bounds(
+    kind: str, dtype: str
+) -> None:
+    detections = build(kind, FORKLIFT)
+    if kind == "numpy":
+        detections.xyxy = detections.xyxy.astype(dtype)
+    else:
+        detections.xyxy = detections.xyxy.to(getattr(torch, dtype))
+
+    result = sync_xyxy_from_corners(detections)
+
+    assert str(result.xyxy.dtype).replace("torch.", "") == dtype
+    assert xyxy(result)[0] == pytest.approx(TILTED_BOUNDS, abs=1e-4)
+    if kind == "tensor":
+        assert result.xyxy.device == detections.xyxy.device
+
+
+def test_replace_native_corners_drops_the_host_mirror_of_the_old_bounds() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    moved = translate_obb(native_corners(detections), 10, -5)
+
+    result = replace_native_corners(detections, moved)
+
+    for entry in result.bboxes_metadata:
+        assert not set(HOST_MIRROR_KEYS) & set(entry)
+    assert all(HOST_XYXY_KEY in entry for entry in detections.bboxes_metadata)
+    assert_native_invariants(result)
+
+
+def test_sync_xyxy_from_corners_repairs_stale_bounds(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    moved = native_corners(detections) + 25.0
+    # A block that writes the corners and forgets the bounds.
+    if kind == "numpy":
+        detections.data[CORNERS] = moved
+    else:
+        for entry, corners in zip(detections.bboxes_metadata, moved):
+            entry[CORNERS] = corners
+    with pytest.raises(AssertionError, match="upright bounds"):
+        assert_native_invariants(detections)
+
+    result = sync_xyxy_from_corners(detections)
+
+    assert xyxy(result) == pytest.approx(corners_to_xyxy(moved))
+    assert_native_invariants(result)
+
+
+# ------------------------------------------------------------------ empty
+
+
+def test_empty_native_like_keeps_the_header_and_every_column(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    before = deepcopy(detections)
+
+    result = empty_native_like(detections)
+
+    assert type(result) is type(detections) and len(result) == 0
+    assert is_native_obb(result)
+    assert header(result) == header(detections)
+    assert header(result) is not header(detections)
+    assert serialise_native_obb(result)["predictions"] == []
+    assert serialise_native_obb(result)["class_heading"] == {
+        "forklift": True,
+        "pallet": False,
+    }
+    assert_native_invariants(result)
+    assert_same_carrier(detections, before)
+    if kind == "numpy":
+        assert set(result.data) == set(detections.data)
+        assert all(len(column) == 0 for column in result.data.values())
+        # `sv.Detections.empty()` is what this helper replaces.
+        assert not is_native_obb(sv.Detections.empty())
+    else:
+        assert result.bboxes_metadata == []
+        for field in ("xyxy", "class_id", "confidence"):
+            assert getattr(result, field).dtype == getattr(detections, field).dtype
+            assert getattr(result, field).device == getattr(detections, field).device
+
+
+def test_empty_native_like_of_an_empty_carrier(kind: str) -> None:
+    result = empty_native_like(build(kind))
+
+    assert len(result) == 0 and is_native_obb(result)
+    assert (
+        native_corners(result).shape == native_corners(build(kind)).shape == (0, 4, 2)
+    )
+    assert_native_invariants(result)
+
+
+# ---------------------------------------------------------------- relabel
+
+
+def test_relabel_native_keeps_each_heading_and_rebuilds_class_heading(
+    kind: str,
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET, FORKLIFT)
+    before = deepcopy(detections)
+
+    result = relabel_native(detections, ["truck", "pallet", "forklift"])
+
+    assert [row[:3] for row in rows(result)] == [
+        ("truck", 0, True),
+        ("pallet", 1, False),
+        ("forklift", 0, True),
+    ]
+    # No row was renamed away from `pallet`; one was renamed away from
+    # `forklift`, and the row that keeps the name puts it back.
+    assert header(result)["class_heading"] == {
+        "pallet": False,
+        "truck": True,
+        "forklift": True,
+    }
+    assert [bool(value) for value in row_values(result, "heading")] == [
+        True,
+        False,
+        True,
+    ]
+    assert_native_invariants(result)
+    assert_same_carrier(detections, before)
+
+
+def test_relabel_native_drops_a_class_that_every_row_left(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    result = relabel_native(detections, ["truck", "crate"], new_class_ids=[5, 6])
+
+    assert header(result)["class_heading"] == {"truck": True, "crate": False}
+    assert [row[:3] for row in rows(result)] == [
+        ("truck", 5, True),
+        ("crate", 6, False),
+    ]
+    assert_native_invariants(result)
+
+
+def test_relabel_native_allows_a_swap_of_two_names(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    result = relabel_native(detections, ["pallet", "forklift"], new_class_ids=[1, 0])
+
+    assert header(result)["class_heading"] == {"pallet": True, "forklift": False}
+    assert [row[:3] for row in rows(result)] == [
+        ("pallet", 1, True),
+        ("forklift", 0, False),
+    ]
+    assert_native_invariants(result)
+
+
+def test_relabel_native_raises_on_a_heading_conflict(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    before = deepcopy(detections)
+
+    # The pallet has no front; `forklift` keeps its entry, which says it has one.
+    with pytest.raises(RuntimeInputError, match="with and without a heading"):
+        relabel_native(detections, ["forklift", "forklift"])
+    # Two rows with different headings get one new name.
+    with pytest.raises(RuntimeInputError, match="'crate'"):
+        relabel_native(detections, ["crate", "crate"])
+    assert_same_carrier(detections, before)
+
+
+def test_relabel_native_writes_new_class_ids(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET, FORKLIFT)
+
+    for ids in ([7, 1, 0], np.array([7, 1, 0]), torch.tensor([7, 1, 0])):
+        result = relabel_native(
+            detections, ["truck", "pallet", "forklift"], new_class_ids=ids
+        )
+
+        assert class_ids(result) == [7, 1, 0]
+        assert class_ids(detections) == [0, 1, 0]
+        assert result.class_id.dtype == detections.class_id.dtype
+        if kind == "tensor":
+            assert result.class_id.device == detections.class_id.device
+            assert header(result)["class_names"] == {
+                0: "forklift",
+                1: "pallet",
+                7: "truck",
+            }
+        assert_native_invariants(result)
+
+
+def test_relabel_native_updates_the_tensor_class_names_map() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    # An entry for a class that no row holds, as a filtered prediction has.
+    detections.image_metadata["class_names"][9] = "crate"
+
+    renamed = relabel_native(detections, ["truck", "pallet"])
+    moved = relabel_native(detections, ["truck", "pallet"], new_class_ids=[4, 1])
+
+    assert renamed.image_metadata["class_names"] == {
+        0: "truck",
+        1: "pallet",
+        9: "crate",
+    }
+    # Id 0 has no row any more, so its entry goes; the unrelated entry stays.
+    assert moved.image_metadata["class_names"] == {4: "truck", 1: "pallet", 9: "crate"}
+    assert detections.image_metadata["class_names"] == {
+        0: "forklift",
+        1: "pallet",
+        9: "crate",
+    }
+
+
+def test_relabel_native_handles_the_host_mirror() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+
+    names_only = relabel_native(detections, ["truck", "pallet"])
+    with_ids = relabel_native(detections, ["truck", "pallet"], new_class_ids=[4, 1])
+
+    # The mirror of the class id is still right when only names change.
+    assert all(HOST_CLASS_ID_KEY in entry for entry in names_only.bboxes_metadata)
+    assert not any(
+        set(HOST_MIRROR_KEYS) & set(entry) for entry in with_ids.bboxes_metadata
+    )
+    assert_native_invariants(names_only)
+    assert_native_invariants(with_ids)
+
+
+def test_relabel_native_rewrites_the_class_override_of_track_class_lock(
+    kind: str,
+) -> None:
+    # Track Class Lock stores the locked name under `class` and reads it before
+    # `class_name`. A NumPy carrier converted from a tensor carrier holds it as
+    # a data column.
+    detections = build("tensor", FORKLIFT, PALLET)
+    for entry in detections.bboxes_metadata:
+        entry[CLASS_NAME_KEY] = str(entry["class_name"])
+    if kind == "numpy":
+        detections = native_obb_to_sv(detections)
+
+    result = relabel_native(detections, ["truck", "pallet"])
+
+    assert [str(value) for value in row_values(result, CLASS_NAME_KEY)] == [
+        "truck",
+        "pallet",
+    ]
+    assert [str(value) for value in row_values(detections, CLASS_NAME_KEY)] == [
+        "forklift",
+        "pallet",
+    ]
+    assert [row[0] for row in rows(result)] == ["truck", "pallet"]
+    if kind == "numpy":
+        assert result.metadata["class_names"] == {0: "truck", 1: "pallet"}
+
+
+def test_relabel_native_adds_no_override_and_no_map_to_a_numpy_carrier() -> None:
+    detections = build("numpy", FORKLIFT, PALLET)
+
+    result = relabel_native(detections, ["truck", "pallet"], new_class_ids=[4, 1])
+
+    assert set(result.data) == set(detections.data)
+    assert set(result.metadata) == set(detections.metadata)
+
+
+def test_relabel_native_of_an_empty_carrier(kind: str) -> None:
+    detections = build(kind)
+
+    result = relabel_native(detections, [], new_class_ids=[])
+
+    assert len(result) == 0 and is_native_obb(result)
+    assert header(result)["class_heading"] == {"forklift": True, "pallet": False}
+    assert_native_invariants(result)
+
+
+def test_relabel_native_rejects_wrong_lengths_and_a_missing_class_table(
+    kind: str,
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    with pytest.raises(ValueError, match="Expected 2 class names; got 1"):
+        relabel_native(detections, ["truck"])
+    with pytest.raises(ValueError, match="Expected 2 class ids; got 3"):
+        relabel_native(detections, ["truck", "pallet"], new_class_ids=[1, 2, 3])
+    del header(detections)["class_heading"]
+    with pytest.raises(ValueError, match="class_heading metadata is required"):
+        relabel_native(detections, ["truck", "pallet"])
+
+
+# ------------------------------------------------------------- invariants
+
+
+def test_assert_native_invariants_accepts_what_the_producers_emit(kind: str) -> None:
+    for detections in (
+        build(kind, FORKLIFT, PALLET),
+        build(kind),
+        with_host_mirror(build("tensor", FORKLIFT, PALLET)),
+    ):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_rejects_what_is_not_a_native_carrier() -> None:
+    for value in (sv.Detections.empty(), None, {"task_type": "object-detection"}):
+        with pytest.raises(AssertionError, match="not a native oriented"):
+            assert_native_invariants(value)
+
+
+def break_header_flag(detections) -> None:
+    header(detections)[oriented.NATIVE_OBB] = 1
+
+
+def break_class_heading(detections) -> None:
+    del header(detections)["class_heading"]
+
+
+def break_image_dimensions(detections) -> None:
+    del header(detections)["image_dimensions"]
+
+
+def break_bounds(detections) -> None:
+    detections.xyxy = detections.xyxy + 5.0
+
+
+def drop_prediction_type(detections) -> None:
+    # The NumPy carrier states it per row; the tensor carrier in its header.
+    stated = getattr(detections, "data", None) or detections.image_metadata
+    del stated["prediction_type"]
+
+
+def break_heading(detections) -> None:
+    header(detections)["class_heading"]["forklift"] = False
+
+
+def break_corners(detections) -> None:
+    if isinstance(detections, sv.Detections):
+        del detections.data[CORNERS]
+    else:
+        del detections.bboxes_metadata[0][CORNERS]
+
+
+def collapse_a_box(detections) -> None:
+    flat = grow_obb(native_corners(detections), -500, 0)
+    if isinstance(detections, sv.Detections):
+        detections.data[CORNERS] = flat
+        detections.xyxy = corners_to_xyxy(flat)
+    else:
+        for entry, corners in zip(detections.bboxes_metadata, flat):
+            entry[CORNERS] = corners
+        detections.xyxy = torch.as_tensor(corners_to_xyxy(flat))
+
+
+@pytest.mark.parametrize(
+    "damage, message",
+    [
+        (break_header_flag, "header `native_obb` is not True"),
+        (break_class_heading, "header `class_heading` is not a dict"),
+        (break_image_dimensions, "header `image_dimensions` is missing"),
+        (break_bounds, "`xyxy` differs from the upright bounds"),
+        (break_heading, "row 0: `heading` is True but `class_heading`"),
+        (break_corners, "rows cannot be read"),
+        (drop_prediction_type, "does not state `prediction_type`"),
+        (collapse_a_box, "does not serialize and read back"),
+    ],
+)
+def test_assert_native_invariants_names_the_broken_rule(
+    kind: str, damage, message: str
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    damage(detections)
+
+    with pytest.raises(AssertionError, match=message):
+        assert_native_invariants(detections)
+
+
+@pytest.mark.parametrize("key", [HOST_XYXY_KEY, HOST_CLASS_ID_KEY])
+def test_assert_native_invariants_reports_a_stale_host_mirror(key: str) -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    stale = {HOST_XYXY_KEY: [0.0, 0.0, 1.0, 1.0], HOST_CLASS_ID_KEY: 5}
+
+    detections.bboxes_metadata[1][key] = stale[key]
+
+    with pytest.raises(AssertionError, match="row 1: stale host mirror"):
+        assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_lists_every_broken_rule(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+    break_bounds(detections)
+    break_heading(detections)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    assert "upright bounds" in str(error.value)
+    assert "row 0: `heading`" in str(error.value)
+
+
+# -------------------------------------------------- helpers used together
+
+
+def test_a_block_can_move_grow_relabel_and_empty_a_prediction(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    corners = grow_obb(translate_obb(native_corners(detections), 12, -7), 10, 4)
+    moved = replace_native_corners(detections, corners)
+    renamed = relabel_native(moved, ["truck", "pallet"], new_class_ids=[3, 1])
+    nothing = empty_native_like(renamed)
+
+    assert rows(renamed) == [
+        ("truck", 3, True, [212.0, 143.0, 130.0, 44.0, round(math.radians(30), 6)]),
+        ("pallet", 1, False, [102.0, 53.0, 70.0, 34.0, round(math.radians(-20), 6)]),
+    ]
+    for result in (moved, renamed, nothing):
+        assert type(result) is type(detections)
+        assert_native_invariants(result)
+    assert header(nothing)["class_heading"] == {"truck": True, "pallet": False}
+    # The same steps give the same serialized result on both carriers.
+    other = build("tensor" if kind == "numpy" else "numpy", FORKLIFT, PALLET)
+    other = relabel_native(
+        replace_native_corners(other, corners),
+        ["truck", "pallet"],
+        new_class_ids=[3, 1],
+    )
+    assert serialise_native_obb(other) == serialise_native_obb(renamed)

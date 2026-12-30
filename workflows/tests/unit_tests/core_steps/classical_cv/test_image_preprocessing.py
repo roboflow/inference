@@ -256,7 +256,7 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(
     # The synthetic object tracks the transformed pixels, like a detector would.
     ys, xs = np.indices(image.numpy_image.shape[:2])
     mask = image.numpy_image[:, :, 0]
-    x, y = np.average(xs, weights=mask), np.average(ys, weights=mask)
+    x, y = np.average(xs + 0.5, weights=mask), np.average(ys + 0.5, weights=mask)
     predictions = native_obb_from_inference(
         {
             "task_type": "oriented-object-detection",
@@ -293,7 +293,7 @@ def test_native_projection_maps_preprocessed_crop_back_to_source(
         assert row["parent_id"] == parent_id
         projection = np.asarray(envelope["perspective_transform"]).reshape(3, 3)
         sx, sy, w = np.linalg.solve(projection, [*row["obb"][:2], 1])
-        assert (sx / w, sy / w) == pytest.approx((7.5, 6.5))
+        assert (sx / w, sy / w) == pytest.approx((8, 7))
 
 
 def _case_image(case: str) -> np.ndarray:
