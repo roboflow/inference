@@ -1,5 +1,6 @@
 """Detections Stitch v2: upright input as v1, oriented boxes with oriented overlap."""
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -7,7 +8,9 @@ import pytest
 import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.oriented import (
+    deserialize_native_obb,
     native_corners,
+    serialise_native_obb,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import oriented_iou
 from roboflow_workflows.errors import RuntimeInputError
@@ -377,6 +380,131 @@ def test_crop_with_grown_rows_stitches_with_a_crop_without_them(
     assert parents == (["image", "image", "b"] if raw_first else ["image", "b", "image"])
 
 
+# Finding R14 for this block: crops whose rows differ in the values a block
+# added (a tracker id, an area, a velocity). Oriented detections read from
+# Workflow JSON keep these values, so one crop can state a value that another
+# crop lacks. Before, `sv.Detections.merge` refused such crops.
+
+# A value that a row may lack: the rows of the other crop are written without it.
+A_ROW_MAY_LACK = [("tracker_id", 3), ("area_px", 200.0), ("time_in_zone", 1.5)]
+# A value stated in every row or in none: it is left out when a crop lacks it.
+EVERY_ROW_OR_NONE = [("velocity", [1.0, 2.0]), ("nearest_target_distance", 4.0)]
+
+
+def _crops_where_one_states(key: str, value, stated_by: str) -> list:
+    stated = {key: value}
+    return [
+        oriented(dict(IN_LEFT, **(stated if stated_by == "left" else {})), image=LEFT),
+        oriented(
+            dict(AGAIN_IN_RIGHT, **(stated if stated_by == "right" else {})),
+            image=RIGHT,
+        ),
+    ]
+
+
+def _values(result, key: str) -> list:
+    return [row.get(key, "no key") for row in serialized_rows(result)]
+
+
+@pytest.mark.parametrize("stated_by", ["left", "right"])
+@pytest.mark.parametrize("key,value", A_ROW_MAY_LACK)
+def test_crops_stitch_when_one_states_a_value_that_a_row_may_lack(
+    key: str, value, stated_by: str
+) -> None:
+    # when
+    result = _run(_crops_where_one_states(key, value, stated_by), "none")
+
+    # then: both rows are kept; the value stays with the row that has it
+    assert [row["detection_id"] for row in serialized_rows(result)] == ["a", "b"]
+    assert _values(result, key) == (
+        [value, "no key"] if stated_by == "left" else ["no key", value]
+    )
+    np.testing.assert_allclose(
+        serialized_boxes(result),
+        [[200.0, 150.0, 120.0, 40.0, 30.0], [202.0, 150.0, 120.0, 40.0, 30.0]],
+        atol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("stated_by", ["left", "right"])
+@pytest.mark.parametrize("key,value", EVERY_ROW_OR_NONE)
+def test_crops_stitch_when_one_states_a_value_of_every_row_or_none(
+    key: str, value, stated_by: str
+) -> None:
+    # when
+    result = _run(_crops_where_one_states(key, value, stated_by), "none")
+
+    # then: both rows are kept. No value is made up for the other row, so
+    # the output states the value in no row.
+    assert [row["detection_id"] for row in serialized_rows(result)] == ["a", "b"]
+    assert _values(result, key) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key,value", A_ROW_MAY_LACK + EVERY_ROW_OR_NONE)
+def test_crops_that_state_the_same_optional_value_keep_it(key: str, value) -> None:
+    # given
+    predictions = [
+        oriented(dict(IN_LEFT, **{key: value}), image=LEFT),
+        oriented(dict(AGAIN_IN_RIGHT, **{key: value}), image=RIGHT),
+    ]
+
+    # when
+    result = _run(predictions, "none")
+
+    # then
+    assert _values(result, key) == [value, value]
+
+
+@pytest.mark.parametrize("stated_by", ["left", "right"])
+def test_nms_keeps_the_tracker_id_of_the_row_it_keeps(stated_by: str) -> None:
+    # given: the same box in both crops; only one crop states tracker ids
+    predictions = _crops_where_one_states("tracker_id", 3, stated_by)
+
+    # when: the more confident row of the left crop is kept
+    result = _run(predictions, "nms", iou_threshold=0.5)
+
+    # then
+    assert [row["detection_id"] for row in serialized_rows(result)] == ["a"]
+    assert _values(result, "tracker_id") == [3 if stated_by == "left" else "no key"]
+
+
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_empty_crop_next_to_a_crop_with_optional_values(empty_first: bool) -> None:
+    # given
+    predictions = [
+        oriented(image=LEFT),
+        oriented(dict(AGAIN_IN_RIGHT, tracker_id=3, area_px=200.0), image=RIGHT),
+    ]
+    if not empty_first:
+        predictions.reverse()
+
+    # when
+    result = _run(predictions, "none")
+
+    # then
+    (row,) = serialized_rows(result)
+    assert (row["detection_id"], row["tracker_id"], row["area_px"]) == ("b", 3, 200.0)
+
+
+def test_stitched_crops_with_different_optional_values_survive_workflow_json() -> None:
+    # given: the left crop states a tracker id, the right crop an area
+    predictions = [
+        oriented(dict(IN_LEFT, tracker_id=3), image=LEFT),
+        oriented(dict(AGAIN_IN_RIGHT, area_px=200.0), image=RIGHT),
+    ]
+    result = _run(predictions, "none")
+
+    # when: the output is written as Workflow JSON and read back
+    saved = json.loads(json.dumps(serialise_native_obb(result)))
+    replayed = deserialize_native_obb("predictions", saved)
+
+    # then
+    assert_native_invariants(replayed)
+    for detections in (result, replayed):
+        assert _values(detections, "tracker_id") == [3, "no key"]
+        assert _values(detections, "area_px") == ["no key", 200.0]
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_merge_mode_rejects_oriented_detections(empty: bool) -> None:
     # given
@@ -654,6 +782,151 @@ def test_block_runs_in_a_workflow_behind_an_oriented_model_on_crops(
         [200.0, 150.0, 120.0, 40.0, np.radians(30)]
     )
     assert result["predictions"][0]["heading"] is True
+
+
+# Finding R14 through the Execution Engine: the predictions of the crops are a
+# Workflow input (JSON written by an earlier run), where the rows of one crop
+# hold a value that the rows of the other crop lack.
+
+
+def _crop_json(index: int, **values) -> dict:
+    """Build Workflow JSON of one 200 x 200 px crop at (100 + 50 * index, 50).
+
+    Its two boxes are at (50, 50) and (120, 50) of the crop. Every row states
+    the crop and the image it was cut from, and ``values`` on top.
+    """
+    offset_x = 100 + 50 * index
+    crop = {"offset_x": offset_x, "offset_y": 50, "width": WIDTH, "height": HEIGHT}
+    rows = [
+        {
+            **box(x, 50.0, 20.0, 10.0, 30.0, detection_id=f"crop{index}-{row}"),
+            "parent_id": f"crop-{index}",
+            "parent_origin": crop,
+            "root_parent_id": "image",
+            "root_parent_origin": crop,
+            **values,
+        }
+        for row, x in enumerate((50.0, 120.0))
+    ]
+    return {
+        "task_type": "oriented-object-detection",
+        "image": {"width": 200, "height": 200},
+        "class_heading": dict(CLASS_HEADING),
+        "predictions": rows,
+    }
+
+
+KEEP_ALL = [
+    {
+        "type": "DetectionsFilter",
+        "filter_operation": {
+            "type": "StatementGroup",
+            "statements": [
+                {
+                    "type": "BinaryStatement",
+                    "left_operand": {
+                        "type": "DynamicOperand",
+                        "operations": [
+                            {
+                                "type": "ExtractDetectionProperty",
+                                "property_name": "confidence",
+                            }
+                        ],
+                    },
+                    "comparator": {"type": "(Number) >="},
+                    "right_operand": {"type": "StaticOperand", "value": 0.0},
+                }
+            ],
+        },
+    }
+]
+
+
+def _stitch_json_crops(crops: list, behind_a_filter: bool) -> dict:
+    """Stitch crop predictions given as a Workflow input with Detections Stitch v2."""
+    steps = []
+    source = "$inputs.crops"
+    if behind_a_filter:
+        steps.append(
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "keep_all",
+                "predictions": "$inputs.crops",
+                "operations": KEEP_ALL,
+            }
+        )
+        source = "$steps.keep_all.predictions"
+    definition = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {
+                "type": "WorkflowBatchInput",
+                "name": "crops",
+                "kind": [ORIENTED_KIND],
+                "dimensionality": 2,
+            },
+        ],
+        "steps": [
+            *steps,
+            {
+                "type": "roboflow_core/detections_stitch@v2",
+                "name": "stitch",
+                "reference_image": "$inputs.image",
+                "predictions": source,
+                "overlap_filtering_strategy": "none",
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "result",
+                "selector": "$steps.stitch.predictions",
+            }
+        ],
+    }
+    (result,) = run_workflow(
+        definition,
+        {"image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)], "crops": [crops]},
+    )
+    return result["result"]
+
+
+@pytest.mark.parametrize("behind_a_filter", [True, False])
+@pytest.mark.parametrize("stated_by", [0, 1])
+@pytest.mark.parametrize("key,value", A_ROW_MAY_LACK + EVERY_ROW_OR_NONE)
+def test_workflow_stitches_json_crops_where_one_states_an_optional_value(
+    key: str, value, stated_by: int, behind_a_filter: bool
+) -> None:
+    # given
+    crops = [
+        _crop_json(index, **({key: value} if index == stated_by else {}))
+        for index in (0, 1)
+    ]
+
+    # when
+    result = _stitch_json_crops(crops, behind_a_filter)
+
+    # then: four boxes in the image; the boxes of the second crop are 50 px
+    # further right
+    rows = result["predictions"]
+    assert [row["detection_id"] for row in rows] == [
+        "crop0-0",
+        "crop0-1",
+        "crop1-0",
+        "crop1-1",
+    ]
+    assert [row["obb"][0] for row in rows] == pytest.approx(
+        [150.0, 220.0, 200.0, 270.0]
+    )
+    # and a value stays with its rows, or is left out when it must be stated
+    # in every row
+    kept = [value if index // 2 == stated_by else "no key" for index in range(4)]
+    assert [row.get(key, "no key") for row in rows] == (
+        kept if (key, value) in A_ROW_MAY_LACK else ["no key"] * 4
+    )
+    # and the output is a valid Workflow input again
+    assert_native_invariants(deserialize_native_obb("crops", result))
 
 
 # T5: manifest.

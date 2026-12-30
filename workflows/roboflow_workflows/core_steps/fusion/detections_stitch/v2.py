@@ -9,6 +9,7 @@ from roboflow_workflows.core_steps.common.oriented import (
 )
 from roboflow_workflows.core_steps.common.oriented import (
     SOURCE_DETECTION_ID_KEY,
+    align_native_obb_optional_values,
     is_native_obb,
     native_corners,
     native_obb_in_frame,
@@ -624,6 +625,11 @@ def stitch_oriented_detections(
     ``prediction_type`` or ``inference_id`` get them filled in, so predictions
     with and without these columns can be stitched together.
 
+    Crops can differ in the tracker id and the optional values of their rows
+    (``align_native_obb_optional_values``): a value that a row may lack stays
+    with the rows that have it; ``velocity``, ``smoothed_velocity`` and
+    ``nearest_target_distance`` are left out when a crop with rows lacks them.
+
     Args:
         reference_image: Image that was cut into the crops.
         predictions: Native oriented detections, one prediction per crop.
@@ -705,7 +711,11 @@ def stitch_oriented_detections(
                 )
     merged = re_aligned_predictions[0]
     if any(len(detections) > 0 for detections in re_aligned_predictions):
-        merged = sv.Detections.merge(detections_list=re_aligned_predictions)
+        # Oriented detections read from Workflow JSON can differ in the tracker
+        # id and the optional values of their rows.
+        merged = sv.Detections.merge(
+            detections_list=align_native_obb_optional_values(re_aligned_predictions)
+        )
         merged.metadata = header
     if overlap_filter is OverlapFilter.NON_MAX_SUPPRESSION and len(merged) > 0:
         merged = merged[
