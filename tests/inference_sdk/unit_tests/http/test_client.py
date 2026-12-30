@@ -5025,6 +5025,73 @@ def test_start_inference_pipeline_with_workflow_when_configuration_is_valid(
     }
 
 
+@pytest.mark.parametrize("async_call", [False, True])
+@pytest.mark.parametrize("model_id_in_path", [False, True])
+@pytest.mark.parametrize("max_batch_size", [1, 2, 8])
+@pytest.mark.asyncio
+async def test_depth_estimation_sends_one_image_per_request(
+    requests_mock: Mocker,
+    async_call: bool,
+    model_id_in_path: bool,
+    max_batch_size: int,
+) -> None:
+    api_url = "http://localhost:9001"
+    model_id = "depth-anything-v2/small"
+    url = f"{api_url}/infer/depth-estimation"
+    if model_id_in_path:
+        url = f"{url}/{model_id}"
+
+    http_client = InferenceHTTPClient(api_url=api_url)
+    http_client.configure(
+        InferenceConfiguration(
+            max_batch_size=max_batch_size, api_key_transport="header"
+        )
+    )
+
+    # Use different PNGs as both inputs and depth maps to check both orders.
+    values = [127, 0, 255]
+    images = []
+    for value in values:
+        _, buffer = cv2.imencode(".png", np.full((2, 2), value, dtype=np.uint8))
+        images.append(base64.b64encode(buffer).decode("ascii"))
+
+    params = dict(
+        inference_input=images.copy(),
+        model_id=model_id,
+        model_id_in_path=model_id_in_path,
+        depth_map_format="png8",
+    )
+    replies = [
+        {"normalized_depth": image, "depth_map_format": "png8"} for image in images
+    ]
+    if async_call:
+        with aioresponses() as responses:
+            for reply in replies:
+                responses.post(url, payload=reply)
+            result = await http_client.depth_estimation_async(**params)
+            sent = [
+                call.kwargs["json"]
+                for calls in responses.requests.values()
+                for call in calls
+            ]
+    else:
+        requests_mock.post(url, [{"json": reply} for reply in replies])
+        result = http_client.depth_estimation(**params)
+        sent = [request.json() for request in requests_mock.request_history]
+
+    assert [body["image"] for body in sent] == [
+        {"type": "base64", "value": image} for image in images
+    ]
+    assert all(body["model_id"] == model_id for body in sent)
+    assert all(body["depth_map_format"] == "png8" for body in sent)
+    assert http_client.inference_configuration.max_batch_size == max_batch_size
+    assert len(result) == len(values)
+    for item, value in zip(result, values):
+        np.testing.assert_allclose(
+            item["normalized_depth"], np.full((2, 2), value / 255)
+        )
+
+
 @mock.patch.object(client, "load_static_inference_input")
 def test_depth_estimation_decodes_png16_payload(
     load_static_inference_input_mock: MagicMock,

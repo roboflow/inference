@@ -11,7 +11,9 @@ on:
       - ".github/workflows/docker.wheels.jetson.7.2.0.yml"
       - "docker/dockerfiles/Dockerfile.wheels.jetson.7.2.0"
       - "docker/docker-bake.jetson.7.2.0.hcl"
-      - "docker/patches/**"
+      # Only the patches this image applies; docker/patches/ also holds other images' patches.
+      - "docker/patches/cuda-13.2-cccl-gcc.patch"
+      - "docker/patches/flash-attention-sm87.patch"
   workflow_dispatch:
     inputs:
       force_push:
