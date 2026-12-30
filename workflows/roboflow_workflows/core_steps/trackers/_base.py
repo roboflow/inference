@@ -202,12 +202,12 @@ class OrientedAwareTrackerBlockBase(TrackerBlockBase):
     heading and the header pass through unchanged.
 
     One case differs from ``TrackerBlockBase``. The tracker library answers a
-    frame without detections with ``sv.Detections.empty()``, which has no
+    frame without tracked boxes with ``sv.Detections.empty()``, which has no
     header, so the output would no longer be an oriented prediction. For an
-    oriented input without rows, the three outputs are empty copies of the
-    input that keep its columns and its header. The tracker still sees the
-    frame, so tracks age as before. Every other input gives exactly what
-    ``TrackerBlockBase._run_tracker`` gives.
+    oriented input, every output that lost the header this way is an empty
+    copy of the input that keeps its columns and its header. The tracker still
+    sees the frame, so tracks age as before. Every other input gives exactly
+    what ``TrackerBlockBase._run_tracker`` gives.
     """
 
     def _run_tracker(
@@ -223,9 +223,12 @@ class OrientedAwareTrackerBlockBase(TrackerBlockBase):
             instances_cache_size=instances_cache_size,
             **tracker_kwargs,
         )
-        if len(detections) == 0 and is_native_obb(detections):
-            return {name: _empty_tracked_like(detections) for name in result}
-        return result
+        if not is_native_obb(detections):
+            return result
+        return {
+            name: output if is_native_obb(output) else _empty_tracked_like(detections)
+            for name, output in result.items()
+        }
 
 
 def _empty_tracked_like(detections: sv.Detections) -> sv.Detections:

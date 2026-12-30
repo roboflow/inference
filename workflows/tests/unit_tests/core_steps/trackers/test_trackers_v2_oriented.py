@@ -179,6 +179,33 @@ def test_tracker_v2_keeps_the_header_of_an_empty_oriented_prediction(
         assert_native_invariants(after[name])
 
 
+@pytest.mark.parametrize(
+    "tracker, confidence", [("bytetrack", 0.65), ("ocsort", 0.5), ("botsort", 0.05)]
+)
+def test_tracker_v2_keeps_the_header_when_it_tracks_no_oriented_row(
+    tracker: str, confidence: float
+) -> None:
+    # The row is below the confidence the tracker needs to start a track with
+    # its default settings, so the tracker library returns no rows at all.
+    instance = block(f"trackers.{tracker}.v2")
+    for frame in range(2):
+        outputs = run(
+            instance,
+            image=image(frame),
+            detections=oriented(oriented_row(confidence=confidence)),
+        )
+
+        assert list(outputs) == OUTPUTS
+        for name in OUTPUTS:
+            output = outputs[name]
+            assert len(output) == 0
+            assert is_native_obb(output)
+            assert_native_invariants(output)
+            assert tracker_ids_of(output) == []
+            assert header_of(output)["class_heading"] == CLASS_HEADING
+            assert header_of(output)["image_dimensions"] == [300, 400]
+
+
 @pytest.mark.parametrize("tracker", TRACKERS)
 def test_tracker_v2_tracks_every_oriented_row_with_its_own_box(tracker: str) -> None:
     rows = [

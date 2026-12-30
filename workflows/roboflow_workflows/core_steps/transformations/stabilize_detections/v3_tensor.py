@@ -61,8 +61,21 @@ Oriented detections are stabilized on their four corners, not on their upright b
 - Motion is measured between the centers of the boxes (the mean of the four corners).
 - A missing detection is restored by moving its last known corners by the predicted motion. The box keeps its size and its angle.
 - A box that turned, or changed its proportions, between two frames is a parallelogram after smoothing. Such a box is reported as a quadrilateral with four corners.
+- When the blended corners do not form a convex box (a box that made exactly half a turn, blended with alpha 0.5, is a single point), the box of the current frame is returned without smoothing.
 - Oriented detections keep their own stabilization state per video, separate from the state of other detections. A frame without detections keeps the class table and the image size of the prediction.
 """
+
+
+def _is_strictly_convex(corners: np.ndarray) -> bool:
+    """Tell whether four ordered corners form a strictly convex quadrilateral.
+
+    The turns of consecutive edges (their cross products) all have one sign and
+    none is zero. Oriented detections cannot be serialized otherwise.
+    """
+    edges = np.roll(corners, -1, axis=0) - corners
+    next_edges = np.roll(edges, -1, axis=0)
+    turns = edges[:, 0] * next_edges[:, 1] - edges[:, 1] * next_edges[:, 0]
+    return bool(np.all(turns > 0) or np.all(turns < 0))
 
 
 class BlockManifest(V2BlockManifest):
@@ -320,6 +333,10 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
                     curr_xyxy=corners[i],
                     alpha=bbox_smoothing_coefficient,
                 )
+                # Blending two valid boxes corner by corner can collapse or
+                # fold the box; such corners cannot be serialized.
+                if not _is_strictly_convex(predicted_corners[tracker_id]):
+                    predicted_corners[tracker_id] = corners[i]
             else:
                 predicted_corners[tracker_id] = corners[i]
             curr_frame_detection = take_detections_by_indices(detections, [i])

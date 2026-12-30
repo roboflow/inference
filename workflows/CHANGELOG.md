@@ -26,7 +26,7 @@ for contributor and maintainer responsibilities.
     `roboflow_core/trackers_ocsort@v2` and `roboflow_core/trackers_botsort@v2`
     match oriented boxes by their upright bounds, as v1 does. Tracked boxes
     keep their corners, heading and class table and get a tracker id. A frame
-    without detections now gives empty oriented detections on all three
+    without tracked boxes now gives empty oriented detections on all three
     outputs; with the default NumPy data representation v1 returns empty
     ordinary detections there.
   - `roboflow_core/stabilize_detections@v3` smooths the four corners of an
@@ -34,6 +34,8 @@ for contributor and maintainer responsibilities.
     v2 changes only the upright bounds, so its serialized oriented output is
     its input. A box that turned or changed its proportions between two frames
     is a parallelogram after smoothing and is returned as a quadrilateral.
+    When the smoothed corners do not form a convex box, the box of the current
+    frame is returned without smoothing.
   - `roboflow_core/track_class_lock@v2` writes the locked class into an
     oriented detection and rebuilds the class table (`class_heading`). The
     detection keeps its own `heading`. When the locked class and the detected

@@ -254,6 +254,28 @@ def test_stabilizer_v3_blends_a_turn_corner_by_corner() -> None:
     )
 
 
+def test_stabilizer_v3_keeps_the_current_box_when_the_blend_is_not_a_box() -> None:
+    # 120x40 at (200, 150), four times at 0 degrees and then turned by half a
+    # turn: every corner moves to the opposite corner. alpha = 0.5 gives the
+    # midpoint of opposite corners, (200, 150), four times. That is a point,
+    # not a box, so the box of the current frame comes out.
+    frames = [oriented(oriented_row(degrees=0.0), tracker_ids=[7])] * 4
+    frames.append(oriented(oriented_row(degrees=180.0), tracker_ids=[7]))
+
+    output = _stabilize(CURRENT, frames, bbox_smoothing_coefficient=0.5)[-1]
+
+    assert_native_invariants(output)
+    np.testing.assert_array_equal(native_corners(output), native_corners(frames[-1]))
+    np.testing.assert_allclose(
+        native_corners(output),
+        [[[260.0, 170.0], [140.0, 170.0], [140.0, 130.0], [260.0, 130.0]]],
+        atol=1e-9,
+    )
+    assert tracker_ids_of(output) == [7]
+    row = serialise_native_obb(output)["predictions"][0]
+    assert row["obb"] == pytest.approx([200.0, 150.0, 120.0, 40.0, np.pi])
+
+
 def test_stabilizer_v3_reports_a_parallelogram_as_a_quadrilateral() -> None:
     # The same footprint, reported as 120x40 at 0 degrees and then as 40x120 at
     # 90 degrees: the corner order shifts by one. alpha = 0.5 gives the
