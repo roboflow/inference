@@ -910,7 +910,11 @@ def verify_image_frame_of_ordinary_sources(
     # An ordinary detection states less about its image frame than an oriented
     # one: offsets and sizes per row, never a transform. These fields are
     # compared with the header of the oriented sources.
-    # A source without a parent or root offset is a top-level image: the offset
+    # An ordinary source without a parent id column comes from a block that
+    # states no frame at all (Motion Detection v1 emits `class_name` only): its
+    # frame is not known, so it is not compared, as a source without rows.
+    # A source with a parent id (the NumPy deserializer always adds the column)
+    # and without a parent or root offset is a top-level image: the offset
     # reads as (0, 0), for the oriented header and for an ordinary source. An
     # ordinary source without a parent or root size reads as its image size.
     # The tensor carrier of an ordinary prediction holds exactly these values
@@ -932,6 +936,8 @@ def verify_image_frame_of_ordinary_sources(
         ]
     for detections in detections_from_sources:
         if is_native_obb(detections) or len(detections) == 0:
+            continue
+        if PARENT_ID_KEY not in detections.data:
             continue
         for key in keys:
             is_offset = key in (PARENT_COORDINATES_KEY, ROOT_PARENT_COORDINATES_KEY)

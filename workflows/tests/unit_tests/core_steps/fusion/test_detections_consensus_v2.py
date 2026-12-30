@@ -77,6 +77,7 @@ from roboflow_workflows.execution_engine.constants import (
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
+    OriginCoordinatesSystem,
     VideoMetadata,
     WorkflowImageData,
 )
@@ -1619,6 +1620,37 @@ def test_mixed_sources_with_an_ordinary_source_that_states_no_frame() -> None:
     )
 
     for sources in ([_oriented(TILTED), stateless], [stateless, _oriented(TILTED)]):
+        [row] = _rows(_run(v2, sources)["predictions"])
+        assert row["detection_id"] == "forklift-a"
+
+
+def test_mixed_sources_with_an_ordinary_source_that_states_no_parent_id() -> None:
+    # Motion Detection v1 states no frame in NumPy mode, not even a parent id:
+    # its detections hold `class_name` only. On a crop they are in the frame of
+    # the crop, so the frame of such a source is unknown, not a top-level image.
+    origin = OriginCoordinatesSystem(
+        left_top_x=40, left_top_y=0, origin_width=WIDTH + 80, origin_height=HEIGHT
+    )
+    crop = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(
+            parent_id="crop", origin_coordinates=origin
+        ),
+        workflow_root_ancestor_metadata=ImageParentMetadata(
+            parent_id="image", origin_coordinates=origin
+        ),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+    )
+    oriented = _oriented_on(crop, TILTED)
+    assert _header(oriented)[PARENT_COORDINATES_KEY] == [40, 0]
+    assert _header(oriented)[ROOT_PARENT_COORDINATES_KEY] == [40, 0]
+    stateless = _upright(BOUNDS_ROW)
+    if TENSOR:
+        names = stateless.image_metadata[CLASS_NAMES_KEY]
+        stateless = replace(stateless, image_metadata={CLASS_NAMES_KEY: names})
+    else:
+        stateless.data = {"class_name": stateless.data["class_name"]}
+
+    for sources in ([oriented, stateless], [stateless, oriented]):
         [row] = _rows(_run(v2, sources)["predictions"])
         assert row["detection_id"] == "forklift-a"
 
