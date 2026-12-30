@@ -1,0 +1,28 @@
+Backport of microsoft/onnxruntime#28344 (merge commit
+d11354992bbd78999dcce356a6f41157d2143c12) onto v1.20.0. Fixes
+microsoft/onnxruntime#24092: CPUIDInfo::ArmLinuxInit() sizes its per-core
+vectors by the core count but indexes them by Linux CPU id, so a CPU id at or
+above the core count writes past the end of the heap buffer. On a Jetson AGX
+Orin with cores 4-11 offline, onnxruntime 1.20.0 pins worker threads to CPUs
+8, 9 and 10 (read from the same cpuinfo processor list), so this loop writes
+core_uarchs_[8..10] into a 4-entry vector the first time a CPU kernel runs.
+The process does not abort; the write corrupts the heap silently.
+
+Only the cpuid_info.cc hunk is taken. The upstream cpuid_info_vendor.cc and
+test hunks change code that v1.20.0 does not have.
+
+diff --git a/onnxruntime/core/common/cpuid_info.cc b/onnxruntime/core/common/cpuid_info.cc
+index 04172e4..0a215ed 100644
+--- a/onnxruntime/core/common/cpuid_info.cc
++++ b/onnxruntime/core/common/cpuid_info.cc
+@@ -171,6 +171,10 @@ void CPUIDInfo::ArmLinuxInit() {
+         continue;
+       }
+       auto coreid = proc->linux_id;
++      if (coreid < 0 || static_cast<size_t>(coreid) >= core_uarchs_.size()) {
++        continue;
++      }
++
+       auto uarch = corep->uarch;
+       core_uarchs_[coreid] = uarch;
+       if (uarch == cpuinfo_uarch_cortex_a53 || uarch == cpuinfo_uarch_cortex_a55r0 ||

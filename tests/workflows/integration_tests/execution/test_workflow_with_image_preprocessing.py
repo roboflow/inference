@@ -426,6 +426,12 @@ def test_flip_image_workflow_horizontal_flip(
 
     # Check a few pixels to ensure they've moved to the opposite side (horizontally)
     height, width = original_image.shape[:2]
+    # Pixel indices end at width - 1, but a full-width box reaches the outer edge.
+    matrix = np.asarray(result[0]["flipped_image"].perspective_transform).reshape(3, 3)
+    np.testing.assert_allclose(matrix, [[-1, 0, width], [0, 1, 0], [0, 0, 1]])
+    corners = np.linalg.solve(matrix, [[width, 0], [0, height], [1, 1]])
+    np.testing.assert_allclose(corners[:2] / corners[2], [[0, width], [0, height]])
+
     for y in [0, height // 2, height - 1]:
         for x in [0, width // 4, width // 2]:
             np.testing.assert_array_equal(

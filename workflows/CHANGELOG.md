@@ -19,6 +19,16 @@ for contributor and maintainer responsibilities.
 ### Added
 
 - Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only.
+
+## `0.10.0`
+
+Bundled execution engine: `1.22.0`.
+
+### Added
+
+- Oriented Object Detection Model and Oriented Box Visualization now appear
+  in their respective Workflow Builder categories. Search for `OBB` or
+  `rotated bounding boxes` to find both blocks.
 - Expose `detection_id` through `DetectionsPropertyExtract` and `ExtractDetectionProperty` to join tracker IDs to original predictions and filter individual detections by ID.
 - Allow `image_slicer@v2` to preserve timestamps and stable per-tile video IDs for fixed grids with `preserve_video_metadata=True`.
 - Add `roboflow_core/mistral_vlm@v3` with Mistral 5 Nano and Flash (`low` by default, `high`, `max`) and Mistral Large 4 (default model, `high` only) via OpenRouter. When upgrading Large 4, remove `reasoning_effort` or set it to `high`. Existing v1 and v2 workflows keep their original settings.
@@ -27,11 +37,47 @@ for contributor and maintainer responsibilities.
 
 - SAM2 and SAM3 video blocks now read tensor box prompts in bulk to reduce
   CUDA synchronization when a frame contains multiple detections.
-  
- ### Fixed
+
+### Fixed
 
 - The query language models no longer fail when two threads use them for the first time together. Seven models in `core_steps/common/query_language/entities/operations.py` (`OperationsChain` and the models that it contains) built their schemas on first use, and that build is not thread-safe. On a new server, two requests at the same time could fail: `POST /workflows/blocks/describe` answered HTTP 500 (`AssertionError: this is a bug! please report it` from `model_json_schema()`), and workflow execution could fail in `execute_operations` with `AttributeError: type object 'OperationsChain' has no attribute '__pydantic_core_schema__'`. The schemas are now built at import. They are unchanged.
+- Workflow JSON now preserves `perspective_transform` for oriented detections
+  after resizing, rotation, flipping, deskew or perspective correction,
+  including after a crop. With both `coordinates_system: parent`
+  (the default) and `coordinates_system: own`, `image` gives the dimensions
+  used by the returned boxes. Projected detections include `original_image`
+  when the original dimensions are known. To draw boxes on the original
+  image, apply the inverse of `perspective_transform` to each corner.
+- After Camera Calibration or Stability AI Outpainting, an explicit null
+  `perspective_transform` means the original coordinates are unavailable.
+  Use `coordinates_system: own` to draw on the processed image.
+- Dynamic Crop v2 keeps the source prediction in the input image's coordinates.
+  Its source prediction and detections on its source image can be combined
+  even when the mapping back to the original is unavailable.
+  Saving oriented detections with `coordinates_system: own` now preserves the
+  crop offset and original size so Detections Combine can reuse them.
+  Older results without an offset can still match a top-left crop of the
+  same size. For other crops, regenerate the results to include the offset.
+- Detections Combine accepts equivalent oriented box transforms even when
+  one matrix is multiplied by a tiny nonzero scale factor. It keeps
+  `original_image` when either input provides it.
+  It reports an input error if the original dimensions disagree or if it
+  cannot verify that both sets of oriented detections use the same image
+  coordinate system.
 
+### Execution engine
+
+- Engine `1.22.0` records oriented box mappings in pixel-edge coordinates.
+  A full-width box spans 0 to the image width, including after a flip.
+  `copy_and_replace` checks for canvas size changes only when the original
+  pixels are already in memory. It never loads the source just to compare
+  sizes. If the sizes differ and the block supplies no mapping,
+  `perspective_transform` is null. Copies that preserve the same pixel
+  grid can still be combined even when the original mapping is unknown.
+- After Camera Calibration, resizing or warping a crop starts a new coordinate
+  system for oriented boxes. Detections Combine now returns the same box
+  positions in either input order when combining corrected predictions with
+  new detections on the warped image.
 
 ## `0.9.0`
 
@@ -108,6 +154,8 @@ Bundled execution engine: `1.21.0`.
 
 - `WorkflowImageData.numpy_image` is much faster for an image held as a tensor with more than one channel, which is what every block that reads pixels pays once per frame when `ENABLE_TENSOR_DATA_REPRESENTATION` is on. The tensor is now copied to host memory as it is and OpenCV interleaves the colour planes; before, numpy reversed the channels three bytes at a time. In a local measurement with a CPU tensor, a 1920x1920 frame converts in 0.2 ms instead of 7.3 ms. The returned array holds the same bytes as before and is still contiguous, writeable and independent of the tensor. Single-channel images already took a fast path and are unchanged.
 - Visualization blocks with a colour palette (Bounding Box, Label, Mask, Dot and the other blocks built on `ColorableVisualizationBlock`) resolve the palette once per `(color_palette, palette_size, custom_colors)` and keep it; the 64 most recently used combinations are kept. supervision builds `sv.ColorPalette.DEFAULT`, `ROBOFLOW` and `LEGACY` from hex strings on every access, the blocks read the attribute twice, and the tensor-native Bounding Box and Label blocks asked for the palette on every frame. The colours are unchanged. `getPalette` still returns a new palette object on every call, with its own list of colours; the `sv.Color` objects in that list are now shared between calls, so a caller must not modify one in place.
+- Bounding Box Visualization (`roboflow_core/bounding_box_visualization@v1`) paints square-cornered boxes on a CUDA image with one Triton kernel launch and one small table upload per frame, where it used about 25 torch operations. The pixels are the same, including where boxes overlap (the later box wins). On an NVIDIA L40S with a 1920×1920 frame the painter's host CPU time per frame falls from about 440 µs to about 60 µs at 10 boxes and from about 760 µs to about 170 µs at 300 boxes. The first frame with boxes compiles the kernel (about one second, once per process). The previous torch painter still draws rounded corners, images on other devices, frames with more than 1024 boxes or borders thicker than 64 pixels, and everything when Triton is not installed or the kernel cannot be compiled.
+- Label Visualization (`roboflow_core/label_visualization@v1`) pastes labels with square-cornered backgrounds (`border_radius` 0, the default) on a CUDA image with one Triton kernel launch and one small table upload per frame, where it used about ten torch operations. The pixels are the same, including where labels overlap (the later label wins). On an NVIDIA L40S with a 1920×1920 frame the paste's host CPU time per frame falls from about 180 µs to about 60 µs at 10 labels and from about 1.1 ms to about 0.7 ms at 300 labels; preparing the labels on the host, the larger part of the block's time, is unchanged. The first frame with labels compiles the kernel (about one second, once per process). The previous torch paste still handles rounded backgrounds, images on other devices, frames with more than 1024 labels, and everything when Triton is not installed or the kernel cannot be compiled.
 
 ## `0.6.0`
 
