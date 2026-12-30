@@ -455,13 +455,17 @@ def test_offset_merge_and_classes_replacement_on_whole_image_model_output(
             f"EXPECTED corner {corner} outside the merged box {merged['obb']}"
         )
     # the two boxes do not overlap, so the merged box holds both areas; it is
-    # the smallest rotated box, so it is not larger than the upright one
+    # the smallest rotated box, not the upright one: for these two boxes the
+    # rotated box is about 93 % of the upright one (94 % in the worst case
+    # within the reference tolerances), so an upright result fails the 0.98 bound
     merged_area = merged["obb"][2] * merged["obb"][3]
     assert merged_area >= sum(
         row["obb"][2] * row["obb"][3] for row in model_rows.values()
     )
     upright_extent = model_corners.max(axis=0) - model_corners.min(axis=0)
-    assert merged_area <= upright_extent[0] * upright_extent[1] + EXACT
+    assert merged_area <= 0.98 * upright_extent[0] * upright_extent[1], (
+        f"merged box {merged['obb']} is not smaller than the upright box"
+    )
 
     # Detections Classes Replacement v2: the fixed label replaces the class of
     # the forklift; box and front stay; the class table follows
@@ -542,6 +546,22 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
         ),
         abs=EXACT,
     ), "NMS keeps the more confident copy"
+    # the kept copy is a model box of the same run, unchanged: its geometry and
+    # front come from the copy with the higher confidence (either copy if the
+    # two confidences are equal)
+    copies = [whole_image_rows["forklift"], forklift_zone_rows["forklift"]]
+    top_confidence = max(copy["confidence"] for copy in copies)
+    winners = [
+        copy for copy in copies if copy["confidence"] >= top_confidence - EXACT
+    ]
+    assert any(
+        stitched_rows["forklift"]["obb"] == pytest.approx(winner["obb"], abs=EXACT)
+        and stitched_rows["forklift"]["heading"] is winner["heading"]
+        for winner in winners
+    ), (
+        f"stitched forklift {stitched_rows['forklift']['obb']} is not the "
+        f"more confident copy {[winner['obb'] for winner in winners]}"
+    )
 
     # Detections List Roll-Up v2: the scissor lift is found once and keeps its
     # box; the two forklift copies overlap and become one box around both,
@@ -560,6 +580,27 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
             assert _outside_distance(rolled_up_forklift["obb"], corner) <= 1e-3, (
                 f"forklift copy corner {corner} outside the rolled-up box"
             )
+    # Roll-Up v2 gives the smallest rotated box around the copies: a box on the
+    # axes of the first copy that holds all 8 corners is one candidate, so the
+    # smallest box is not larger (the 1e-3 relative margin is rounding only)
+    theta = whole_image_rows["forklift"]["obb"][4]
+    axes = np.array(
+        [[math.cos(theta), math.sin(theta)], [-math.sin(theta), math.cos(theta)]]
+    )
+    copy_corners = np.concatenate(
+        [
+            _corners(whole_image_rows["forklift"]["obb"]),
+            _corners(forklift_in_image),
+        ]
+    )
+    projected = copy_corners @ axes.T
+    candidate_extent = projected.max(axis=0) - projected.min(axis=0)
+    candidate_area = candidate_extent[0] * candidate_extent[1]
+    rolled_up_area = rolled_up_forklift["obb"][2] * rolled_up_forklift["obb"][3]
+    assert rolled_up_area <= candidate_area + 1e-3 * candidate_area, (
+        f"rolled-up forklift area {rolled_up_area} exceeds the box on the first "
+        f"copy's axes ({candidate_area})"
+    )
     assert rolled_up_forklift["confidence"] == pytest.approx(
         max(
             whole_image_rows["forklift"]["confidence"],
