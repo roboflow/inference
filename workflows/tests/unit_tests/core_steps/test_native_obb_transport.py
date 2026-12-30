@@ -4776,6 +4776,28 @@ def test_stitch_v1_block_of_crops_where_one_states_an_optional_value(
     assert_native_invariants(stitched)
 
 
+@pytest.mark.parametrize("empty", ["first", "second"])
+def test_stitch_v1_block_of_an_empty_crop_and_one_with_optional_values(
+    monkeypatch, empty
+):
+    # A crop without rows takes part in no merge: the rows of the other crop
+    # keep every value, also one that is stated in every row or in none.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
+    a, b = _two_json_inputs()
+    for row in a["predictions"]:
+        row.update(tracker_id=4, area_px=200.0, velocity=[4.0, 5.0])
+    valued, plain = deserialize_native_obb("a", a), deserialize_native_obb("b", b)
+    crops = (plain[:0], valued) if empty == "first" else (valued, plain[:0])
+
+    stitched = _stitch(*crops)
+
+    rows = serialise_native_obb(stitched)["predictions"]
+    assert [
+        (row.get("tracker_id"), row.get("area_px"), row.get("velocity")) for row in rows
+    ] == [(4, 200.0, [4.0, 5.0])] * 2
+    assert_native_invariants(stitched)
+
+
 @pytest.mark.parametrize("block", ["combine", "stitch", "consensus"])
 def test_upright_inputs_with_different_columns_are_refused_as_before(block):
     # The alignment is for oriented detections only. Ordinary detections keep
