@@ -6,12 +6,14 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import AsyncExitStack, aclosing
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import aiohttp
 import requests
+from yarl import URL
 
 from inference_sdk import cloud_streaming_types as types
 from inference_sdk.config import RF_API_BASE_URL
@@ -21,6 +23,13 @@ from inference_sdk.http.utils.executors import _get_thread_local_requests_sessio
 
 if TYPE_CHECKING:
     from inference_sdk.webrtc import WebcamSource
+
+
+class ResultsTransport(str, Enum):
+    """Delivery mode for Cloud Streaming predictions."""
+
+    WEBSOCKET = "websocket"
+    POLLING = "polling"
 
 
 class CloudStreamingError(HTTPClientError):
@@ -164,10 +173,22 @@ async def _request_async(
     return result
 
 
+class _Disconnected(CloudStreamingError):
+    """Retryable loss of a results connection without an HTTP response."""
+
+
+async def _reject_redirect(session, context, params):
+    # Never forward a results grant to a redirect target.
+    raise CloudStreamingError("Unexpected live results redirect", status_code=302)
+
+
 class _Feed:
     """Subscription and cursor state shared by blocking and async readers."""
 
-    def __init__(self, job_id: str, *, after: int | None):
+    def __init__(
+        self, job_id: str, *, after: int | None, transport: ResultsTransport | str
+    ):
+        self.transport = ResultsTransport(transport)
         if after is not None and after < 0:
             raise ValueError("after must be a nonnegative sequence")
 
@@ -201,7 +222,8 @@ class _Feed:
             self.cursor = None
 
         self.generation = generation
-        url = grant.get("pollUrl")
+        socket = self.transport is ResultsTransport.WEBSOCKET
+        url = grant.get("eventsUrl" if socket else "pollUrl")
         token = grant.get("accessToken")
         if not isinstance(url, str) or not isinstance(token, str) or not token:
             raise CloudStreamingError("Missing or invalid live results grant")
@@ -212,9 +234,10 @@ class _Feed:
             raise CloudStreamingError("Invalid live results URL") from None
 
         if (
-            target.scheme != "https"
+            target.scheme != ("wss" if socket else "https")
             or not target.hostname
             or target.username is not None
+            or target.fragment
         ):
             raise CloudStreamingError("Missing or invalid live results grant")
 
@@ -231,19 +254,101 @@ class _Feed:
         return {"cursor": self.cursor}
 
     def retry_delay(self, error: CloudStreamingError) -> int:
-        if error.status_code not in (401, 403, 404, 429, 502, 503, 504):
+        if not isinstance(error, _Disconnected) and error.status_code not in (
+            401,
+            403,
+            404,
+            429,
+            502,
+            503,
+            504,
+        ):
             raise error
 
         self.failures += 1
         if self.failures >= 5:
             raise CloudStreamingError(
-                f"Live results polling failed 5 consecutive times (HTTP {error.status_code}). "
+                f"Live results {self.transport.value} failed 5 consecutive times. "
                 "Check job status and access before resubscribing.",
                 status_code=error.status_code,
             ) from error
 
         delay = max(5 if error.status_code == 429 else 1, 2 ** (self.failures - 1))
         return delay
+
+    async def websocket(self, timeout: float) -> AsyncIterator[types.CloudEvent]:
+        """Read one grant. The caller subscribes again after every disconnect."""
+        try:
+            url = URL(self.url, encoded=True)
+            if self.cursor is not None:
+                url = url.update_query(after=self.cursor - 1)
+        except ValueError:
+            raise CloudStreamingError("Invalid live results URL") from None
+
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(_reject_redirect)
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=timeout), trace_configs=[trace]
+            ) as client, client.ws_connect(
+                url, headers={"Authorization": f"Bearer {self.token}"}, heartbeat=20
+            ) as ws:
+                opening = await ws.receive(timeout=timeout)
+                if opening.type != aiohttp.WSMsgType.TEXT:
+                    raise _Disconnected("Live results closed before handshake")
+                hello = opening.json()
+                if (
+                    not isinstance(hello, dict)
+                    or hello.get("type") != "hello"
+                    or hello.get("protocol") != 1
+                    or hello.get("jobId") != self.job_id
+                    or (
+                        self.generation is not None
+                        and hello.get("executionGeneration") != self.generation
+                    )
+                ):
+                    raise CloudStreamingError("Unexpected live results handshake")
+
+                async for message in ws:
+                    if message.type == aiohttp.WSMsgType.ERROR:
+                        raise _Disconnected("Live results interrupted")
+                    if message.type != aiohttp.WSMsgType.TEXT:
+                        raise CloudStreamingError("Expected a live results text frame")
+                    event = message.json()
+                    if not isinstance(event, dict):
+                        raise CloudStreamingError("Invalid live result")
+                    if event.get("type") == "end":
+                        return
+                    if (
+                        event.get("type") == "result"
+                        and isinstance(event.get("seq"), int)
+                        and isinstance(event.get("result"), dict)
+                    ):
+                        self.cursor = event["seq"] + 1
+                    elif (
+                        event.get("type") == "gap"
+                        and isinstance(event.get("fromSeq"), int)
+                        and isinstance(event.get("toSeq"), int)
+                    ):
+                        self.cursor = event["toSeq"] + 1
+                    else:
+                        raise CloudStreamingError("Invalid live result")
+                    self.failures = 0
+                    yield {
+                        **event,
+                        "jobId": self.job_id,
+                        "executionGeneration": self.generation,
+                    }
+                if ws.exception() is not None:
+                    raise _Disconnected("Live results interrupted")
+        except aiohttp.WSServerHandshakeError as exc:
+            raise CloudStreamingError(
+                "Live results handshake failed", status_code=exc.status
+            ) from None
+        except (aiohttp.ClientError, TimeoutError):
+            raise _Disconnected("Live results disconnected") from None
+        except (ValueError, TypeError):
+            raise CloudStreamingError("Invalid live results message") from None
 
     def consume(self, page: dict[str, Any]) -> Iterator[types.CloudEvent]:
         events = page.get("events")
@@ -326,10 +431,12 @@ class CloudStreamingClient:
         model_id: str | None = None,
         workflow_parameters: dict[str, Any] | None = None,
         video_output: str | None = None,
+        results_transport: ResultsTransport | str = ResultsTransport.WEBSOCKET,
     ) -> "CloudStreamingSession":
         """Prepare a metered, single-camera preview without opening the camera yet.
 
         Args:
+            results_transport (ResultsTransport | str): WebSocket (default) or HTTP polling.
             source (str | WebcamSource): Connected camera ID or local webcam.
             workflow (str | dict | None): Saved Workflow slug or inline specification.
             model_id (str | None): Model to run instead of a Workflow.
@@ -365,18 +472,28 @@ class CloudStreamingClient:
             if video_output is not None:
                 body["imageOutput"] = video_output
 
-        session = CloudStreamingSession(self, source=source, body=body)
+        session = CloudStreamingSession(
+            self,
+            source=source,
+            body=body,
+            results_transport=ResultsTransport(results_transport),
+        )
         return session
 
     def iter_live_results(
-        self, job_id: str, *, after: int | None = None
+        self,
+        job_id: str,
+        *,
+        after: int | None = None,
+        results_transport: ResultsTransport | str = ResultsTransport.WEBSOCKET,
     ) -> Iterator[types.CloudEvent]:
-        """Read finite result pages until the job ends or the caller stops.
+        """Read predictions until the job ends or the caller stops.
 
         Args:
             job_id (str): Job to follow, including replacement jobs.
             after (int | None): Last processed sequence in the current execution.
-                Omit to start with the processor's recent events.
+                Without a cursor, WebSocket starts live and polling includes recent results.
+            results_transport (ResultsTransport | str): WebSocket (default) or HTTP polling.
 
         Yields:
             dict: A result envelope with seq and result, or a gap envelope
@@ -384,15 +501,35 @@ class CloudStreamingClient:
                 include jobId and executionGeneration (None for older jobs).
 
         Raises:
-            CloudStreamingError: Subscription or polling failed. Five consecutive
-                rejected polls exhaust the retry budget.
+            CloudStreamingError: Subscription or result delivery failed.
             ValueError: The supplied sequence is negative.
 
         Notes:
             Closing this iterator leaves the job running. To stop a preview that
             you started with stream(), close its owning session.
         """
-        feed = _Feed(job_id, after=after)
+        feed = _Feed(job_id, after=after, transport=results_transport)
+        if feed.transport is ResultsTransport.WEBSOCKET:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise RuntimeError("Use iter_live_results_async inside an event loop")
+
+            with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+                reader = self.iter_live_results_async(
+                    job_id, after=after, results_transport=feed.transport
+                )
+                try:
+                    while True:
+                        event = runner.run(anext(reader, None))
+                        if event is None:
+                            return
+                        yield event
+                finally:
+                    runner.run(reader.aclose())
+
         while True:
             grant = self._subscribe_cloud_video_job_results(feed.job_id)
             delay = feed.accept(grant)
@@ -421,14 +558,19 @@ class CloudStreamingClient:
                 time.sleep(1)
 
     async def iter_live_results_async(
-        self, job_id: str, *, after: int | None = None
+        self,
+        job_id: str,
+        *,
+        after: int | None = None,
+        results_transport: ResultsTransport | str = ResultsTransport.WEBSOCKET,
     ) -> AsyncIterator[types.CloudEvent]:
-        """Read finite result pages until the job ends or the caller stops.
+        """Read predictions until the job ends or the caller stops.
 
         Args:
             job_id (str): Job to follow, including replacement jobs.
             after (int | None): Last processed sequence in the current execution.
-                Omit to start with the processor's recent events.
+                Without a cursor, WebSocket starts live and polling includes recent results.
+            results_transport (ResultsTransport | str): WebSocket (default) or HTTP polling.
 
         Yields:
             dict: A result envelope with seq and result, or a gap envelope
@@ -436,15 +578,14 @@ class CloudStreamingClient:
                 include jobId and executionGeneration (None for older jobs).
 
         Raises:
-            CloudStreamingError: Subscription or polling failed. Five consecutive
-                rejected polls exhaust the retry budget.
+            CloudStreamingError: Subscription or result delivery failed.
             ValueError: The supplied sequence is negative.
 
         Notes:
             Closing this iterator leaves the job running. To stop a preview that
             you started with stream(), close its owning session.
         """
-        feed = _Feed(job_id, after=after)
+        feed = _Feed(job_id, after=after, transport=results_transport)
         while True:
             grant = await self._subscribe_cloud_video_job_results_async(feed.job_id)
             delay = feed.accept(grant)
@@ -453,6 +594,17 @@ class CloudStreamingClient:
 
             if delay:
                 await asyncio.sleep(delay)
+                continue
+
+            if feed.transport is ResultsTransport.WEBSOCKET:
+                try:
+                    async with aclosing(feed.websocket(self._timeout)) as messages:
+                        async for event in messages:
+                            yield event
+                except CloudStreamingError as exc:
+                    await asyncio.sleep(feed.retry_delay(exc))
+                else:
+                    await asyncio.sleep(1)
                 continue
 
             while time.monotonic() < feed.refresh_at:
@@ -569,7 +721,9 @@ class CloudStreamingSession:
         *,
         source: "str | WebcamSource",
         body: types.CloudCreateJobRequest,
+        results_transport: ResultsTransport,
     ):
+        self._results_transport = results_transport
         if isinstance(source, str):
             _segment(source)
         else:
@@ -719,7 +873,11 @@ class CloudStreamingSession:
         await _until_first(*readers)
 
     async def _results(self, job_id: str) -> None:
-        async with aclosing(self._client.iter_live_results_async(job_id)) as reader:
+        async with aclosing(
+            self._client.iter_live_results_async(
+                job_id, results_transport=self._results_transport
+            )
+        ) as reader:
             async for event in reader:
                 if event["type"] == "gap":
                     continue

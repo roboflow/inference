@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from inference_sdk import CloudStreamingClient, CloudStreamingError
+from inference_sdk import CloudStreamingClient, CloudStreamingError, ResultsTransport
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def client():
     return sdk
 
 
-async def results(job_id):
+async def results(job_id, *, results_transport):
     yield {
         "type": "result",
         "jobId": job_id,
@@ -36,8 +36,16 @@ async def results(job_id):
     await asyncio.Future()
 
 
-def test_connected_camera(client):
-    session = client.stream("connected", workflow="detect")
+@pytest.mark.parametrize(
+    "options, transport",
+    [
+        ({}, ResultsTransport.WEBSOCKET),
+        ({"results_transport": "polling"}, ResultsTransport.POLLING),
+    ],
+)
+def test_connected_camera(client, options, transport):
+    client.iter_live_results_async = Mock(side_effect=results)
+    session = client.stream("connected", workflow="detect", **options)
     seen = []
 
     @session.on_data("objects")
@@ -47,6 +55,9 @@ def test_connected_camera(client):
 
     session.run()
     assert seen == [([1], 2)]
+    client.iter_live_results_async.assert_called_once_with(
+        "preview", results_transport=transport
+    )
     client._create_cloud_video_job_async.assert_awaited_once_with(
         "connected", {"workflowUrl": "detect", "autoSize": True, "purpose": "preview"}
     )

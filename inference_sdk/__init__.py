@@ -1,7 +1,11 @@
 import os
 import warnings
 
-from inference_sdk.cloud_streaming import CloudStreamingClient, CloudStreamingError
+from inference_sdk.cloud_streaming import (
+    CloudStreamingClient,
+    CloudStreamingError,
+    ResultsTransport,
+)
 from inference_sdk.config import (
     InferenceSDKDeprecationWarning,
     InferenceSDKGuidanceWarning,
