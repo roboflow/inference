@@ -448,7 +448,7 @@ def _upload(
     )
     arguments = dict(
         images=[_image()],
-        predictions=[predictions],
+        predictions=predictions if isinstance(predictions, list) else [predictions],
         target_project="project",
         usage_quota_name="quota",
         minutely_usage_limit=10,
@@ -668,6 +668,153 @@ def test_dataset_upload_in_the_background_rejects_before_scheduling(version) -> 
     assert client.mock_calls == []
 
 
+# The whole batch is checked before the first item of it is registered. The
+# second image is 800x300 px and does not fit in `_LIMIT`; the first one does.
+_WIDE = 2 * WIDTH
+_LIMIT = (512, 512)
+_SAMPLING_SKIP = {
+    "error_status": False,
+    "message": "Registration skipped due to sampling settings",
+}
+
+
+def _usage(cache: InMemoryWorkflowsCache):
+    active_learning = importlib.import_module(
+        f"{SINKS}.dataset_upload.active_learning"
+    )
+    return active_learning.get_current_strategy_limit_usage(
+        cache=cache,
+        workspace="workspace",
+        project="project",
+        strategy_name="quota",
+        limit_type=active_learning.StrategyLimitType.MINUTELY,
+    )
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("widths", [(WIDTH, _WIDE), (_WIDE, WIDTH)])
+@pytest.mark.parametrize("background", [False, True])
+def test_dataset_upload_rejects_the_batch_before_the_first_upload(
+    version, widths, background
+) -> None:
+    client, cache = _platform_client(), InMemoryWorkflowsCache()
+    executor = mock.MagicMock() if background else None
+    arguments = dict(
+        images=[_image(width=width) for width in widths],
+        cache=cache,
+        real_quota=True,
+        max_image_size=_LIMIT,
+        thread_pool_executor=executor,
+        fire_and_forget=background,
+    )
+
+    if not TENSOR:
+        result = _upload(version, [_oriented(), _oriented()], client, **arguments)
+        if background:
+            assert executor.submit.call_count == 2
+        else:
+            assert result == 2 * _REGISTERED
+        return
+
+    with pytest.raises(RuntimeInputError, match="oriented detections"):
+        _upload(version, [_oriented(), _oriented()], client, **arguments)
+
+    assert client.register_image_at_roboflow.call_count == 0
+    assert client.annotate_image_at_roboflow.call_count == 0
+    assert executor is None or executor.submit.call_count == 0
+    # No credit of the usage quota stays taken.
+    assert not _usage(cache)
+
+
+def test_dataset_upload_v2_samples_each_item_of_a_checked_batch_once() -> None:
+    client = _platform_client()
+    module = _module("dataset_upload.v2")
+
+    # The draws: 0.0 keeps the image that fits, 0.99 drops the wide one.
+    with mock.patch.object(module.random, "random", side_effect=[0.0, 0.99]) as draw:
+        result = _upload(
+            "v2",
+            [_oriented(), _oriented()],
+            client,
+            images=[_image(), _image(width=_WIDE)],
+            real_quota=True,
+            max_image_size=_LIMIT,
+            data_percentage=50.0,
+        )
+
+    assert result == [_REGISTERED[0], _SAMPLING_SKIP]
+    assert draw.call_count == 2
+    assert client.register_image_at_roboflow.call_count == 1
+
+
+@_tensor_only
+def test_dataset_upload_v2_rejects_the_batch_for_a_sampled_item() -> None:
+    client = _platform_client()
+    module = _module("dataset_upload.v2")
+
+    with mock.patch.object(module.random, "random", side_effect=[0.0, 0.0]):
+        with pytest.raises(RuntimeInputError, match="oriented detections"):
+            _upload(
+                "v2",
+                [_oriented(), _oriented()],
+                client,
+                images=[_image(), _image(width=_WIDE)],
+                real_quota=True,
+                max_image_size=_LIMIT,
+                data_percentage=50.0,
+            )
+
+    assert client.register_image_at_roboflow.call_count == 0
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_does_not_reject_a_batch_item_the_quota_skips(version) -> None:
+    client, cache = _platform_client(), InMemoryWorkflowsCache()
+
+    result = _upload(
+        version,
+        [_oriented(), _oriented()],
+        client,
+        images=[_image(), _image(width=_WIDE)],
+        cache=cache,
+        real_quota=True,
+        max_image_size=_LIMIT,
+        minutely_usage_limit=1,
+    )
+
+    # The only credit goes to the first image, as without the batch check.
+    assert result == _REGISTERED + _QUOTA_SKIP
+    assert client.register_image_at_roboflow.call_count == 1
+    assert _usage(cache) == 1
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_of_an_upright_batch_does_not_touch_the_quota_early(
+    version,
+) -> None:
+    client = _platform_client()
+    implementation = _module("dataset_upload.v1")
+    order = mock.MagicMock()
+    order.attach_mock(client.register_image_at_roboflow, "register")
+
+    with mock.patch.object(
+        implementation, "use_credit_of_matching_strategy", return_value="quota"
+    ) as take, mock.patch.object(implementation, "return_strategy_credit"):
+        order.attach_mock(take, "take")
+        result = _upload(
+            version,
+            [_upright(), _upright()],
+            client,
+            images=[_image(), _image(width=_WIDE)],
+            real_quota=True,
+            max_image_size=_LIMIT,
+        )
+
+    assert result == 2 * _REGISTERED
+    # One credit per item, taken right before that item is registered.
+    assert [call[0] for call in order.mock_calls] == 2 * ["take", "register"]
+
+
 def _upload_step(version: str, max_image_size: tuple) -> dict:
     return {
         "type": f"roboflow_core/roboflow_dataset_upload@{version}",
@@ -708,6 +855,55 @@ def test_workflow_with_a_downscaled_image_and_oriented_detections(version) -> No
     assert _run_workflow(steps, client) == _REGISTERED[0]
     [row] = _annotation(client)["predictions"]
     assert row["obb"] == pytest.approx(HALVED_OBB)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("widths", [(WIDTH, _WIDE), (_WIDE, WIDTH)])
+def test_workflow_rejects_the_batch_before_the_first_upload(version, widths) -> None:
+    client = _platform_client()
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {
+                    "type": "WorkflowBatchInput",
+                    "name": "predictions",
+                    "kind": ["oriented_object_detection_prediction"],
+                },
+            ],
+            "steps": [
+                dict(_FILTER, predictions="$inputs.predictions"),
+                _upload_step(version, _LIMIT),
+            ],
+            "outputs": [
+                {"type": "JsonField", "name": "sink", "selector": "$steps.upload.*"}
+            ],
+        },
+        init_parameters={
+            "workflows_core.api_key": "key",
+            "workflows_core.platform_client": client,
+            "workflows_core.cache": InMemoryWorkflowsCache(),
+        },
+    )
+    parameters = {
+        "image": [np.zeros((HEIGHT, width, 3), dtype=np.uint8) for width in widths],
+        "predictions": [_response(), _response()],
+    }
+
+    try:
+        if TENSOR:
+            with pytest.raises(RuntimeInputError, match="oriented detections"):
+                engine.run(runtime_parameters=parameters)
+            assert client.register_image_at_roboflow.call_count == 0
+            assert client.annotate_image_at_roboflow.call_count == 0
+            return
+        result = engine.run(runtime_parameters=parameters, serialize_results=True)
+    finally:
+        engine.close()
+
+    assert [item["sink"] for item in result] == 2 * _REGISTERED
+    assert client.register_image_at_roboflow.call_count == 2
 
 
 # --------------------------------------------------------------------------
