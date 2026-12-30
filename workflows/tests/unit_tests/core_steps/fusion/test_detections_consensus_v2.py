@@ -1409,6 +1409,174 @@ def test_mixed_batch_routes_each_image_on_its_own() -> None:
     assert row["detection_id"] == "forklift-a"
 
 
+# The image frame of an ordinary source against that of the oriented sources.
+# An ordinary detection states offsets and sizes and never a transform: per row
+# in NumPy mode, per image in tensor mode.
+_ORDINARY_FRAME_KEYS = (
+    IMAGE_DIMENSIONS_KEY,
+    PARENT_COORDINATES_KEY,
+    PARENT_DIMENSIONS_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
+)
+
+
+def _with_frame(detections, **frame):
+    """Copy ordinary detections with other frame fields; ``None`` removes one."""
+    if TENSOR:
+        image_metadata = dict(detections.image_metadata)
+        for key, value in frame.items():
+            image_metadata.pop(key, None)
+            if value is not None:
+                image_metadata[key] = value
+        return replace(detections, image_metadata=image_metadata)
+    result = deepcopy(detections)
+    for key, value in frame.items():
+        result.data.pop(key, None)
+        if value is not None:
+            result.data[key] = np.array([value] * len(result)).reshape(len(result), 2)
+    return result
+
+
+def _oriented_on(image: WorkflowImageData, *rows):
+    """Build what the Oriented Object Detection Model block emits for an image."""
+    height, width = image.get_height_and_width()
+    response = _response(rows)
+    response["image"] = {"width": width, "height": height}
+    detections = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(response), image
+    )
+    return native_obb_to_tensor(detections) if TENSOR else detections
+
+
+def _ordinary_on(image: WorkflowImageData, *rows):
+    """Build ordinary detections with the frame a model block states for an image."""
+    parent = image.parent_metadata.origin_coordinates
+    root = image.workflow_root_ancestor_metadata.origin_coordinates
+    return _with_frame(
+        _upright(*rows, image_hw=image.get_height_and_width()),
+        **{
+            PARENT_COORDINATES_KEY: [parent.left_top_x, parent.left_top_y],
+            PARENT_DIMENSIONS_KEY: [parent.origin_height, parent.origin_width],
+            ROOT_PARENT_COORDINATES_KEY: [root.left_top_x, root.left_top_y],
+            ROOT_PARENT_DIMENSIONS_KEY: [root.origin_height, root.origin_width],
+        },
+    )
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        (IMAGE_DIMENSIONS_KEY, [HEIGHT, WIDTH + 40]),
+        (PARENT_COORDINATES_KEY, [40, 0]),
+        (PARENT_DIMENSIONS_KEY, [HEIGHT, WIDTH + 40]),
+        (ROOT_PARENT_COORDINATES_KEY, [40, 0]),
+        (ROOT_PARENT_DIMENSIONS_KEY, [HEIGHT, WIDTH + 40]),
+    ],
+)
+def test_mixed_sources_in_different_image_frames_raise_input_error(
+    key: str, value: list, oriented_first: bool
+) -> None:
+    # The two boxes have equal local coordinates, but the ordinary detection
+    # states another frame: a view moved by 40 px, or an image of another size.
+    sources = [_oriented(TILTED), _with_frame(_upright(BOUNDS_ROW), **{key: value})]
+    if not oriented_first:
+        sources.reverse()
+
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
+        _run(v2, sources)
+
+
+def test_mixed_sources_with_an_ordinary_source_that_states_no_frame() -> None:
+    # Missing information is not a mismatch: nothing is compared.
+    stateless = _with_frame(
+        _upright(BOUNDS_ROW), **{key: None for key in _ORDINARY_FRAME_KEYS}
+    )
+
+    for sources in ([_oriented(TILTED), stateless], [stateless, _oriented(TILTED)]):
+        [row] = _rows(_run(v2, sources)["predictions"])
+        assert row["detection_id"] == "forklift-a"
+
+
+def test_mixed_sources_with_an_ordinary_source_without_rows_in_another_frame() -> None:
+    # An ordinary source states its frame per row in NumPy mode: without rows
+    # it states nothing, and the tensor block follows.
+    empty = _with_frame(_upright(), **{ROOT_PARENT_COORDINATES_KEY: [40, 0]})
+
+    result = _run(v2, [_oriented(TILTED), empty], required_votes=1)
+
+    [row] = _rows(result["predictions"])
+    assert row["detection_id"] == "forklift-a"
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize(
+    "transform, scale",
+    [
+        ((-1.0, 0.0, WIDTH, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 1),
+        ((2.0, 0.0, 0.5, 0.0, 2.0, 0.5, 0.0, 0.0, 1.0), 2),
+    ],
+)
+def test_mixed_sources_on_one_warped_image_are_matched(
+    transform: tuple, scale: int, oriented_first: bool
+) -> None:
+    # One image, flipped or resized by Image Preprocessing (the same holds for
+    # Perspective Correction): the block gives its output image a transform.
+    # The oriented prediction made on it states that transform, and its root
+    # fields describe the new canvas. The ordinary prediction made on the same
+    # image states the root fields of the source image and has no transform to
+    # state. The two differ in what they state, not in their frame.
+    source = _image()
+    # A block that ran on the source image has read its lineage, which fixes
+    # the parent and root sizes to those of the source image.
+    _ = (source.parent_metadata, source.workflow_root_ancestor_metadata)
+    height, width = HEIGHT * scale, WIDTH * scale
+    warped = WorkflowImageData.copy_and_replace(
+        source,
+        numpy_image=np.zeros((height, width, 3), dtype=np.uint8),
+        perspective_transform=transform,
+    )
+    oriented, ordinary = _oriented_on(warped, TILTED), _ordinary_on(warped, BOUNDS_ROW)
+    assert "perspective_transform" in _header(oriented)
+    assert _header(oriented)[ROOT_PARENT_DIMENSIONS_KEY] == [height, width]
+    sources = [oriented, ordinary] if oriented_first else [ordinary, oriented]
+
+    [row] = _rows(_run(v2, sources)["predictions"])
+
+    assert row["detection_id"] == "forklift-a"
+    assert row["confidence"] == pytest.approx(0.925)
+
+
+def test_mixed_sources_on_a_warped_image_with_different_parent_offsets() -> None:
+    # No block rewrites the parent fields, so they are compared even when the
+    # oriented source states a transform.
+    warped = WorkflowImageData.copy_and_replace(
+        _image(),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+        perspective_transform=(-1.0, 0.0, WIDTH, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+    )
+    moved = _with_frame(
+        _ordinary_on(warped, BOUNDS_ROW), **{PARENT_COORDINATES_KEY: [40, 0]}
+    )
+
+    with pytest.raises(RuntimeInputError, match="same image coordinate system"):
+        _run(v2, [_oriented_on(warped, TILTED), moved])
+
+
+def test_mixed_sources_with_different_parent_ids_raise_as_in_v1() -> None:
+    other = _upright(BOUNDS_ROW)
+    if TENSOR:
+        other = replace(
+            other, image_metadata={**other.image_metadata, PARENT_ID_KEY: "other"}
+        )
+    else:
+        other.data[PARENT_ID_KEY] = np.array(["other"])
+
+    with pytest.raises(ValueError, match="Missmatch in predictions"):
+        _run(v2, [_oriented(TILTED), other])
+
+
 # --------------------------------------------------------------------------
 # T4: inside a workflow, through the Execution Engine
 # --------------------------------------------------------------------------
@@ -1654,6 +1822,49 @@ def test_workflow_with_oriented_inputs_in_different_image_frames() -> None:
         _run_workflow(
             workflow, {"first": [_oriented_payload(TILTED)], "second": [moved]}
         )
+
+
+def _oriented_payload_at(offset_x: int, *rows) -> dict:
+    """An oriented input that states its frame as the ordinary input does."""
+    payload = _oriented_payload(*rows)
+    origin = {"offset_x": offset_x, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
+    for prediction in payload["predictions"]:
+        prediction.update(
+            parent_origin=dict(origin),
+            root_parent_id="image",
+            root_parent_origin=dict(origin),
+        )
+    return payload
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize("offset_x, expected_present", [(0, True), (40, None)])
+def test_workflow_with_oriented_and_ordinary_inputs_in_different_image_frames(
+    offset_x: int, expected_present: Optional[bool], oriented_first: bool
+) -> None:
+    # Both inputs hold the same local box. The ordinary one states an offset of
+    # 0 px in the image, the oriented one an offset of `offset_x` px.
+    inputs = {
+        "oriented": [_oriented_payload_at(offset_x, TILTED)],
+        "ordinary": [_upright_payload(BOUNDS_ROW)],
+    }
+    kinds = {
+        "oriented": "oriented_object_detection_prediction",
+        "ordinary": "object_detection_prediction",
+    }
+    if not oriented_first:
+        kinds = dict(reversed(list(kinds.items())))
+    workflow = _consensus_on_inputs("v2", kinds)
+
+    if expected_present is None:
+        with pytest.raises(RuntimeInputError, match="same image coordinate system"):
+            _run_workflow(workflow, inputs)
+        return
+    result = _run_workflow(workflow, inputs)
+
+    assert result["object_present"] is expected_present
+    [prediction] = result["predictions"]["predictions"]
+    assert prediction["detection_id"] == "forklift-a"
 
 
 def test_workflow_with_ordinary_inputs_gives_the_result_of_v1() -> None:

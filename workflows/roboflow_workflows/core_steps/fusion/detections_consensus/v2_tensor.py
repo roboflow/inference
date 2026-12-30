@@ -52,6 +52,7 @@ from roboflow_workflows.execution_engine.constants import (
     PARENT_COORDINATES_KEY,
     PARENT_DIMENSIONS_KEY,
     PARENT_ID_KEY,
+    PERSPECTIVE_TRANSFORM_KEY,
     PREDICTION_TYPE_KEY,
     ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
@@ -1291,6 +1292,9 @@ def agree_on_oriented_consensus_for_all_detections_sources(
     parent_id = get_parent_id_of_detections_from_sources(
         detections_from_sources=detections_from_sources,
     )
+    verify_image_frame_of_ordinary_sources(
+        detections_from_sources=detections_from_sources, header=header
+    )
     detections_from_sources = filter_predictions_by_class_names_of_rows(
         predictions=detections_from_sources,
         classes_to_consider=classes_to_consider,
@@ -1436,6 +1440,45 @@ def get_header_of_oriented_consensus(
             inner_error=error,
         ) from error
     return carrier.image_metadata or {}
+
+
+def verify_image_frame_of_ordinary_sources(
+    detections_from_sources: List[TensorNativeDetections], header: dict
+) -> None:
+    # An ordinary detection states less about its image frame than an oriented
+    # one: offsets and sizes per image, never a transform. The fields it states
+    # are compared with the header of the oriented sources. A field that one
+    # of the two lacks is not compared: missing information is no mismatch.
+    # A source without rows is not compared either: the NumPy block reads these
+    # fields from the rows.
+    # A block that moves pixels (Perspective Correction, Image Preprocessing)
+    # writes a transform to the oriented header, and the image size and the
+    # root fields of that header then describe the new canvas. Ordinary
+    # detections keep the values of the source image there, so only the parent
+    # fields, which no block rewrites, are compared with such a header.
+    keys = [PARENT_COORDINATES_KEY, PARENT_DIMENSIONS_KEY]
+    if PERSPECTIVE_TRANSFORM_KEY not in header:
+        keys += [
+            IMAGE_DIMENSIONS_KEY,
+            ROOT_PARENT_COORDINATES_KEY,
+            ROOT_PARENT_DIMENSIONS_KEY,
+        ]
+    for detections in detections_from_sources:
+        if is_native_obb(detections) or len(detections) == 0:
+            continue
+        image_metadata = detections.image_metadata or {}
+        for key in keys:
+            if header.get(key) is None or image_metadata.get(key) is None:
+                continue
+            stated = np.asarray(image_metadata[key], dtype=np.float64).reshape(-1)
+            expected = np.asarray(header[key], dtype=np.float64).reshape(-1)
+            if stated.shape != expected.shape or np.any(stated != expected):
+                raise RuntimeInputError(
+                    public_message="Cannot agree on consensus: ordinary detections "
+                    "and oriented detections must use the same image coordinate "
+                    f"system. They state different `{key}`.",
+                    context="workflow_execution | step_execution",
+                )
 
 
 def get_image_metadata_of_oriented_consensus(
