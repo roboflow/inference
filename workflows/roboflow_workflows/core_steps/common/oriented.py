@@ -1087,17 +1087,26 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     Class ids: one class id must not come to stand for more class names than
     it did before the call. The tensor header keeps one name per class id
     (``class_names``), so two names on one id make the header contradict the
-    rows. The call therefore raises ``ValueError`` when
+    rows. The rule is stated per class id, on the values, and is the same in
+    both representations. A class id is *kept* when the rows that hold it after
+    the call are exactly the rows that held it before the call. With
+    ``new_class_ids`` omitted every class id is kept. The call raises
+    ``ValueError`` when
 
-    * ``new_class_ids`` is omitted and the rows of one class id get more
-      different names than they had (one class is split into two), or
-    * ``new_class_ids`` is given and gives one class id to two different names.
+    * a kept class id gets more different names than it had (one class is
+      split into two), or
+    * any other class id (one that gained or lost rows, or a new one) gets more
+      than one name.
 
     A caller that splits a class passes ``new_class_ids`` with a distinct id per
     name. A carrier that already holds several names on one class id (two
     combined models can produce one) keeps working while the call does not add
-    another name to that id and leaves the ids alone. The rule is the same in
-    both representations.
+    another name to that id and leaves the rows of that id alone.
+
+    ``new_class_ids`` that equal the stored class ids row for row change
+    nothing: the call then behaves exactly as if ``new_class_ids`` were omitted
+    (same result, same errors, the stored ``class_id`` and the host mirror are
+    kept).
 
     In tensor mode the per-row ``class_name`` entries are rewritten. A row that
     also holds a ``class`` entry (the per-row class name override that Track
@@ -1112,18 +1121,27 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     2. remove the ids that rows held before the call and no row holds after it;
     3. for every id that rows hold after the call, set its name:
 
-       a. class ids are kept and some row with that id had the name the map
-          selected before the call: the new name of the first such row;
-       b. class ids are kept, the map has an entry for that id and no row with
-          that id changes its name: the entry stays as it is;
-       c. otherwise: the new name of the first row with that id.
+       a. the id is kept (see above) and some row with that id had the name
+          the map selected before the call: the new name of the first such row;
+       b. the id is kept, the map has an entry for that id and no row with that
+          id changes its name: the entry stays as it is;
+       c. otherwise (the id is not kept, or neither a nor b applies): the new
+          name of the first row with that id.
 
     So a relabel that changes no name and no class id returns an identical map,
-    entries of ids that no row holds included. On a carrier with two names on
-    one id (two combined models can produce one), renaming the class the map
-    selected renames the entry, and renaming the other class leaves it alone.
-    When ``new_class_ids`` is given, the per-box host mirror is dropped. The
-    input is not modified.
+    entries of ids that no row holds included, whether the unchanged ids are
+    passed or omitted. When only some ids change, the entries of the kept ids
+    follow rules a and b. On a carrier with two names on one id (two combined
+    models can produce one), renaming the class the map selected renames the
+    entry, and renaming the other class leaves it alone.
+
+    The ``class_id`` tensor: when at least one class id changes, a new tensor
+    is built on the device of the old one. It keeps the dtype of the old one
+    when that dtype stores every new id exactly; otherwise it is ``int64`` (an
+    id of -1 on a ``uint8`` carrier, an id of 300 on an ``int8`` carrier), so a
+    stored id always equals the id that was passed and the key of the header
+    map. The NumPy carrier gets an ``int64`` array. In both modes the per-box
+    host mirror is dropped when a class id changes. The input is not modified.
 
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
     tensor mode the header and every per-row NumPy array, list and dict are
@@ -1135,8 +1153,13 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     Args:
         detections: Native oriented detections in either representation.
         new_names: One class name per row, in row order.
-        new_class_ids: Optional class id per row. Class ids are kept when
-            omitted.
+        new_class_ids: Optional class id per row; a sequence, an array or a
+            tensor. Class ids are kept when omitted. Every value must be a
+            whole number within the ``int64`` range: a Python or NumPy integer,
+            or a finite float without a fractional part (``1.0`` is stored as
+            1). A boolean is not a number here. Values are checked before any
+            conversion, so no id is changed silently (``1.9`` is never stored
+            as 1).
 
     Returns:
         A new carrier of the same type.
@@ -1144,20 +1167,27 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     Raises:
         RuntimeInputError: If the new names give one class two different
             ``heading`` values.
-        ValueError: If the lengths do not match the rows, if one class id would
-            stand for more class names than before (see above), or if the
-            carrier lacks class names, headings or the ``class_heading`` table.
+        ValueError: If the lengths do not match the rows, if a value of
+            ``new_class_ids`` is not a whole number within the ``int64`` range
+            (``1.9``, NaN, infinity, ``None``, a string, a boolean; the message
+            names the value and is the same in both modes), if one class id
+            would stand for more class names than before (see above), or if
+            the carrier lacks class names, headings or the ``class_heading``
+            table.
     """
     count = len(detections)
     new_names = [str(name) for name in new_names]
     if len(new_names) != count:
         raise ValueError(f"Expected {count} class names; got {len(new_names)}.")
     if new_class_ids is not None:
-        new_class_ids = [int(value) for value in new_class_ids]
+        new_class_ids = _whole_class_ids(new_class_ids)
         if len(new_class_ids) != count:
             raise ValueError(f"Expected {count} class ids; got {len(new_class_ids)}.")
     old_names, headings, class_ids, header = _native_rows(detections)
     old_class_ids = class_ids
+    if new_class_ids == old_class_ids:
+        # Restating the stored ids is the same request as omitting them.
+        new_class_ids = None
     if not isinstance(header.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
     names_before, names_after = {}, {}
@@ -1166,9 +1196,10 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     ):
         names_before.setdefault(old_id, set()).add(old)
         names_after.setdefault(new_id, set()).add(new)
+    kept_ids = _kept_class_ids(old_class_ids, new_class_ids or class_ids)
     for class_id, names in names_after.items():
-        # Supplied ids must be unambiguous. Kept ids may hold what they held.
-        allowed = 1 if new_class_ids is not None else len(names_before[class_id])
+        # A kept id may hold what it held. Any other id must be unambiguous.
+        allowed = len(names_before[class_id]) if class_id in kept_ids else 1
         if len(names) > allowed:
             raise ValueError(
                 f"Class id {class_id} would stand for {len(names)} class names "
@@ -1223,19 +1254,79 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         old_names=old_names,
         class_ids=class_ids,
         new_names=new_names,
-        ids_kept=new_class_ids is None,
+        kept_ids=kept_ids,
     )
     tensor_class_id = detections.class_id
     if new_class_ids is not None:
-        tensor_class_id = torch.as_tensor(
-            class_ids, dtype=tensor_class_id.dtype, device=tensor_class_id.device
-        )
+        exact = torch.tensor(class_ids, dtype=torch.int64)
+        dtype = tensor_class_id.dtype
+        # A dtype that cannot hold an id would store another id (-1 as 255).
+        if not bool((exact.to(dtype).to(torch.int64) == exact).all()):
+            dtype = torch.int64
+        tensor_class_id = exact.to(dtype=dtype, device=tensor_class_id.device)
     return replace(
         detections,
         class_id=tensor_class_id,
         image_metadata=image_metadata,
         bboxes_metadata=entries,
     )
+
+
+_INT64_LIMITS = (-(2**63), 2**63 - 1)
+
+
+def _whole_class_ids(values) -> list:
+    """Read class ids as Python integers; reject what is not a whole number.
+
+    Nothing is converted before it is checked: ``int(1.9)`` would be 1, and a
+    tensor of another dtype would store another id.
+    """
+    if hasattr(values, "tolist"):
+        # An array or a tensor: read its values as Python numbers.
+        values = values.tolist()
+    try:
+        values = list(values)
+    except TypeError:
+        raise ValueError(
+            f"`new_class_ids` must hold one class id per row; got {values!r}."
+        ) from None
+    result = []
+    for value in values:
+        number = value
+        if hasattr(number, "item") and not isinstance(number, (str, bytes)):
+            # A NumPy scalar or a tensor with one element.
+            try:
+                number = number.item()
+            except (TypeError, ValueError, RuntimeError):
+                number = None
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            whole = False
+        elif isinstance(number, float):
+            whole = math.isfinite(number) and number == math.floor(number)
+        else:
+            whole = True
+        if not whole or not _INT64_LIMITS[0] <= number <= _INT64_LIMITS[1]:
+            shown = value if number is None else number
+            raise ValueError(
+                f"Class id {shown!r} is not a whole number within the int64 "
+                "range. `new_class_ids` takes integers and floats without a "
+                "fractional part."
+            )
+        result.append(int(number))
+    return result
+
+
+def _kept_class_ids(old_class_ids: list, class_ids: list) -> set:
+    """Return the class ids whose rows are exactly the rows they had."""
+    rows_before, rows_after = {}, {}
+    for index, (old_id, new_id) in enumerate(zip(old_class_ids, class_ids)):
+        rows_before.setdefault(old_id, []).append(index)
+        rows_after.setdefault(new_id, []).append(index)
+    return {
+        class_id
+        for class_id, rows in rows_after.items()
+        if rows_before.get(class_id) == rows
+    }
 
 
 def _relabelled_class_names(
@@ -1245,7 +1336,7 @@ def _relabelled_class_names(
     old_names: list,
     class_ids: list,
     new_names: list,
-    ids_kept: bool,
+    kept_ids: set,
 ) -> dict:
     """Update a tensor header ``class_names`` map; see ``relabel_native``."""
     result = dict(class_names)
@@ -1256,7 +1347,7 @@ def _relabelled_class_names(
         rows_of.setdefault(class_id, []).append(index)
     for class_id, rows in rows_of.items():
         chosen = rows[0]
-        if ids_kept and class_id in class_names:
+        if class_id in kept_ids and class_id in class_names:
             selected = str(class_names[class_id])
             had_selected = [index for index in rows if old_names[index] == selected]
             if had_selected:
@@ -1308,8 +1399,13 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
           ids than rows, is reported;
     4. ``xyxy`` equals the upright bounds of the corners, within ``atol`` pixels;
     5. every row's ``heading`` equals ``class_heading`` of its class;
-    6. in tensor mode, a per-box host mirror of ``xyxy``, when present, equals
-       ``xyxy`` within ``atol``;
+    6. in tensor mode, every per-box host mirror value a row holds equals the
+       tensor it mirrors (the visualization blocks read the mirror instead of
+       the tensors when every row has all three values): ``_host_xyxy`` equals
+       ``xyxy`` within ``atol``, ``_host_class_id`` equals the class id
+       exactly, and ``_host_confidence`` equals the confidence within 1e-6 (the
+       mirror is a ``float32`` value). A mirror value that cannot be read is
+       reported;
     7. the carrier can leave the workflow and come back.
        ``serialise_native_obb`` accepts it, and the payload it returns passes
        three more steps, each reported on its own:
@@ -1340,7 +1436,7 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
 
     Args:
         detections: A block output in either representation.
-        atol: Tolerance in pixels for rules 4 and 6.
+        atol: Tolerance in pixels for rule 4 and for the bounds in rule 6.
 
     Raises:
         AssertionError: Listing every broken rule, also for a malformed
@@ -1640,19 +1736,35 @@ def _collect_native_row_problems(
                     f"of '{name}' is {class_heading[name]}"
                 )
 
-    if not is_sv and xyxy is not None:
-        from roboflow_workflows.core_steps.common.tensor_native import HOST_XYXY_KEY
+    if not is_sv:
+        from roboflow_workflows.core_steps.common.tensor_native import (
+            HOST_CLASS_ID_KEY,
+            HOST_CONFIDENCE_KEY,
+            HOST_XYXY_KEY,
+        )
 
+        # (mirror key, name, mirrored values, shape of one value, tolerance).
+        # Values that could not be read were reported above and are skipped.
+        mirrored = (
+            (HOST_XYXY_KEY, "xyxy", xyxy, (4,), atol),
+            (HOST_CLASS_ID_KEY, "class_id", class_id, (), 0.0),
+            (HOST_CONFIDENCE_KEY, "confidence", confidence, (), 1e-6),
+        )
         for index, entry in enumerate(entries[:count]):
-            if not isinstance(entry, dict) or HOST_XYXY_KEY not in entry:
+            if not isinstance(entry, dict):
                 continue
-            try:
-                mirror = _host_float64(entry[HOST_XYXY_KEY]).reshape(4)
-            except (TypeError, ValueError):
-                problems.append(f"row {index}: host mirror of `xyxy` cannot be read")
-                continue
-            if not np.allclose(mirror, xyxy[index], rtol=0.0, atol=atol):
-                problems.append(f"row {index}: stale host mirror of `xyxy`")
+            for key, name, values, shape, tolerance in mirrored:
+                if key not in entry or values is None or len(values) != count:
+                    continue
+                try:
+                    mirror = _host_float64(entry[key]).reshape(shape)
+                except (TypeError, ValueError, RuntimeError):
+                    problems.append(
+                        f"row {index}: host mirror of `{name}` cannot be read"
+                    )
+                    continue
+                if not np.allclose(mirror, values[index], rtol=0.0, atol=tolerance):
+                    problems.append(f"row {index}: stale host mirror of `{name}`")
 
 
 def _collect_detection_id_problems(identity, index: int, problems: list) -> None:

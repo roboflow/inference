@@ -42,6 +42,7 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_CONFIDENCE_KEY,
     HOST_MIRROR_KEYS,
     HOST_XYXY_KEY,
+    read_host_mirror,
     take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
@@ -138,6 +139,62 @@ def class_ids(detections) -> list:
     if not isinstance(detections, sv.Detections):
         values = values.detach().cpu().numpy()
     return [int(value) for value in values]
+
+
+def same_value(first, second) -> bool:
+    """Compare two carrier values of any depth, dtypes and types included."""
+    if isinstance(first, dict):
+        return (
+            isinstance(second, dict)
+            and first.keys() == second.keys()
+            and all(same_value(first[key], second[key]) for key in first)
+        )
+    if isinstance(first, (list, tuple)):
+        return (
+            type(first) is type(second)
+            and len(first) == len(second)
+            and all(same_value(a, b) for a, b in zip(first, second))
+        )
+    if isinstance(first, torch.Tensor):
+        return (
+            isinstance(second, torch.Tensor)
+            and first.dtype == second.dtype
+            and first.device == second.device
+            and torch.equal(first, second)
+        )
+    if isinstance(first, np.ndarray):
+        return (
+            isinstance(second, np.ndarray)
+            and first.dtype == second.dtype
+            and np.array_equal(first, second)
+        )
+    return type(first) is type(second) and first == second
+
+
+def assert_same_carrier(first, second) -> None:
+    """Both carriers hold the same values in every field, host mirror included."""
+    assert type(first) is type(second)
+    for field in ("xyxy", "confidence", "class_id"):
+        assert same_value(getattr(first, field), getattr(second, field)), field
+    if isinstance(first, sv.Detections):
+        assert same_value(dict(first.data), dict(second.data))
+        assert same_value(first.metadata, second.metadata)
+    else:
+        assert same_value(first.bboxes_metadata, second.bboxes_metadata)
+        assert same_value(first.image_metadata, second.image_metadata)
+
+
+def with_class_id_dtype(detections, dtype: str):
+    """Store the class ids of a carrier in another dtype, as a model could."""
+    if isinstance(detections, sv.Detections):
+        detections.class_id = detections.class_id.astype(getattr(np, dtype))
+    else:
+        detections.class_id = detections.class_id.to(getattr(torch, dtype))
+    return detections
+
+
+def class_id_dtype(detections) -> str:
+    return str(detections.class_id.dtype).replace("torch.", "")
 
 
 def rows(detections) -> list:
@@ -899,14 +956,19 @@ def test_relabel_native_builds_class_names_when_the_header_has_none() -> None:
     assert "class_names" not in detections.image_metadata
 
 
-def test_relabel_native_rejects_new_ids_for_names_that_shared_a_class_id(
+def test_relabel_native_rejects_a_new_id_for_names_that_shared_a_class_id(
     kind: str,
 ) -> None:
     detections = colliding(kind)
 
-    # Passing ids is a statement about them, so they must be unambiguous.
-    with pytest.raises(ValueError, match="Class id 0 would stand for 2 class names"):
-        relabel_native(detections, ["truck", "rock"], new_class_ids=[0, 0])
+    # Both rows move to a new id, so that id must be unambiguous.
+    with pytest.raises(ValueError, match="Class id 7 would stand for 2 class names"):
+        relabel_native(detections, ["truck", "rock"], new_class_ids=[7, 7])
+
+    # Restating the stored ids changes no id: the two names may stay on id 0.
+    restated = relabel_native(detections, ["truck", "rock"], new_class_ids=[0, 0])
+    assert_same_carrier(restated, relabel_native(detections, ["truck", "rock"]))
+    assert [(row[0], row[1]) for row in rows(restated)] == [("truck", 0), ("rock", 0)]
 
     result = relabel_native(detections, ["truck", "rock"], new_class_ids=[0, 1])
     assert [(row[0], row[1]) for row in rows(result)] == [("truck", 0), ("rock", 1)]
@@ -1009,6 +1071,303 @@ def test_relabel_native_requires_the_class_heading_table(kind: str) -> None:
 
     with pytest.raises(ValueError, match="class_heading metadata is required"):
         relabel_native(detections, ["truck"])
+
+
+def test_relabel_native_with_restated_ids_keeps_the_map_of_a_filtered_carrier() -> None:
+    # Only the stone is left; the header still selects "forklift" for id 0.
+    filtered = with_host_mirror(take_detections_by_indices(combined_models(), [1]))
+    assert filtered.image_metadata["class_names"] == {0: "forklift"}
+
+    omitted = relabel_native(filtered, ["stone"])
+    restated = relabel_native(filtered, ["stone"], new_class_ids=[0])
+
+    # Neither the name nor the id of the row changed, so the map stays.
+    assert restated.image_metadata["class_names"] == {0: "forklift"}
+    assert_same_carrier(restated, omitted)
+    # Nothing changed, so the stored tensor and the host mirror are kept.
+    assert restated.class_id is filtered.class_id
+    assert all(key in restated.bboxes_metadata[0] for key in HOST_MIRROR_KEYS)
+    assert_native_invariants(restated)
+
+
+@pytest.mark.parametrize(
+    "restated_ids",
+    [[0, 0], [0.0, 0.0], np.array([0, 0]), torch.tensor([0, 0]), (0, 0)],
+    ids=["ints", "floats", "array", "tensor", "tuple"],
+)
+def test_relabel_native_with_restated_ids_equals_the_call_without_ids(
+    restated_ids,
+) -> None:
+    combined = combined_models()
+    before = deepcopy(combined.image_metadata)
+
+    for names in (["forklift", "stone"], ["truck", "stone"], ["forklift", "rock"]):
+        omitted = relabel_native(combined, names)
+        restated = relabel_native(combined, names, new_class_ids=restated_ids)
+
+        assert_same_carrier(restated, omitted)
+        assert restated.class_id is combined.class_id
+
+    unchanged = relabel_native(
+        combined, ["forklift", "stone"], new_class_ids=restated_ids
+    )
+    assert unchanged.image_metadata["class_names"] == {0: "forklift"}
+    assert same_value(combined.image_metadata, before)
+
+
+def test_relabel_native_with_restated_ids_raises_what_the_call_without_ids_raises(
+    kind: str,
+) -> None:
+    second = (90.0, 60.0, 60.0, 30.0, -20.0, 0, True, "forklift")
+    detections = build(kind, FORKLIFT, second)
+    messages = []
+
+    for ids in (None, [0, 0]):
+        # One class id is split into two names.
+        with pytest.raises(ValueError, match="would stand for 2 class names") as error:
+            relabel_native(detections, ["truck", "van"], new_class_ids=ids)
+        messages.append(str(error.value))
+        # One class gets both heading values.
+        mixed = build(kind, FORKLIFT, PALLET)
+        with pytest.raises(RuntimeInputError, match="'pallet'"):
+            relabel_native(mixed, ["pallet", "pallet"], new_class_ids=ids and [0, 1])
+
+    assert messages[0] == messages[1]
+
+
+def three_rows_on_two_ids():
+    """Tensor rows forklift (id 0) and pallet (id 1); the header selects "stone".
+
+    The real output of Detections Combine for a stone carrier and a carrier of
+    a forklift and a pallet, with the stone row filtered out afterwards.
+    """
+    stone = build("tensor", STONE, class_heading={"stone": False})
+    others = build(
+        "tensor", FORKLIFT, PALLET, class_heading={"forklift": True, "pallet": False}
+    )
+    combined = detections_combine_tensor.DetectionsCombineBlockV1().run(stone, others)[
+        "predictions"
+    ]
+    assert combined.image_metadata["class_names"] == {0: "stone", 1: "pallet"}
+    assert class_ids(combined) == [0, 0, 1]
+    return combined
+
+
+def test_relabel_native_keeps_the_entry_of_an_id_whose_rows_stay() -> None:
+    combined = three_rows_on_two_ids()
+    filtered = take_detections_by_indices(combined, [1, 2])
+    assert filtered.image_metadata["class_names"] == {0: "stone", 1: "pallet"}
+
+    # Only the pallet moves, from id 1 to id 2. Id 0 keeps its row.
+    moved = relabel_native(filtered, ["forklift", "box"], new_class_ids=[0, 2])
+    # The same on the whole carrier: id 0 keeps its two rows and its two names.
+    renamed = relabel_native(
+        combined, ["rock", "forklift", "box"], new_class_ids=[0, 0, 2]
+    )
+
+    # Rule b: no row of id 0 changed its name, so the entry stays as it is.
+    assert moved.image_metadata["class_names"] == {0: "stone", 2: "box"}
+    # Rule a: the class the header selected for id 0 was renamed.
+    assert renamed.image_metadata["class_names"] == {0: "rock", 2: "box"}
+    assert class_ids(moved) == [0, 2] and class_ids(renamed) == [0, 0, 2]
+    assert [row[0] for row in rows(renamed)] == ["rock", "forklift", "box"]
+    assert_native_invariants(moved)
+    assert_native_invariants(renamed)
+    assert filtered.image_metadata["class_names"] == {0: "stone", 1: "pallet"}
+
+
+def test_relabel_native_rejects_two_names_on_an_id_that_gains_a_row() -> None:
+    combined = three_rows_on_two_ids()
+
+    # A real split: two names put on one new id.
+    with pytest.raises(ValueError, match="Class id 7 would stand for 2 class names"):
+        relabel_native(combined, ["stone", "truck", "box"], new_class_ids=[7, 7, 1])
+    # Id 1 held the pallet only; the forklift joins it under another name.
+    with pytest.raises(ValueError, match="Class id 1 would stand for 2 class names"):
+        relabel_native(
+            combined, ["stone", "forklift", "pallet"], new_class_ids=[0, 1, 1]
+        )
+    # Id 0 loses a row, so it is not kept and may hold one name only.
+    wider = detections_combine_tensor.DetectionsCombineBlockV1().run(
+        combined, build("tensor", FORKLIFT, class_heading={"forklift": True})
+    )["predictions"]
+    assert class_ids(wider) == [0, 0, 1, 0]
+    with pytest.raises(ValueError, match="Class id 0 would stand for 2 class names"):
+        relabel_native(
+            wider,
+            ["stone", "forklift", "pallet", "forklift"],
+            new_class_ids=[0, 0, 1, 5],
+        )
+
+
+def test_relabel_native_with_restated_ids_gives_the_same_numpy_carrier() -> None:
+    # `uint8` ids: a rebuilt `class_id` array would be `int64`.
+    detections = with_class_id_dtype(colliding("numpy"), "uint8")
+
+    for names in (["forklift", "stone"], ["truck", "rock"]):
+        omitted = relabel_native(detections, names)
+        restated = relabel_native(detections, names, new_class_ids=[0, 0])
+
+        assert_same_carrier(restated, omitted)
+        assert class_id_dtype(restated) == "uint8"
+    assert_same_carrier(
+        relabel_native(detections, ["forklift", "stone"], new_class_ids=[0, 0]),
+        detections,
+    )
+
+
+def test_relabel_native_stores_a_negative_class_id_of_an_unsigned_carrier(
+    kind: str,
+) -> None:
+    detections = with_class_id_dtype(build(kind, FORKLIFT, PALLET), "uint8")
+
+    result = relabel_native(detections, ["stone", "pallet"], new_class_ids=[-1, 1])
+
+    # `uint8` cannot hold -1: it would store 255.
+    assert class_ids(result) == [-1, 1]
+    assert class_id_dtype(result) == "int64"
+    assert [(row[0], row[1]) for row in rows(result)] == [("stone", -1), ("pallet", 1)]
+    assert_native_invariants(result)
+    if kind == "tensor":
+        # The key of the header map equals the stored id.
+        assert result.image_metadata["class_names"] == {-1: "stone", 1: "pallet"}
+        assert names_through_the_header(result) == ["stone", "pallet"]
+        assert result.class_id.device == detections.class_id.device
+    # The input is not modified.
+    assert class_ids(detections) == [0, 1]
+    assert class_id_dtype(detections) == "uint8"
+
+
+def test_relabel_native_stores_a_class_id_beyond_the_range_of_the_carrier(
+    kind: str,
+) -> None:
+    detections = with_class_id_dtype(build(kind, FORKLIFT, PALLET), "int8")
+
+    result = relabel_native(detections, ["stone", "pallet"], new_class_ids=[300, 1])
+
+    assert class_ids(result) == [300, 1]
+    assert class_id_dtype(result) == "int64"
+    assert [row[1] for row in rows(result)] == [300, 1]
+    assert_native_invariants(result)
+    if kind == "tensor":
+        assert result.image_metadata["class_names"] == {300: "stone", 1: "pallet"}
+        assert names_through_the_header(result) == ["stone", "pallet"]
+
+
+@pytest.mark.parametrize("new_class_ids", [[-1, 1], [300, 1], [2**40, -(2**40)]])
+def test_relabel_native_stores_the_same_class_ids_on_both_carriers(
+    new_class_ids,
+) -> None:
+    payloads = [
+        serialise_native_obb(
+            relabel_native(
+                with_class_id_dtype(build(kind, FORKLIFT, PALLET), "uint8"),
+                ["stone", "crate"],
+                new_class_ids=new_class_ids,
+            )
+        )
+        for kind in ("numpy", "tensor")
+    ]
+
+    assert payloads[0] == payloads[1]
+    assert [row["class_id"] for row in payloads[0]["predictions"]] == new_class_ids
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "int8", "int16", "int32", "int64"])
+def test_relabel_native_keeps_a_class_id_dtype_that_holds_the_new_ids(
+    kind: str, dtype: str
+) -> None:
+    detections = with_class_id_dtype(build(kind, FORKLIFT, PALLET), dtype)
+
+    result = relabel_native(detections, ["truck", "box"], new_class_ids=[5, 127])
+
+    assert class_ids(result) == [5, 127]
+    # The tensor keeps its dtype; the NumPy carrier always gets `int64`.
+    assert class_id_dtype(result) == (dtype if kind == "tensor" else "int64")
+    assert_native_invariants(result)
+    if kind == "tensor":
+        assert result.class_id.device == detections.class_id.device
+        assert result.image_metadata["class_names"] == {5: "truck", 127: "box"}
+
+
+@pytest.mark.parametrize(
+    "value,shown",
+    [
+        (1.9, "1.9"),
+        (math.nan, "nan"),
+        (math.inf, "inf"),
+        (-math.inf, "-inf"),
+        (None, "None"),
+        ("x", "'x'"),
+        (True, "True"),
+        (2**63, "9223372036854775808"),
+        (-(2**63) - 1, "-9223372036854775809"),
+        (np.float64(1.9), "1.9"),
+        (np.float32("nan"), "nan"),
+        ([1], "[1]"),
+    ],
+)
+def test_relabel_native_rejects_a_class_id_that_is_not_a_whole_number(
+    value, shown: str
+) -> None:
+    messages = []
+    for kind in ("numpy", "tensor"):
+        detections = build(kind, FORKLIFT, PALLET)
+        before = rows(detections)
+
+        with pytest.raises(ValueError) as error:
+            relabel_native(detections, ["truck", "box"], new_class_ids=[5, value])
+
+        assert not isinstance(error.value, RuntimeInputError)
+        assert rows(detections) == before
+        messages.append(str(error.value))
+
+    # The same message in both modes, naming the value.
+    assert messages[0] == messages[1]
+    assert messages[0].startswith(
+        f"Class id {shown} is not a whole number within the int64 range."
+    )
+
+
+def test_relabel_native_rejects_class_ids_that_are_no_sequence(kind: str) -> None:
+    with pytest.raises(ValueError, match="must hold one class id per row; got 5"):
+        relabel_native(build(kind, FORKLIFT), ["truck"], new_class_ids=5)
+
+
+@pytest.mark.parametrize(
+    "new_class_ids",
+    [
+        [1.0, 2.0],
+        [np.float32(1.0), np.int16(2)],
+        np.array([1.0, 2.0]),
+        np.array([1, 2], dtype=np.uint8),
+        torch.tensor([1, 2], dtype=torch.int32),
+        torch.tensor([1.0, 2.0]),
+        [torch.tensor(1), torch.tensor(2.0)],
+    ],
+    ids=[
+        "floats",
+        "numpy scalars",
+        "float array",
+        "uint8 array",
+        "int32 tensor",
+        "float tensor",
+        "tensor scalars",
+    ],
+)
+def test_relabel_native_accepts_whole_class_ids_of_any_number_type(
+    kind: str, new_class_ids
+) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    result = relabel_native(detections, ["truck", "box"], new_class_ids=new_class_ids)
+
+    # 1.0 is stored as 1.
+    assert class_ids(result) == [1, 2]
+    assert class_id_dtype(result) == class_id_dtype(detections)
+    assert [row[1] for row in rows(result)] == [1, 2]
+    assert all(type(row[1]) is int for row in rows(result))
+    assert_native_invariants(result)
 
 
 def class_locked(*rows):
@@ -1272,6 +1631,97 @@ def test_assert_native_invariants_rejects_a_stale_host_mirror() -> None:
 
     with pytest.raises(AssertionError, match="row 0: stale host mirror"):
         assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_accepts_a_host_mirror_that_is_current() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+
+    assert all(
+        key in entry for entry in detections.bboxes_metadata for key in HOST_MIRROR_KEYS
+    )
+    assert_native_invariants(detections)
+    # A row may hold some of the three values only.
+    del detections.bboxes_metadata[0][HOST_XYXY_KEY]
+    del detections.bboxes_metadata[1][HOST_CONFIDENCE_KEY]
+    assert_native_invariants(detections)
+
+
+@pytest.mark.parametrize(
+    "key,stale,name",
+    [
+        (HOST_XYXY_KEY, [0.0, 0.0, 5.0, 5.0], "xyxy"),
+        (HOST_CLASS_ID_KEY, 0, "class_id"),
+        (HOST_CONFIDENCE_KEY, 0.1, "confidence"),
+        # Within the tolerance of the bounds, far outside that of a score.
+        (HOST_CONFIDENCE_KEY, 0.8 + 1e-4, "confidence"),
+    ],
+)
+def test_assert_native_invariants_rejects_each_stale_host_mirror_value(
+    key: str, stale, name: str
+) -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    assert_native_invariants(detections)
+    # Row 1: class id 1, confidence 0.8. The tensors stay as they are.
+    detections.bboxes_metadata[1][key] = stale
+    payload = serialise_native_obb(detections)["predictions"][1]
+    assert payload["class_id"] == 1
+    assert payload["confidence"] == pytest.approx(0.8)
+    # The visualization blocks read the mirror first: they get the stale value.
+    mirror = read_host_mirror(detections.bboxes_metadata, 2)
+    assert np.allclose(mirror[HOST_MIRROR_KEYS.index(key)][1], stale, atol=1e-6)
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert f"row 1: stale host mirror of `{name}`" in message
+    assert message.count("\n- ") == 1
+
+
+@pytest.mark.parametrize(
+    "key,name",
+    [
+        (HOST_XYXY_KEY, "xyxy"),
+        (HOST_CLASS_ID_KEY, "class_id"),
+        (HOST_CONFIDENCE_KEY, "confidence"),
+    ],
+)
+@pytest.mark.parametrize("broken", ["text", [1.0, 2.0]])
+def test_assert_native_invariants_reports_a_host_mirror_value_it_cannot_read(
+    key: str, name: str, broken
+) -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    detections.bboxes_metadata[0][key] = broken
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert f"row 0: host mirror of `{name}` cannot be read" in message
+    assert message.count("\n- ") == 1
+
+
+def test_assert_native_invariants_accepts_a_float32_mirror_of_a_float64_score() -> None:
+    detections = build("tensor", FORKLIFT, PALLET)
+    detections.confidence = detections.confidence.double() + 1e-9
+    detections = with_host_mirror(detections)
+    for entry in detections.bboxes_metadata:
+        entry[HOST_CONFIDENCE_KEY] = float(np.float32(entry[HOST_CONFIDENCE_KEY]))
+
+    # The mirror is a float32 value: it differs by less than 1e-6.
+    assert_native_invariants(detections)
+
+
+def test_assert_native_invariants_skips_the_mirror_of_values_it_cannot_read() -> None:
+    detections = with_host_mirror(build("tensor", FORKLIFT, PALLET))
+    detections.class_id = detections.class_id[:1]
+
+    with pytest.raises(AssertionError) as error:
+        assert_native_invariants(detections)
+
+    message = str(error.value)
+    assert "1 `class_id` values for 2 rows" in message
+    assert "host mirror" not in message
 
 
 def test_assert_native_invariants_rejects_a_dropped_header() -> None:
