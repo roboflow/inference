@@ -25,6 +25,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     both_manifests,
     box,
     carrier,
+    checked,
     crop_of,
     fixed_uuids,
     header_of,
@@ -71,12 +72,15 @@ def _parent(boxes=None):
 
 
 def _run(children, parent=None, block=None, **arguments):
-    block = V2.DetectionsListRollUpBlockV2() if block is None else block
-    return block.run(
+    result = (V2.DetectionsListRollUpBlockV2() if block is None else block).run(
         parent_detection=_parent() if parent is None else parent,
         child_detections=children,
         **arguments,
     )
+    if block is None:
+        # Every oriented output of v2 must keep the carrier rules.
+        checked(result["rolled_up_detections"])
+    return result
 
 
 def _rolled_up(children, **arguments):
@@ -214,6 +218,26 @@ def test_upright_parity_cases_exercise_merging() -> None:
     assert len(_rolled_up(_upright_children(), overlap_threshold=0.99)) == 4
 
 
+def test_oriented_parent_with_upright_children_gives_the_output_of_v1() -> None:
+    # given: the crops were made from oriented detections. The block reads the
+    # upright bounds of the parent boxes: (100, 50)-(300, 250) and
+    # (150, 50)-(350, 250), as in the other cases.
+    parent = lambda: oriented(
+        box(200.0, 150.0, 200.0, 200.0, 0.0, detection_id="zone-0"),
+        box(250.0, 150.0, 200.0, 200.0, 0.0, detection_id="zone-1"),
+    )
+
+    # when
+    with fixed_uuids():
+        expected = _run(_upright_children(), parent(), V1.DetectionsListRollUpBlockV1())
+    with fixed_uuids():
+        result = _run(_upright_children(), parent())
+
+    # then
+    assert_identical(result, expected)
+    assert len(result["rolled_up_detections"]) == 3
+
+
 # T3: oriented input.
 
 
@@ -240,6 +264,25 @@ def test_tilted_box_moves_into_the_parent_image() -> None:
         [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
         for x1, y1, x2, y2 in np.array(PARENT_BOXES, dtype=np.float32).tolist()
     ]
+
+
+def test_oriented_parent_gives_the_crop_origin_of_its_upright_bounds() -> None:
+    # given: a parent box turned by 90 degrees. Its bounds are
+    # (100, 50)-(300, 250), which is where the crop was cut.
+    parent = oriented(box(200.0, 150.0, 200.0, 200.0, 90.0, detection_id="zone-0"))
+
+    # when
+    result = _run([oriented(IN_LEFT, image=LEFT)], parent=parent)
+
+    # then
+    np.testing.assert_allclose(
+        native_corners(result["rolled_up_detections"]), [TILTED_CORNERS], atol=1e-4
+    )
+    np.testing.assert_allclose(
+        result["crop_zones"],
+        [[(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)]],
+        atol=1e-9,
+    )
 
 
 def test_output_describes_the_parent_image() -> None:

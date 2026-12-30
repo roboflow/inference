@@ -21,6 +21,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     both_manifests,
     box,
     carrier,
+    checked,
     fixed_uuids,
     input_kinds,
     numbers,
@@ -46,7 +47,7 @@ def _run(predictions, offset_width=20, offset_height=10, units="Pixels"):
         offset_height=offset_height,
         units=units,
     )
-    return result["predictions"]
+    return checked(result["predictions"])
 
 
 def _boxes():

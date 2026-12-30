@@ -21,6 +21,8 @@ import numpy as np
 import supervision as sv
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
+    assert_native_invariants,
+    is_native_obb,
     native_obb_from_inference,
     native_obb_to_tensor,
     serialise_native_obb,
@@ -222,6 +224,18 @@ def block_module(path: str):
     """
     name = f"roboflow_workflows.core_steps.{path}" + ("_tensor" if TENSOR else "")
     return importlib.import_module(name)
+
+
+def checked(output):
+    """Check the carrier rules of an output that is an oriented prediction.
+
+    The tests pass every output of a new block version through here, so each
+    oriented output is checked with ``assert_native_invariants``. Any other
+    output is returned as it is.
+    """
+    if is_native_obb(output):
+        assert_native_invariants(output)
+    return output
 
 
 def serialized_rows(detections) -> List[dict]:

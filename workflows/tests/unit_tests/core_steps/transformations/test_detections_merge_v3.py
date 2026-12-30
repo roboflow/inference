@@ -24,6 +24,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     both_manifests,
     box,
     carrier,
+    checked,
     fixed_uuids,
     header_of,
     input_kinds,
@@ -57,9 +58,8 @@ CROSSING = box(200.0, 150.0, 120.0, 40.0, -30.0, confidence=0.7, detection_id="x
 
 
 def _run(predictions, **arguments):
-    return V3.DetectionsMergeBlockV3().run(predictions=predictions, **arguments)[
-        "predictions"
-    ]
+    result = V3.DetectionsMergeBlockV3().run(predictions=predictions, **arguments)
+    return checked(result["predictions"])
 
 
 UPRIGHT_INPUTS = {

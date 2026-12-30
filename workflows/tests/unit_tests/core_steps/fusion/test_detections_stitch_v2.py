@@ -25,6 +25,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     both_manifests,
     box,
     carrier,
+    checked,
     crop_of,
     fixed_uuids,
     header_of,
@@ -60,13 +61,14 @@ CROSSING_IN_RIGHT = box(
 
 
 def _run(predictions, strategy="nms", iou_threshold=0.3, block=None):
-    block = V2.DetectionsStitchBlockV2() if block is None else block
-    return block.run(
+    result = (V2.DetectionsStitchBlockV2() if block is None else block).run(
         reference_image=REFERENCE,
         predictions=predictions,
         overlap_filtering_strategy=strategy,
         iou_threshold=iou_threshold,
     )["predictions"]
+    # Every oriented output of v2 must keep the carrier rules.
+    return checked(result) if block is None else result
 
 
 def _crop_boxes(image, boxes, confidence, with_masks=False):

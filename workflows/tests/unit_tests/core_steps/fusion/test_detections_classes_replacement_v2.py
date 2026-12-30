@@ -24,6 +24,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     block_module,
     both_manifests,
     carrier,
+    checked,
     fixed_uuids,
     header_of,
     input_kinds,
@@ -113,12 +114,13 @@ def _boxes():
 
 
 def _run(detections, labels, fallback_class_name=None, fallback_class_id=None):
-    return V2.DetectionsClassesReplacementBlockV2().run(
+    result = V2.DetectionsClassesReplacementBlockV2().run(
         object_detection_predictions=detections,
         classification_predictions=labels,
         fallback_class_name=fallback_class_name,
         fallback_class_id=fallback_class_id,
-    )["predictions"]
+    )
+    return checked(result["predictions"])
 
 
 # (detections, classification predictions, fallback class name, fallback class id)
