@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import re
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import AsyncExitStack, aclosing
@@ -747,6 +748,7 @@ class CloudStreamingSession:
         self._body = body
         self._data_handlers: list[tuple[str | None, Callable]] = []
         self._frame_handlers: list[Callable] = []
+        self._close_requested = threading.Event()
         self._stop = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._started = False
@@ -782,6 +784,8 @@ class CloudStreamingSession:
 
     def close(self) -> None:
         """Request shutdown. Cleanup finishes before run or run_async returns."""
+        # A buffered results page can dispatch without yielding to the event loop.
+        self._close_requested.set()
         loop = self._loop
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(self._stop.set)
@@ -809,7 +813,7 @@ class CloudStreamingSession:
             raise RuntimeError("Create a fresh session for each preview")
 
         self._started = True
-        if self._stop.is_set():
+        if self._close_requested.is_set():
             return
 
         if self._frame_handlers or not isinstance(self._source, str):
@@ -889,6 +893,9 @@ class CloudStreamingSession:
             )
         ) as reader:
             async for event in reader:
+                if self._close_requested.is_set():
+                    return
+
                 if event["type"] == "gap":
                     continue
 
@@ -900,6 +907,8 @@ class CloudStreamingSession:
                             outputs if field is None else outputs[field],
                             event,
                         )
+                        if self._close_requested.is_set():
+                            return
 
     async def _hold(self, job_id: str) -> None:
         while True:
@@ -980,6 +989,9 @@ class CloudStreamingSession:
                 frame = await pending.get()
                 image = frame.to_ndarray(format="bgr24")
                 for callback in self._frame_handlers:
+                    if self._close_requested.is_set():
+                        return
+
                     await _invoke(callback, image, {"time": frame.time})
 
         await _until_first(receive(), dispatch())

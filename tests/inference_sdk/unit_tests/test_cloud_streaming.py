@@ -704,3 +704,34 @@ def test_websocket_reports_terminal_error(client):
     ):
         with pytest.raises(CloudStreamingError, match="job failed"):
             next(client.iter_live_results("test"))
+
+
+@pytest.mark.parametrize("async_handler", [False, True])
+@pytest.mark.asyncio
+async def test_close_stops_buffered_polling_callbacks(client, async_handler):
+    client._create_cloud_video_job_async = AsyncMock(
+        return_value={"job": {"id": "preview"}}
+    )
+    client._cancel_cloud_video_job_async = AsyncMock()
+    session = client.stream("camera", workflow="detect", results_transport="polling")
+    seen = []
+
+    def receive(outputs, event):
+        seen.append(event["seq"])
+        session.close()
+
+    async def receive_async(outputs, event):
+        receive(outputs, event)
+
+    session.on_data()(receive_async if async_handler else receive)
+    extra = Mock()
+    session.on_data()(extra)
+    page = {"cursor": 5, "events": [{"outputs": {}} for _ in range(5)]}
+    with patch(
+        "aiohttp.request", side_effect=[_async_response(_GRANT), _async_response(page)]
+    ):
+        await session.run_async()
+
+    assert seen == [0]
+    extra.assert_not_called()
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")

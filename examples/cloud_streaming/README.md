@@ -4,11 +4,13 @@ The base package supports WebSocket and HTTP polling for predictions from a conn
 
 ```bash
 # Connected camera, predictions only
-pip install inference-sdk
+pip install --upgrade inference-sdk
 
 # Local webcam input or processed video playback
-pip install "inference-sdk[webrtc]"
+pip install --upgrade "inference-sdk[webrtc]"
 ```
+
+For direct requests without the SDK, see the [HTTP quickstart](https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming/quickstart#http-api).
 
 Set `ROBOFLOW_API_KEY` and `ROBOFLOW_WORKSPACE` on a trusted machine. For the EU platform, set `ROBOFLOW_REGION=eu` before importing the SDK.
 
@@ -44,7 +46,7 @@ This example uses a WebSocket by default and closes the preview after the first 
 
 ## Choose a results transport and run asynchronously
 
-Use `ResultsTransport.WEBSOCKET` (`"websocket"`) for results as they arrive. Choose `ResultsTransport.POLLING` (`"polling"`) for networks that cannot keep a WebSocket open. Polling reads batches of results and waits one second between pages. Either transport works with `session.run()` and `await session.run_async()`. Both accept synchronous or asynchronous callbacks. Transport selection only affects predictions.
+Use `ResultsTransport.WEBSOCKET` (`"websocket"`) for results as they arrive. Choose `ResultsTransport.POLLING` (`"polling"`) for networks that cannot keep a WebSocket open. Polling reads batches of results and waits one second between pages. Calling `session.close()` in a handler stops delivery even if the batch contains more results. Either transport works with `session.run()` and `await session.run_async()`. Both accept synchronous or asynchronous callbacks. Transport selection only affects predictions.
 
 Reuse `cloud` from above. In an application with a running event loop, call `await main()` directly.
 
