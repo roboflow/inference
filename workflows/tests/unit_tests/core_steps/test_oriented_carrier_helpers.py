@@ -450,8 +450,9 @@ def nested_labels(detections, structured: bool) -> list:
             d, translate_obb(native_corners(d), 10.0, 0.0)
         ),
         sync_xyxy_from_corners,
+        native_obb_to_sv,
     ],
-    ids=["relabel", "relabel_with_ids", "replace_corners", "sync_xyxy"],
+    ids=["relabel", "relabel_with_ids", "replace_corners", "sync_xyxy", "to_sv"],
 )
 def test_an_edit_of_an_object_nested_in_a_per_row_array_does_not_reach_the_source(
     kind: str, helper, structured: bool
@@ -459,6 +460,10 @@ def test_an_edit_of_an_object_nested_in_a_per_row_array_does_not_reach_the_sourc
     detections = with_object_rows(build(kind, FORKLIFT, PALLET), structured)
     if kind == "tensor":
         assert detections.bboxes_metadata[0]["notes"].dtype.hasobject
+        # A structured dtype with an object field is not the dtype `object`.
+        assert (detections.bboxes_metadata[0]["notes"].dtype == object) is (
+            not structured
+        )
 
     result = helper(detections)
 
@@ -1568,23 +1573,67 @@ def test_relabel_native_rewrites_the_class_override_of_track_class_lock() -> Non
     ]
 
 
-def test_relabel_native_rewrites_only_the_overrides_that_exist() -> None:
-    locked = class_locked(FORKLIFT, PALLET)
-    del locked.bboxes_metadata[1][CLASS_NAME_KEY]
-    plain = build("tensor", FORKLIFT, PALLET)
+@pytest.mark.parametrize("overridden_row", [0, 1])
+def test_relabel_native_gives_every_row_the_override_when_some_rows_have_it(
+    overridden_row: int,
+) -> None:
+    """The override on some rows only: what merged carriers can hold.
 
-    mixed = relabel_native(locked, ["truck", "crate"])
-    untouched = relabel_native(plain, ["truck", "crate"])
+    The serializer indexes every row with every key that any row holds, so it
+    rejects that layout. The relabelled carrier has the override on all rows.
+    """
+    mixed = class_locked(FORKLIFT, PALLET)
+    del mixed.bboxes_metadata[1 - overridden_row][CLASS_NAME_KEY]
+    with pytest.raises(KeyError, match=CLASS_NAME_KEY):
+        serialise_native_obb(mixed)
+    with pytest.raises(AssertionError, match="KeyError"):
+        assert_native_invariants(mixed)
 
-    assert mixed.bboxes_metadata[0][CLASS_NAME_KEY] == "truck"
-    assert CLASS_NAME_KEY not in mixed.bboxes_metadata[1]
-    assert all(CLASS_NAME_KEY not in entry for entry in untouched.bboxes_metadata)
-    # A row without the override is resolved through the header map.
-    assert track_class_lock_tensor._resolve_class_names(mixed) == ["truck", "crate"]
-    assert track_class_lock_tensor._resolve_class_names(untouched) == [
+    result = relabel_native(mixed, ["truck", "crate"])
+
+    assert [entry[CLASS_NAME_KEY] for entry in result.bboxes_metadata] == [
         "truck",
         "crate",
     ]
+    assert [str(entry["class_name"]) for entry in result.bboxes_metadata] == [
+        "truck",
+        "crate",
+    ]
+    assert [row["class"] for row in serialise_native_obb(result)["predictions"]] == [
+        "truck",
+        "crate",
+    ]
+    assert_native_invariants(result)
+    assert track_class_lock_tensor._resolve_class_names(result) == ["truck", "crate"]
+    # The input keeps its layout and its names.
+    assert CLASS_NAME_KEY not in mixed.bboxes_metadata[1 - overridden_row]
+    assert (
+        mixed.bboxes_metadata[overridden_row][CLASS_NAME_KEY]
+        == (
+            "forklift",
+            "pallet",
+        )[overridden_row]
+    )
+    assert [str(entry["class_name"]) for entry in mixed.bboxes_metadata] == [
+        "forklift",
+        "pallet",
+    ]
+
+
+def test_relabel_native_adds_no_override_when_no_row_has_one() -> None:
+    plain = build("tensor", FORKLIFT, PALLET)
+    assert all(CLASS_NAME_KEY not in entry for entry in plain.bboxes_metadata)
+
+    result = relabel_native(plain, ["truck", "crate"])
+
+    assert all(CLASS_NAME_KEY not in entry for entry in result.bboxes_metadata)
+    # A row without the override is resolved through `class_name`.
+    assert track_class_lock_tensor._resolve_class_names(result) == ["truck", "crate"]
+    assert [row["class"] for row in serialise_native_obb(result)["predictions"]] == [
+        "truck",
+        "crate",
+    ]
+    assert_native_invariants(result)
 
 
 def test_relabel_native_has_no_class_override_on_the_numpy_carrier() -> None:

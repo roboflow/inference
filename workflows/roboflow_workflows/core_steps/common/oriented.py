@@ -777,8 +777,10 @@ def native_obb_to_sv(detections):
         result.confidence = result.confidence.copy()
         result.class_id = result.class_id.copy()
         for key, column in result.data.items():
-            if column.dtype == object:
-                # Object columns hold references to the per-row values.
+            if column.dtype.hasobject:
+                # A column that holds Python objects (dtype `object`, or a
+                # structured dtype with an object field) holds references to
+                # the per-row values.
                 result.data[key] = deepcopy(column)
     return result
 
@@ -1024,14 +1026,21 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     (same result, same errors, the stored ``class_id`` and the host mirror are
     kept).
 
-    In tensor mode the per-row ``class_name`` entries are rewritten. A row that
-    also holds a ``class`` entry (the per-row class name override that Track
+    In tensor mode the per-row ``class_name`` entries are rewritten. A row can
+    also hold a ``class`` entry: the per-row class name override that Track
     Class Lock writes, and that it reads before ``class_name`` and before the
-    header) gets the new name there too, so no reader sees the old class. The
-    ``class`` entry is not added to a row that lacks it. The header
-    ``class_names`` map holds one name per class id, and blocks that resolve a
-    class name through it (Vision Events, Model Monitoring) must keep reading
-    the same class. The map is therefore updated, not rebuilt:
+    header. The result has the override on all rows or on no row:
+
+    * no row of the input holds it: no row of the result gets it;
+    * at least one row of the input holds it: every row of the result gets it,
+      with the new name of that row. So no reader sees the old class, and a
+      carrier with the override on some rows only (``serialise_native_obb``
+      rejects it with ``KeyError``) comes back in a layout that serialises.
+
+    The input keeps its own layout. The header ``class_names`` map holds one
+    name per class id, and blocks that resolve a class name through it (Vision
+    Events, Model Monitoring) must keep reading the same class. The map is
+    therefore updated, not rebuilt:
 
     1. start from a copy of the existing map;
     2. remove the ids that rows held before the call and no row holds after it;
@@ -1158,9 +1167,12 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         _copy_row_entry(entry, dropped=dropped)
         for entry in (detections.bboxes_metadata or [])
     ]
+    # The per-row override is on all rows or on none: the serializer indexes
+    # every row with every key that any row holds.
+    overridden = any(CLASS_NAME_KEY in entry for entry in entries)
     for entry, name in zip(entries, new_names):
         entry["class_name"] = np.str_(name)
-        if CLASS_NAME_KEY in entry:
+        if overridden:
             # A stale override would outrank the new name in Track Class Lock.
             entry[CLASS_NAME_KEY] = name
     image_metadata = deepcopy(detections.image_metadata or {})
@@ -1697,9 +1709,7 @@ def _collect_native_row_problems(
                     )
                 else:
                     if mirror != exact_class_ids[index]:
-                        problems.append(
-                            f"row {index}: stale host mirror of `class_id`"
-                        )
+                        problems.append(f"row {index}: stale host mirror of `class_id`")
             for key, name, values, shape, tolerance in mirrored:
                 if key not in entry or values is None or len(values) != count:
                     continue
