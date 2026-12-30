@@ -103,16 +103,16 @@ def _get_boundary_band(masks: Sequence[np.ndarray], *, band_width: int) -> np.nd
 def _remove_small_edges(edges: np.ndarray, *, min_contour_area: float) -> np.ndarray:
     min_area = max(0.0, float(min_contour_area))
     num_labels, labels = cv2.connectedComponents(edges, connectivity=8)
-    kept_edges = np.zeros(edges.shape, dtype=bool)
-    for label in range(1, num_labels):
-        component = labels == label
-        contours, _ = cv2.findContours(
-            component.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
-        )
-        if max(map(cv2.contourArea, contours)) >= min_area:
-            kept_edges |= component
+    # RETR_EXTERNAL would miss components enclosed by another one.
+    contours, hierarchy = cv2.findContours(edges, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    kept_labels = np.zeros(num_labels, dtype=bool)
+    for index, contour in enumerate(contours):
+        is_outer_contour = hierarchy[0][index][3] == -1
+        if is_outer_contour and cv2.contourArea(contour) >= min_area:
+            x, y = contour[0, 0]
+            kept_labels[labels[y, x]] = True
 
-    return kept_edges
+    return kept_labels[labels]
 
 
 def _snap_mask(

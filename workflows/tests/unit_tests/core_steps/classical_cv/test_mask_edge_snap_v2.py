@@ -191,6 +191,36 @@ def test_mask_edge_snap_v2_matches_v1_for_0_255_masks() -> None:
     np.testing.assert_array_equal(edges, expected_edges)
 
 
+@pytest.mark.parametrize("min_contour_area", [0.0, 50.0, 1000.0])
+def test_mask_edge_snap_v2_filters_nested_edges_like_v1(
+    min_contour_area: float,
+) -> None:
+    # given
+    image = np.full((300, 300, 3), 60, dtype=np.uint8)
+    for radius, level in ((130, 170), (90, 60), (40, 170), (4, 60)):
+        cv2.circle(image, (150, 150), radius, color=(level,) * 3, thickness=-1)
+    parameters = {
+        "image": WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id="some"),
+            numpy_image=image,
+        ),
+        "segmentation": sv.Detections.empty(),
+        "pixel_tolerance": 15,
+        "sigma": 1.0,
+        "min_contour_area": min_contour_area,
+        "dilation_iterations": 2,
+        "boundary_band_width": 15,
+        "adaptive_window_size": 41,
+    }
+
+    # when
+    expected_edges = MaskEdgeSnapBlockV1().run(**parameters)["edges"]
+    edges = MaskEdgeSnapBlockV2().run(**parameters)["edges"]
+
+    # then
+    np.testing.assert_array_equal(edges.mask, expected_edges.mask)
+
+
 def test_mask_edge_snap_v2_passes_empty_segmentation_through() -> None:
     image = np.zeros((64, 64, 3), dtype=np.uint8)
     empty_segmentation = sv.Detections.empty()
