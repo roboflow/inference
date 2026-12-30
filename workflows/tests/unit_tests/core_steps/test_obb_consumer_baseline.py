@@ -15,6 +15,11 @@ Outcome classes:
 * ``LOSES_HEADER``: the output is no longer a native oriented carrier;
 * ``NO_EFFECT``: the block rewrote ``xyxy`` only, so the serialized oriented
   output is the same as the serialized input;
+* ``FIELDS_CHANGED``, followed by field names: the block rewrote ``xyxy`` and
+  kept the geometry (class, class id, heading, box), but other serialized
+  fields differ from the serialized input. The names are sorted and carry no
+  values, because ids are random. A field of a prediction row is written as
+  ``predictions[].<field>``;
 * ``KEEPS_OBB``: the output is a valid oriented carrier with the input geometry
   (the block selected rows or added columns);
 * ``NOT_SERIALIZABLE``: the output still claims to be oriented but
@@ -70,6 +75,7 @@ UPRIGHT_PREDICTION_TYPE = "object-detection"
 UPRIGHT_BOUNDS = "uses upright bounds"
 LOSES_HEADER = "output loses the OBB header"
 NO_EFFECT = "no effect on serialized output"
+FIELDS_CHANGED = "geometry kept, `xyxy` rewritten; serialized fields changed"
 KEEPS_OBB = "output keeps the oriented box"
 NOT_SERIALIZABLE = "oriented output that no longer serializes"
 
@@ -265,6 +271,38 @@ def _geometry(serialized: dict) -> list:
     ]
 
 
+def _changed_fields(first, second, path: str = "") -> set:
+    """Name the fields in which two serialized payloads differ.
+
+    Floats are equal within 1e-6 absolute or 1e-9 relative; everything else,
+    the value types included, is compared exactly. Rows of a list share one
+    name (``predictions[].confidence``), so the names do not depend on the row.
+    """
+    if isinstance(first, dict) and isinstance(second, dict):
+        changed = set()
+        for key in set(first) | set(second):
+            name = f"{path}.{key}" if path else str(key)
+            if key not in first or key not in second:
+                changed.add(name)
+            else:
+                changed |= _changed_fields(first[key], second[key], name)
+        return changed
+    if isinstance(first, list) and isinstance(second, list):
+        if len(first) != len(second):
+            return {path}
+        rows = any(isinstance(value, dict) for value in first + second)
+        changed = set()
+        for left, right in zip(first, second):
+            changed |= _changed_fields(left, right, f"{path}[]" if rows else path)
+        return changed
+    if type(first) is not type(second):
+        return {path}
+    if isinstance(first, float):
+        equal = math.isclose(first, second, rel_tol=1e-9, abs_tol=1e-6)
+        return set() if equal else {path}
+    return set() if first == second else {path}
+
+
 def _classify(output, source) -> str:
     """Compare an output carrier with the oriented carrier that went in."""
     if not is_native_obb(output):
@@ -273,12 +311,18 @@ def _classify(output, source) -> str:
         serialized = serialise_native_obb(output)
     except ValueError as error:
         return f"{NOT_SERIALIZABLE}: {error}"
-    if _geometry(serialized) != _geometry(serialise_native_obb(source)):
+    serialized_source = serialise_native_obb(source)
+    if _geometry(serialized) != _geometry(serialized_source):
         return "serialized oriented output changed"
     bounds_kept = np.allclose(
         _xyxy(output), corners_to_xyxy(native_corners(output)), atol=1e-2
     )
-    return KEEPS_OBB if bounds_kept else NO_EFFECT
+    if bounds_kept:
+        return KEEPS_OBB
+    changed = _changed_fields(serialized, serialized_source)
+    if not changed:
+        return NO_EFFECT
+    return f"{FIELDS_CHANGED}: {', '.join(sorted(changed))}"
 
 
 def _detection_ids(detections) -> list:
@@ -1159,7 +1203,12 @@ CASES = {
     # PR G
     "detection_offset@v1": (
         _detection_offset,
-        {"growth": UPRIGHT_BOUNDS, "output": NO_EFFECT},
+        {
+            "growth": UPRIGHT_BOUNDS,
+            # The block gives every row a new `detection_id`; the oriented box,
+            # the class and the confidence serialize as they came in.
+            "output": f"{FIELDS_CHANGED}: predictions[].detection_id",
+        },
     ),
     "detections_merge@v2": (
         _detections_merge,
@@ -1277,6 +1326,98 @@ def test_the_tilted_box_fixture(rows) -> None:
         if TENSOR
         else {"header": None, "rows": [ORIENTED_PREDICTION_TYPE] * len(rows)}
     )
+
+
+def _with_rewritten_bounds(source, **changes):
+    """Copy a carrier, grow its ``xyxy`` and replace the named fields."""
+    if isinstance(source, sv.Detections):
+        output = native_obb_to_sv(source)
+        output.xyxy = output.xyxy + np.array([-10, -5, 10, 5], dtype=output.xyxy.dtype)
+        for name, value in changes.items():
+            if name in ("confidence", "class_id"):
+                setattr(output, name, np.asarray(value))
+            elif name == "image_dimensions":
+                output.metadata[name] = value
+            else:
+                output.data[name] = np.asarray(value)
+        return output
+
+    import torch
+
+    grown = source.xyxy + torch.tensor([-10, -5, 10, 5], dtype=source.xyxy.dtype)
+    fields = {"xyxy": grown}
+    rows = [dict(entry) for entry in source.bboxes_metadata]
+    header = dict(source.image_metadata)
+    for name, value in changes.items():
+        if name == "confidence":
+            fields[name] = torch.as_tensor(value, dtype=source.confidence.dtype)
+        elif name == "image_dimensions":
+            header[name] = value
+        else:
+            for row, row_value in zip(rows, value):
+                row[name] = row_value
+    return replace(source, bboxes_metadata=rows, image_metadata=header, **fields)
+
+
+def test_classify_reports_no_effect_only_for_an_equal_serialized_payload() -> None:
+    source = _obb()
+
+    assert _classify(_with_rewritten_bounds(source), source) == NO_EFFECT
+    assert _classify(source, source) == KEEPS_OBB
+
+
+@pytest.mark.parametrize(
+    "changes, fields",
+    [
+        ({"confidence": [0.1]}, "predictions[].confidence"),
+        ({"detection_id": ["another"]}, "predictions[].detection_id"),
+        # A frame of another size than its source: the serializer then also
+        # states the source image and the mapping to it.
+        (
+            {"image_dimensions": [HEIGHT, WIDTH + 1]},
+            "image.width, original_image, perspective_transform",
+        ),
+        (
+            {"detection_id": ["another"], "confidence": [0.1]},
+            "predictions[].confidence, predictions[].detection_id",
+        ),
+    ],
+)
+def test_classify_names_the_serialized_fields_a_block_changed(
+    changes: dict, fields: str
+) -> None:
+    source = _obb()
+
+    outcome = _classify(_with_rewritten_bounds(source, **changes), source)
+
+    assert outcome == f"{FIELDS_CHANGED}: {fields}"
+
+
+def test_changed_fields_compares_floats_with_a_tolerance_and_the_rest_exactly() -> None:
+    payload = {
+        "predictions": [{"obb": [1.0, 2.0], "class_id": 0, "heading": True}],
+        "image": {"height": 300, "width": 400},
+    }
+    close = {
+        "predictions": [{"obb": [1.0 + 1e-9, 2.0], "class_id": 0, "heading": True}],
+        "image": {"height": 300, "width": 400},
+    }
+    other = {
+        "predictions": [{"obb": [1.001, 2.0], "class_id": 0.0, "heading": 1}],
+        "image": {"height": 300},
+        "original_image": {"height": 300, "width": 400},
+    }
+
+    assert _changed_fields(payload, payload) == set()
+    assert _changed_fields(payload, close) == set()
+    assert _changed_fields(payload, other) == {
+        "predictions[].obb",
+        "predictions[].class_id",
+        "predictions[].heading",
+        "image.width",
+        "original_image",
+    }
+    assert _changed_fields(payload, dict(payload, predictions=[])) == {"predictions"}
 
 
 @pytest.mark.parametrize("block", sorted(CASES))
