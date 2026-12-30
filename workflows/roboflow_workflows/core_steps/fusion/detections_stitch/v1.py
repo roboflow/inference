@@ -236,7 +236,7 @@ class DetectionsStitchBlockV1(WorkflowBlock):
             Predictions positioned in the reference image.
         """
         # Use reference image to ensure all masks have the same dimensions
-        reference_height, reference_width = reference_image.numpy_image.shape[:2]
+        reference_height, reference_width = reference_image.get_height_and_width()
         resolution_wh = (reference_width, reference_height)
 
         overlap_filter = choose_overlap_filter_strategy(
@@ -518,7 +518,7 @@ def manage_crops_metadata(
                 f"wrong step output plugged as input of this step."
             )
 
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     detections[IMAGE_DIMENSIONS_KEY] = np.array([[height, width]] * len(detections))
 
     return attach_parents_coordinates_to_sv_detections(

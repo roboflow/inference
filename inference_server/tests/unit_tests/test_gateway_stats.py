@@ -1,6 +1,10 @@
 import pytest
 
-from inference_server.gateway import is_loaded_model_entry, loaded_model_entries
+from inference_server.gateway import (
+    is_loaded_model_entry,
+    is_loading_model_entry,
+    loaded_model_entries,
+)
 
 
 @pytest.mark.parametrize(
@@ -37,3 +41,24 @@ def test_non_dict_entry_is_not_loaded():
     assert loaded_model_entries({"coco/3": "garbage", "ok/1": {"state": "loaded"}}) == {
         "ok/1": {"state": "loaded"}
     }
+
+
+@pytest.mark.parametrize(
+    "entry, expected",
+    [
+        ({"state": "loading"}, True),
+        ({"loaded": False, "loading": True}, True),
+        ({"loaded": False, "loading": True, "state": "loading"}, True),
+        ({"loaded": True, "loading": True}, False),
+        ({"loaded": True}, False),
+        ({"loaded": False, "loading": False}, False),
+        ({"state": "loaded"}, False),
+        ({"state": "draining"}, False),
+        ({"state": "unhealthy"}, False),
+        ({"state": "not_loaded"}, False),
+        ({}, False),
+        ("coco/3", False),
+    ],
+)
+def test_is_loading_model_entry_applies_the_loading_rule(entry, expected):
+    assert is_loading_model_entry(entry) is expected

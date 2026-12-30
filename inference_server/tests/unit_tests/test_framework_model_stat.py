@@ -1,26 +1,34 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 import requests_mock as rm
 
 from inference_models.errors import (
+    ForbiddenModelAccessError,
     ModelNotFoundError,
     ModelRetrievalError,
+    PaymentRequiredModelAccessError,
     RetryError,
     UnauthorizedModelAccessError,
+    UsagePausedModelAccessError,
 )
 from inference_models.weights_providers import roboflow as roboflow_provider
+from inference_server.framework import model_stat
 from inference_server.framework.entities import CommonRequestParams
 from inference_server.framework.model_stat import (
     ModelStat,
     _reset_cache_for_tests,
     _TtlLruCache,
+    registry_refusal_status,
     stat_model_details_while_checking_auth,
     stat_model_while_checking_auth,
 )
@@ -313,6 +321,10 @@ async def test_pipeline_stage_authorization_is_cached_per_api_key():
     ]
 
 
+def _key(model_id: str) -> tuple:
+    return model_stat._lookup_key(model_id, "k", extra_headers={}, via_stat_route=False)
+
+
 @pytest.mark.asyncio
 async def test_pipeline_result_is_not_cached_under_the_synthetic_id():
     from inference_server.framework import model_stat
@@ -323,9 +335,9 @@ async def test_pipeline_result_is_not_cached_under_the_synthetic_id():
         await stat_model_while_checking_auth(
             CommonRequestParams(model_id="pp_ocr/small-medium", api_key="k")
         )
-        assert model_stat._cache.get(("pp_ocr/small-medium", "k", ())) is None
-        model_stat._cache._data.pop((_DET_SMALL, "k", ()))
-        model_stat._cache._data.pop((_REC_MEDIUM, "k", ()))
+        assert model_stat._cache.get(_key("pp_ocr/small-medium")) is None
+        model_stat._cache._data.pop(_key(_DET_SMALL))
+        model_stat._cache._data.pop(_key(_REC_MEDIUM))
         table[_REC_MEDIUM] = UnauthorizedModelAccessError(
             message=_REC_MEDIUM, help_url=""
         )
@@ -557,3 +569,488 @@ async def test_details_of_passthrough_carry_no_architecture():
     )
 
     assert details == ModelStat(task_type="passthrough", default_action="infer")
+
+
+def _blocked_registry(started: threading.Event, release: threading.Event, calls: list):
+    def _metadata(model_id, api_key=None, **_):
+        calls.append((model_id, api_key))
+        started.set()
+        release.wait(10)
+        return _meta()
+
+    return patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    )
+
+
+def _fake_clock(now: list):
+    return patch(
+        "inference_server.framework.model_stat.time",
+        SimpleNamespace(monotonic=lambda: now[0]),
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancelling_one_waiter_does_not_fail_another_sharing_its_lookup():
+    started, release, calls = threading.Event(), threading.Event(), []
+    cp = CommonRequestParams(model_id="acme/1", api_key="k")
+    with _blocked_registry(started, release, calls):
+        first = asyncio.create_task(stat_model_while_checking_auth(cp))
+        second = asyncio.create_task(stat_model_while_checking_auth(cp))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        finally:
+            release.set()
+        assert await second == ("object-detection", "infer")
+
+    assert calls == [("acme/1", "k")]
+    assert model_stat._inflight == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, expected",
+    [
+        (ModelNotFoundError, LookupError),
+        (PaymentRequiredModelAccessError, RuntimeError),
+        (ForbiddenModelAccessError, RuntimeError),
+        (UsagePausedModelAccessError, RuntimeError),
+    ],
+)
+async def test_registry_refusals_are_cached_for_ten_seconds(raised, expected):
+    now = [1000.0]
+    calls: list = []
+
+    def _metadata(model_id, api_key=None, **_):
+        calls.append(model_id)
+        raise raised(message="refused", help_url="")
+
+    cp = CommonRequestParams(model_id="acme/1", api_key="k")
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), _fake_clock(now):
+        for _ in range(2):
+            with pytest.raises(expected) as first_errors:
+                await stat_model_while_checking_auth(cp)
+            assert isinstance(first_errors.value.__cause__, raised)
+        now[0] += 9.0
+        with pytest.raises(expected):
+            await stat_model_while_checking_auth(cp)
+        assert calls == ["acme/1"]
+
+        now[0] += 2.0
+        with pytest.raises(expected):
+            await stat_model_while_checking_auth(cp)
+
+    assert calls == ["acme/1", "acme/1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        RetryError(message="timed out", help_url=""),
+        ModelRetrievalError(message="registry answered 500", help_url=""),
+        OSError("connection refused"),
+    ],
+)
+async def test_transient_registry_failures_are_not_cached(raised):
+    now = [1000.0]
+    outcomes = iter([raised])
+    calls: list = []
+
+    def _metadata(model_id, api_key=None, **_):
+        calls.append(model_id)
+        outcome = next(outcomes, None)
+        if outcome is not None:
+            raise outcome
+        return _meta()
+
+    cp = CommonRequestParams(model_id="acme/1", api_key="k")
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), _fake_clock(now):
+        with pytest.raises(RuntimeError):
+            await stat_model_while_checking_auth(cp)
+        assert await stat_model_while_checking_auth(cp) == ("object-detection", "infer")
+
+    assert calls == ["acme/1", "acme/1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, status_code",
+    [
+        (PaymentRequiredModelAccessError, 402),
+        (ForbiddenModelAccessError, 403),
+        (UsagePausedModelAccessError, 423),
+    ],
+)
+async def test_registry_refusals_carry_the_registry_status(raised, status_code):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=raised(message="refused", help_url=""),
+    ):
+        with pytest.raises(RuntimeError) as refused:
+            await stat_model_while_checking_auth(
+                CommonRequestParams(model_id="acme/1", api_key="k")
+            )
+
+    assert type(refused.value) is RuntimeError
+    assert isinstance(refused.value.__cause__, raised)
+    assert registry_refusal_status(refused.value) == status_code
+
+
+@pytest.mark.asyncio
+async def test_lookup_keys_never_hold_the_raw_api_key():
+    secret = "raw-secret-api-key"
+    started, release, calls = threading.Event(), threading.Event(), []
+    with _blocked_registry(started, release, calls):
+        lookup = asyncio.create_task(
+            stat_model_while_checking_auth(
+                CommonRequestParams(model_id="acme/1", api_key=secret)
+            )
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            in_flight_keys = repr(list(model_stat._inflight))
+        finally:
+            release.set()
+        await lookup
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=ModelNotFoundError(message="nope", help_url=""),
+    ):
+        with pytest.raises(LookupError):
+            await stat_model_while_checking_auth(
+                CommonRequestParams(model_id="acme/2", api_key=secret)
+            )
+
+    assert "acme/1" in in_flight_keys
+    assert secret not in in_flight_keys
+    assert len(model_stat._cache._data) == 1
+    assert secret not in repr(list(model_stat._cache._data))
+    assert secret not in repr(list(getattr(model_stat, "_negative_cache")._data))
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_never_returns_is_released_at_the_deadline():
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def _metadata(model_id, api_key=None, **_):
+        calls.append(model_id)
+        if len(calls) == 1:
+            started.set()
+            release.wait(10)
+        return _meta()
+
+    cp = CommonRequestParams(model_id="acme/1", api_key="k")
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), patch(
+        "inference_server.framework.model_stat._LOOKUP_DEADLINE_S", 0.05, create=True
+    ):
+        try:
+            with pytest.raises(RuntimeError) as timed_out:
+                await stat_model_while_checking_auth(cp)
+            assert started.is_set()
+            assert model_stat._inflight == {}
+            assert await stat_model_while_checking_auth(cp) == (
+                "object-detection",
+                "infer",
+            )
+        finally:
+            release.set()
+
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+    assert calls == ["acme/1", "acme/1"]
+
+
+def test_stat_route_tries_share_one_deadline(monkeypatch):
+    from inference_server import configuration, platform_http
+
+    now = [100.0]
+    timeouts: list = []
+
+    def _get(url, *, headers, timeout):
+        timeouts.append(timeout)
+        now[0] += 70.0
+        response = requests.Response()
+        response.status_code = 503
+        return response
+
+    monkeypatch.setattr(configuration, "TRANSIENT_ROBOFLOW_API_ERRORS", {503})
+    monkeypatch.setattr(configuration, "TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES", 3)
+    monkeypatch.setattr(platform_http, "_sleep", lambda _s: None)
+    monkeypatch.setattr(platform_http, "API_REQUEST_TIMEOUT_S", 120.0)
+    monkeypatch.setattr(platform_http, "get_keeping_secrets_on_origin", _get)
+    monkeypatch.setattr(model_stat, "_LOOKUP_DEADLINE_S", 120.0, raising=False)
+    monkeypatch.setattr(model_stat, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    with pytest.raises(RetryError) as timed_out:
+        model_stat._get_model_stat(
+            "acme/1",
+            api_key="k",
+            proxy_url_builder=lambda url, query: url,
+            deadline=220.0,
+        )
+
+    assert timeouts == [120.0, 50.0]
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+
+
+@pytest.mark.asyncio
+async def test_a_queued_stat_route_lookup_tries_only_for_what_is_left_of_its_deadline(
+    monkeypatch,
+):
+    from inference_server import platform_http
+
+    class _CountingExecutor(ThreadPoolExecutor):
+        submitted = 0
+
+        def submit(self, *args, **kwargs):
+            self.submitted += 1
+            return super().submit(*args, **kwargs)
+
+    now = [100.0]
+    release = threading.Event()
+    timeouts: list = []
+
+    def _blocked(model_id, api_key=None, **_):
+        release.wait(10)
+        return _meta()
+
+    def _get(url, *, headers, timeout):
+        timeouts.append(timeout)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = (
+            b'{"modelMetadata": {"taskType": "object-detection",'
+            b' "modelArchitecture": "yolov8"}}'
+        )
+        return response
+
+    executor = _CountingExecutor(max_workers=1)
+    monkeypatch.setattr(model_stat, "_lookup_executor", executor)
+    monkeypatch.setattr(model_stat, "_LOOKUP_DEADLINE_S", 5.0)
+    monkeypatch.setattr(model_stat, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _blocked)
+    monkeypatch.setattr(platform_http, "API_REQUEST_TIMEOUT_S", 120.0)
+    monkeypatch.setattr(platform_http, "get_keeping_secrets_on_origin", _get)
+
+    blocking = asyncio.ensure_future(
+        stat_model_while_checking_auth(
+            CommonRequestParams(model_id="blocking/1", api_key="k")
+        )
+    )
+    queued = asyncio.ensure_future(
+        model_stat.stat_model_details_while_checking_auth(
+            CommonRequestParams(model_id="acme/1", api_key="k"), via_stat_route=True
+        )
+    )
+    try:
+        for _ in range(500):
+            if executor.submitted == 2:
+                break
+            await asyncio.sleep(0.01)
+        now[0] = 103.0
+        release.set()
+        stat = await asyncio.wait_for(queued, 5)
+        await asyncio.wait_for(blocking, 5)
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+
+    assert stat.task_type == "object-detection"
+    assert timeouts == [2.0]
+
+
+@pytest.mark.asyncio
+async def test_cached_refusals_hold_no_traceback_and_no_raw_key():
+    secret = "raw-secret-api-key"
+    cp = CommonRequestParams(model_id="acme/1", api_key=secret)
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=ForbiddenModelAccessError(message="refused", help_url=""),
+    ) as fetch:
+        for _ in range(2):
+            with pytest.raises(RuntimeError) as refused:
+                await stat_model_while_checking_auth(cp)
+
+    cached = [value for _, value in model_stat._negative_cache._data.values()]
+    assert fetch.call_count == 1
+    assert len(cached) == 1
+    assert not isinstance(cached[0], BaseException)
+    assert getattr(cached[0], "__traceback__", None) is None
+    assert secret not in repr(cached)
+    assert isinstance(refused.value.__cause__, ForbiddenModelAccessError)
+    assert refused.value.__cause__.__traceback__ is None
+    assert str(refused.value) == str(ForbiddenModelAccessError("refused", ""))
+
+
+@pytest.mark.asyncio
+async def test_lookup_keys_never_hold_platform_header_values():
+    secret = "service-access-token"
+    headers = iter(
+        [
+            {"X-Access-Token": secret, "X-Workspace": "ws-a"},
+            {"X-Access-Token": secret, "X-Workspace": "ws-b"},
+            {"X-Access-Token": secret, "X-Workspace": "ws-a"},
+        ]
+    )
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=_meta(),
+    ) as fetch, patch(
+        "inference_server.framework.model_stat._platform_stat_headers",
+        side_effect=lambda: next(headers),
+    ):
+        for _ in range(3):
+            await stat_model_while_checking_auth(
+                CommonRequestParams(model_id="acme/1", api_key="k")
+            )
+
+    assert fetch.call_count == 2
+    assert secret not in repr(list(model_stat._cache._data))
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_queued_behind_stuck_threads_fails_at_the_deadline_without_running():
+    release = threading.Event()
+    calls: list = []
+
+    def _metadata(model_id, api_key=None, **_):
+        calls.append(model_id)
+        if model_id.startswith("stuck/"):
+            release.wait(10)
+        return _meta()
+
+    executor = ThreadPoolExecutor(max_workers=2)
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), patch("inference_server.framework.model_stat._lookup_executor", executor), patch(
+        "inference_server.framework.model_stat._LOOKUP_DEADLINE_S", 0.2
+    ):
+        try:
+            for index in range(2):
+                with pytest.raises(RuntimeError):
+                    await stat_model_while_checking_auth(
+                        CommonRequestParams(model_id=f"stuck/{index}", api_key="k")
+                    )
+            started_at = time.monotonic()
+            with pytest.raises(RuntimeError) as timed_out:
+                await stat_model_while_checking_auth(
+                    CommonRequestParams(model_id="fresh/0", api_key="k")
+                )
+            assert time.monotonic() - started_at >= 0.15
+        finally:
+            release.set()
+
+        assert await stat_model_while_checking_auth(
+            CommonRequestParams(model_id="fresh/0", api_key="k")
+        ) == ("object-detection", "infer")
+    executor.shutdown(wait=True)
+
+    assert type(timed_out.value) is RuntimeError
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+    assert calls.count("fresh/0") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_cold_lookups_larger_than_the_lookup_threads_is_served():
+    def _metadata(model_id, api_key=None, **_):
+        time.sleep(0.2)
+        return _meta()
+
+    burst = model_stat._LOOKUP_THREADS + 8
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ):
+        results = await asyncio.gather(
+            *(
+                stat_model_while_checking_auth(
+                    CommonRequestParams(model_id=f"acme/{index}", api_key="k")
+                )
+                for index in range(burst)
+            ),
+            return_exceptions=True,
+        )
+
+    assert results == [("object-detection", "infer")] * burst
+
+
+@pytest.mark.asyncio
+async def test_pipeline_stage_lookups_share_the_pipeline_lookup_deadline(monkeypatch):
+    from inference_server import configuration
+
+    def _metadata(model_id, api_key=None, **_):
+        time.sleep(0.3)
+        return _meta(task_type="object-detection")
+
+    monkeypatch.setattr(configuration, "MAX_CONCURRENT_IMAGES_PER_REQUEST", 1)
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        side_effect=_metadata,
+    ), patch("inference_server.framework.model_stat._LOOKUP_DEADLINE_S", 0.4):
+        started_at = time.monotonic()
+        with pytest.raises(RuntimeError) as timed_out:
+            await stat_model_while_checking_auth(
+                CommonRequestParams(model_id="pp_ocr/small-medium", api_key="k")
+            )
+        elapsed = time.monotonic() - started_at
+
+    assert elapsed < 0.55
+    assert isinstance(timed_out.value.__cause__, requests.exceptions.Timeout)
+    assert _key("pp_ocr/small-medium") not in model_stat._inflight
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_type, architecture, expected",
+    [
+        ("interactive-instance-segmentation", "sam3", "embed_images"),
+        ("vlm", "florence-2", "caption"),
+        ("vlm", "moondream2", "caption"),
+        ("vlm", "paligemma", "prompt"),
+        ("interactive-instance-segmentation", "sam", "embed"),
+        ("instance-segmentation", "sam3", "infer"),
+        ("object-detection", "rfdetr", "infer"),
+        ("vlm", "unknown-architecture", "prompt"),
+        ("embedding", None, "embed_images"),
+    ],
+)
+async def test_model_default_action_is_the_family_default_when_dispatch_serves_it(
+    task_type, architecture, expected
+):
+    with patch(
+        "inference_server.framework.model_stat.get_one_page_of_model_metadata",
+        return_value=_registry_meta(task_type=task_type, architecture=architecture),
+    ):
+        details = await stat_model_details_while_checking_auth(
+            CommonRequestParams(model_id="acme/1", api_key="k")
+        )
+
+    assert model_stat.model_default_action(details) == expected
+    assert details.default_action == model_stat._DEFAULT_ACTION_BY_TASK_TYPE.get(
+        task_type, "infer"
+    )
+
+
+def test_family_whose_backends_declare_different_actions_has_no_family_actions():
+    registry = {("fam", "vlm", "hf"): "first", ("fam", "vlm", "onnx"): "second"}
+    declared = {"first": ("caption", "prompt"), "second": ("prompt", "caption")}
+    with patch.object(model_stat, "REGISTERED_MODELS", registry), patch.object(
+        model_stat, "_declared_actions", side_effect=declared.get
+    ):
+        families = model_stat._model_families()
+
+    assert families[("fam", "vlm")] is None

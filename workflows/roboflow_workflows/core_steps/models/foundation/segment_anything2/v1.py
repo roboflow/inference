@@ -380,8 +380,7 @@ class SegmentAnything2BlockV1(WorkflowBlock):
         threshold: float,
     ) -> InstanceSegmentationInferenceResponse:
         """Convert remote SAM2 response to InstanceSegmentationInferenceResponse."""
-        image_width = image.numpy_image.shape[1]
-        image_height = image.numpy_image.shape[0]
+        image_height, image_width = image.get_height_and_width()
         predictions = []
 
         remote_predictions = result.get("predictions", [])
@@ -541,8 +540,7 @@ def convert_sam2_segmentation_response_to_inference_instances_seg_response(
     prompt_detection_ids: List[Optional[str]],
     threshold: float,
 ) -> InstanceSegmentationInferenceResponse:
-    image_width = image.numpy_image.shape[1]
-    image_height = image.numpy_image.shape[0]
+    image_height, image_width = image.get_height_and_width()
     predictions = []
     if len(prompt_class_ids) == 0:
         prompt_class_ids = [0 for _ in range(len(sam2_segmentation_predictions))]

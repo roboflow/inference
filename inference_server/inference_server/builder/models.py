@@ -9,6 +9,8 @@ from inference_server.builder import model_cache
 
 logger = logging.getLogger(__name__)
 
+_EXTRA_ALIASES = {"sam3-3d-objects": "captoin-t38zo/1"}
+
 
 def _offline_loadable_model_ids() -> Optional[Set[str]]:
     """Ids (canonical + recorded aliases) the offline-weights registry can serve.
@@ -153,7 +155,7 @@ async def list_models_with_status(bridge) -> Tuple[List[Dict[str, Any]], bool]:
         blocks = []
 
     reverse_aliases: Dict[str, List[str]] = {}
-    for alias, canonical in REGISTERED_ALIASES.items():
+    for alias, canonical in {**REGISTERED_ALIASES, **_EXTRA_ALIASES}.items():
         reverse_aliases.setdefault(canonical, []).append(alias)
 
     cache_scan = await asyncio.to_thread(model_cache.list_cached_models_with_status)

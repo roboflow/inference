@@ -26,6 +26,7 @@ from inference.core.env import (
     USE_INFERENCE_MODELS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.roboflow import DEFAULT_COLOR_PALETTE
 from inference.core.roboflow_api import (
@@ -35,7 +36,7 @@ from inference.core.roboflow_api import (
 from inference.core.utils.image_utils import load_image_bgr, load_image_rgb
 from inference.core.utils.visualisation import draw_detection_predictions
 from inference.usage_tracking.collector import usage_collector
-from inference_models import AutoModel, Detections
+from inference_models import Detections
 from inference_models.models.owlv2.cache import (
     InMemoryOwlV2ClassEmbeddingsCache,
     InMemoryOwlV2ImageEmbeddingsCache,

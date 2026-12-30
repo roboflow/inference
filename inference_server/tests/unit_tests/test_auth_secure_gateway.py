@@ -79,6 +79,66 @@ def test_wrapped_lookup_goes_through_the_gateway(session, gateway):
     assert proxied == f"{API_BASE}/?api_key=k1&nocache=true"
 
 
+def test_direct_lookup_sends_internal_service_secret(session, no_gateway, monkeypatch):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+
+    asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert session.requests == [
+        (
+            f"{API_BASE}/",
+            {
+                "params": {"api_key": "k1", "nocache": "true"},
+                "headers": {"X-Roboflow-Internal-Service-Secret": "s3cret"},
+                "allow_redirects": False,
+            },
+        )
+    ]
+
+
+def test_direct_lookup_redirect_is_backend_unavailable_and_not_cached(
+    no_gateway, monkeypatch, caplog
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+    session = RecordingSession(response=_FakeResp(301))
+    monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(AuthBackendUnavailable):
+            asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert auth_mod._cache == {}
+    assert "301" in caplog.text
+    assert "k1" not in caplog.text
+
+
+def test_redirect_without_secret_is_a_backend_failure(no_gateway, monkeypatch):
+    # Redirects are followed here, so a 3xx arrives only when it names no
+    # Location: an unusable answer, not a rejected key.
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", None)
+    session = RecordingSession(response=_FakeResp(301))
+    monkeypatch.setattr(auth_mod, "_get_session", lambda: session)
+
+    with pytest.raises(AuthBackendUnavailable) as raised:
+        asyncio.run(auth_mod.validate_api_key("k1"))
+
+    assert raised.value.status_code == 502
+    assert auth_mod._cache == {}
+    assert "allow_redirects" not in session.requests[0][1]
+
+
+def test_wrapped_lookup_never_sends_internal_service_secret(
+    session, gateway, monkeypatch
+):
+    monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "s3cret")
+
+    asyncio.run(auth_mod.validate_api_key("k1", through_secure_gateway=True))
+
+    ((url, kwargs),) = session.requests
+    assert str(url).startswith(f"{GATEWAY}/proxy?url=")
+    assert "headers" not in kwargs
+
+
 def test_wrapped_lookup_is_identical_to_direct_without_a_gateway(session, no_gateway):
     asyncio.run(auth_mod.validate_api_key("k1", through_secure_gateway=True))
 
@@ -206,7 +266,9 @@ def test_cache_limit_holds_over_wrapped_and_direct_entries(
 
 def test_v2_bearer_auth_performs_the_direct_lookup_with_a_gateway(session, gateway):
     sent, downstream = _run_middleware(
-        _http_scope("/v2/models/infer", [(b"authorization", b"Bearer k1")]),
+        _http_scope(
+            "/v2/models/infer", [(b"authorization", b"Bearer k1")], method="POST"
+        ),
         validate=auth_mod.validate_api_key,
     )
 

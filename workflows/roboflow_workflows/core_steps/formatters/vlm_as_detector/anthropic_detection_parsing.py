@@ -91,7 +91,7 @@ def parse_anthropic_object_detection_response(
         return empty_detections_with_image_metadata(image=image)
 
     class_name2id = create_classes_index(classes=classes)
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
 
     xyxy, class_id, class_name, confidence = [], [], [], []
     for detection in parsed_data:

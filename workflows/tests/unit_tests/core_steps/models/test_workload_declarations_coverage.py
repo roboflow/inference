@@ -39,7 +39,6 @@ MODELS_PACKAGE = "roboflow_workflows.core_steps.models"
 ALLOWED_RESTRICTION_CODES = {
     "deprecated_block_always_raises",
     "hosted_endpoint_disabled_by_flag",
-    "oriented_object_detection_hosted_remote_unsupported",
     "remote_step_execution_not_supported",
     "requires_gpu_for_local_execution",
     "roboflow_internal_endpoint_only",

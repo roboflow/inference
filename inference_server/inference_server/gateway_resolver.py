@@ -27,7 +27,13 @@ The element is optional: callers that read it treat a two-element tuple as
 a failure of unknown cause. A gateway may also expose
 ``last_load_failure(model_id, instance="")`` returning the failure tuple of
 the latest load of a model while no newer load has been started, or None;
-callers treat a gateway without it as having nothing to report.
+callers treat a gateway without it as having nothing to report. A gateway
+may also expose ``load_generation(model_id, instance="")``, a synchronous
+call returning a number that changes whenever a load of the model is
+scheduled and again once that load has finished, and that never returns to
+an earlier value; the v2 model routes answer with the class names they
+cached for a model only while the number stays the same, and answer without
+class names from a gateway without it.
 
 Version 3 adds the stream pipeline surface: ``model_supports_stream_pipeline``,
 ``get_model_pipeline_depth``, ``flush_model_stream_pipeline`` and
@@ -56,8 +62,11 @@ _EPS_LOCK = threading.Lock()
 def _build_direct_gateway() -> Any:
     from inference_model_manager.model_manager import ModelManager
     from inference_server.gateway import ModelManagerGateway
+    from inference_server.platform_http import build_platform_service_headers
 
-    return ModelManagerGateway(ModelManager())
+    load_kwargs = {"weights_provider_extra_headers": build_platform_service_headers()}
+
+    return ModelManagerGateway(ModelManager(), load_kwargs=load_kwargs)
 
 
 GATEWAY_FACTORIES["direct"] = _build_direct_gateway

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Token-expensive workflows integration tests — December 3, 2026
+
+- Add the `token_expensive` pytest marker for workflows integration tests that
+  call third-party models through the Roboflow API proxy and are billed per
+  token. `tests/workflows/integration_tests/conftest.py` skips them unless the
+  run selects them with `-m token_expensive`, so the workflows grids and plain
+  local runs never spend tokens.
+- Add `integration_tests_workflows_token_expensive_x86.yml`, the only workflow
+  that selects them: on push to main and manual dispatch, Python 3.12 only,
+  `USE_INFERENCE_MODELS=true` only, no matrix.
+
 ### Persistent model cache on the GPU runner — October 21, 2026
 
 - Mount a per-leg directory under the runner user's home as the server test

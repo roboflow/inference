@@ -13,7 +13,9 @@ from roboflow_workflows.core_steps.common.utils import (
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
+    HOSTED_DETECT_URL,
     LOCAL_INFERENCE_API_URL,
+    WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
     WORKFLOWS_REMOTE_API_TARGET,
 )
 from roboflow_workflows.execution_engine.entities.base import (
@@ -36,32 +38,17 @@ from roboflow_workflows.execution_engine.entities.types import (
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
     RuntimeRestriction,
-    Severity,
     WorkOperation,
 )
 from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlock,
     WorkflowBlockManifest,
-    actual_restrictions_of,
     roboflow_platform_model,
 )
 from roboflow_workflows.prototypes.models_provider import ModelsProvider
 
 from inference_sdk import InferenceConfiguration, InferenceHTTPClient
-
-# Native OBB runs on API v1 only (/infer/oriented_object_detection); the hosted per-task model APIs (detect.roboflow.com
-# and the like) are API v0 and serve no oriented-box model, so a remote step needs a self-hosted inference server.
-HOSTED_REMOTE_UNSUPPORTED_RESTRICTION = RuntimeRestriction(
-    code="oriented_object_detection_hosted_remote_unsupported",
-    severity=Severity.HARD,
-    note=(
-        "Block raises ValueError as a remote step with WORKFLOWS_REMOTE_API_TARGET=hosted: no hosted API serves "
-        "native oriented-box models; run it locally or against a self-hosted inference server."
-    ),
-    applies_to_step_execution_modes=[StepExecutionMode.REMOTE],
-    applies_to_configuration={"WORKFLOWS_REMOTE_API_TARGET": "hosted"},
-)
 
 
 class BlockManifest(WorkflowBlockManifest):
@@ -72,8 +59,22 @@ class BlockManifest(WorkflowBlockManifest):
             "name": "Oriented Object Detection Model",
             "version": "v1",
             "block_type": "model",
-            "short_description": "Predict native rectangles and class-specific fronts.",
+            "short_description": "Detect objects with rotated bounding boxes and "
+            "predict which way they face when heading is enabled.",
             "license": "Apache-2.0",
+            "search_keywords": [
+                "obb",
+                "rfdetr",
+                "rf-detr",
+                "rotated bounding boxes",
+                "oriented bounding boxes",
+            ],
+            "ui_manifest": {
+                "section": "model",
+                "icon": "far fa-chart-network",
+                "blockPriority": 0,
+                "inference": True,
+            },
         }
     )
     type: Literal["roboflow_core/roboflow_oriented_object_detection_model@v1"]
@@ -125,25 +126,11 @@ class BlockManifest(WorkflowBlockManifest):
         """
         return [WorkOperation.MODEL_INFERENCE]
 
-    @classmethod
-    def get_restrictions(cls) -> List[RuntimeRestriction]:
-        return [HOSTED_REMOTE_UNSUPPORTED_RESTRICTION]
-
     def get_actual_restrictions(
         self, *, ignore_environment_restrictions: bool = False
     ) -> Discovery[RuntimeRestriction]:
-        """Declare that remote steps need a self-hosted inference server.
-
-        Args:
-            ignore_environment_restrictions: Whether to omit host restrictions.
-
-        Returns:
-            The hosted-remote restriction, for this step.
-        """
-        return actual_restrictions_of(
-            declared=[HOSTED_REMOTE_UNSUPPORTED_RESTRICTION],
-            node_id=f"$steps.{getattr(self, 'name', '')}",
-            ignore_environment_restrictions=ignore_environment_restrictions,
+        return Discovery[RuntimeRestriction](
+            items=[], complete=True, unknown_reasons=[]
         )
 
     def discover_dependent_resources(self) -> List[DependentResource]:
@@ -202,18 +189,20 @@ class RoboflowOrientedObjectDetectionModelBlockV1(WorkflowBlock):
                 class_filter=class_filter,
             )
         elif self._mode is StepExecutionMode.REMOTE:
-            if WORKFLOWS_REMOTE_API_TARGET == "hosted":
-                raise ValueError(
-                    "Oriented object detection cannot run as a remote step with WORKFLOWS_REMOTE_API_TARGET=hosted: "
-                    "no hosted API serves native oriented-box models. Run the step locally, or set "
-                    "WORKFLOWS_REMOTE_API_TARGET to target a self-hosted inference server (LOCAL_INFERENCE_API_URL)."
-                )
+            # The hosted API serves this task on the API v0 route /{model_id}; a
+            # self-hosted server also has /infer/oriented_object_detection (API v1).
+            hosted = WORKFLOWS_REMOTE_API_TARGET == "hosted"
             client = InferenceHTTPClient(
-                api_url=LOCAL_INFERENCE_API_URL, api_key=self._api_key
+                api_url=HOSTED_DETECT_URL if hosted else LOCAL_INFERENCE_API_URL,
+                api_key=self._api_key,
             )
-            client.select_api_v1()
+            if hosted:
+                client.select_api_v0()
+            else:
+                client.select_api_v1()
             client.configure(
                 InferenceConfiguration(
+                    api_key_transport=WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
                     confidence_threshold=confidence,
                     max_detections=max_detections,
                     class_filter=class_filter,
@@ -243,8 +232,20 @@ class NativeOBBVisualizationManifest(WorkflowBlockManifest):
             "name": "Oriented Box Visualization",
             "version": "v1",
             "block_type": "visualization",
-            "short_description": "Draw oriented footprints and class-specific front edges.",
+            "short_description": "Draw rotated bounding boxes and highlight the "
+            "front edge when available.",
             "license": "Apache-2.0",
+            "search_keywords": [
+                "obb",
+                "annotator",
+                "rotated bounding boxes",
+                "oriented bounding boxes",
+            ],
+            "ui_manifest": {
+                "section": "visualization",
+                "icon": "far fa-object-group",
+                "blockPriority": 0,
+            },
         }
     )
     type: Literal["roboflow_core/oriented_box_visualization@v1"]

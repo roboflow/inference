@@ -31,11 +31,15 @@ else:
     )
 os.environ[_OFFLINE_MODE_PROCESS_LATCH_ENV] = str(OFFLINE_MODE)
 
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
 logger = logging.getLogger(__name__)
 
-# Service credentials a deployment may add through ROBOFLOW_API_EXTRA_HEADERS.
-# A 401 can be about one of these (e.g. mid-rotation), so it is only read as a
-# verdict on the API key when none of them was sent.
+# Service credentials a deployment may add through ROBOFLOW_API_EXTRA_HEADERS
+# that can themselves trigger HTTP 401 OAuthException on /usage/inference (e.g.
+# mid-rotation), so a 401 is only read as a verdict on the API key when none of
+# them was sent. X-Roboflow-Internal-Service-Secret is intentionally not listed:
+# /usage/inference never returns 401 for it, and hosted fleets send it on every
+# direct usage POST.
 SERVICE_CREDENTIAL_HEADERS = frozenset(
     {"x-assume-identity-access-token", "x-external-usage-reporter-access-token"}
 )
@@ -226,6 +230,16 @@ def zip_usage_payloads(usage_payloads: List[APIKeyUsage]) -> List[APIKeyUsage]:
     return zipped_payloads
 
 
+def _outbound_row(row: Usage, api_key: APIKey) -> Dict[str, Any]:
+    """Return a copy of a usage row to post, with the API key instead of its hash."""
+    outbound_row = {key: value for key, value in row.items() if key != "api_key_hash"}
+    stream_session_id = outbound_row.pop("stream_session_id", None)
+    if stream_session_id:
+        outbound_row["exec_session_id"] = stream_session_id
+    outbound_row["api_key"] = api_key
+    return outbound_row
+
+
 def send_usage_payload(
     payload: UsagePayload,
     api_usage_endpoint_url: str,
@@ -234,6 +248,12 @@ def send_usage_payload(
     extra_headers: Optional[Dict[str, str]] = None,
 ) -> Set[APIKeyHash]:
     """Post the usage rows of one payload, one request per API key.
+
+    As in the API key checks of ``roboflow_api.py``, redirects are not followed
+    when the internal service secret header is sent.
+
+    ``payload`` is left untouched: callers queue rows that were not accepted, and
+    the API key must not be written to that queue.
 
     Args:
         payload: Usage rows keyed by API key hash, then by usage key.
@@ -265,17 +285,12 @@ def send_usage_payload(
         if not api_key:
             api_keys_hashes_failed.add(api_key_hash)
             continue
-        complete_workflow_payloads = [
-            w for w in workflow_payloads.values() if "processed_frames" in w
-        ]
         try:
-            for workflow_payload in complete_workflow_payloads:
-                if "api_key_hash" in workflow_payload:
-                    del workflow_payload["api_key_hash"]
-                stream_session_id = workflow_payload.pop("stream_session_id", None)
-                if stream_session_id:
-                    workflow_payload["exec_session_id"] = stream_session_id
-                workflow_payload["api_key"] = api_key
+            complete_workflow_payloads = [
+                _outbound_row(w, api_key=api_key)
+                for w in workflow_payloads.values()
+                if "processed_frames" in w
+            ]
             if not extra_headers:
                 extra_headers = {}
             response = requests.post(
@@ -284,6 +299,7 @@ def send_usage_payload(
                 verify=ssl_verify,
                 headers={"Authorization": f"Bearer {api_key}", **extra_headers},
                 timeout=1,
+                allow_redirects=INTERNAL_SERVICE_SECRET_HEADER not in extra_headers,
             )
         except Exception:
             api_keys_hashes_failed.add(api_key_hash)

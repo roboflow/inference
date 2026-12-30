@@ -1,5 +1,7 @@
-from typing import List, Literal, Optional, Type, Union
+from typing import List, Literal, Optional, Tuple, Type, Union
 
+import cv2
+import numpy as np
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.visualizations.common.base import OUTPUT_IMAGE_KEY
@@ -27,6 +29,11 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlockManifest,
 )
+from supervision.annotators.utils import resolve_color
+
+# annotate_masks reproduces MaskAnnotator.annotate of exactly these releases
+_VERIFIED_SUPERVISION_VERSIONS = frozenset({"0.30.6", "0.30.7", "0.30.8", "0.30.9"})
+_SUPERVISION_VERSION = sv.__version__
 
 TYPE: str = "roboflow_core/mask_visualization@v1"
 SHORT_DESCRIPTION = "Apply a mask over detected objects in an image."
@@ -195,7 +202,8 @@ class MaskVisualizationBlockV1(ColorableVisualizationBlock):
             scene = scene.copy()
         else:
             image.declare_numpy_image_mutated()
-        annotated_image = annotator.annotate(
+        annotated_image = annotate_masks(
+            annotator=annotator,
             scene=scene,
             detections=predictions,
         )
@@ -204,3 +212,111 @@ class MaskVisualizationBlockV1(ColorableVisualizationBlock):
                 origin_image_data=image, numpy_image=annotated_image
             )
         }
+
+
+def annotate_masks(
+    annotator: sv.MaskAnnotator,
+    scene: np.ndarray,
+    detections: sv.Detections,
+) -> np.ndarray:
+    masks = detections.mask
+    if (
+        _SUPERVISION_VERSION not in _VERIFIED_SUPERVISION_VERSIONS
+        or not isinstance(scene, np.ndarray)
+        or scene.ndim != 3
+        or scene.shape[2] != 3
+        or not isinstance(masks, np.ndarray)
+        or masks.dtype != bool
+        or masks.ndim != 3
+        or masks.shape[1:] != scene.shape[:2]
+    ):
+        return annotator.annotate(scene=scene, detections=detections)
+    if len(detections) > 0:
+        resolve_color(
+            color=annotator.color,
+            detections=detections,
+            detection_idx=0,
+            color_lookup=annotator.color_lookup,
+        )
+    supports = _mask_supports(masks)
+    roi = _annotation_roi(supports, detections.xyxy, scene.shape[:2])
+    if roi is None:
+        return scene
+    areas = np.zeros(len(supports), dtype=np.int64)
+    for detection_idx, box in enumerate(supports):
+        if box is not None:
+            bx1, by1, bx2, by2 = box
+            areas[detection_idx] = np.count_nonzero(
+                masks[detection_idx, by1:by2, bx1:bx2]
+            )
+    x1, y1, x2, y2 = roi
+    scene_roi = scene[y1:y2, x1:x2]
+    colored_mask = np.array(scene_roi, copy=True, dtype=np.uint8)
+    for detection_idx in np.flip(np.argsort(areas)):
+        color_bgr = resolve_color(
+            color=annotator.color,
+            detections=detections,
+            detection_idx=detection_idx,
+            color_lookup=annotator.color_lookup,
+        ).as_bgr()
+        box = supports[detection_idx]
+        if box is None:
+            continue
+        bx1, by1, bx2, by2 = box
+        canvas = colored_mask[by1 - y1 : by2 - y1, bx1 - x1 : bx2 - x1]
+        mask = masks[detection_idx, by1:by2, bx1:bx2]
+        for channel, value in enumerate(color_bgr):
+            canvas[..., channel][mask] = value
+    tmp = cv2.addWeighted(
+        colored_mask, annotator.opacity, scene_roi.copy(), 1 - annotator.opacity, 0
+    )
+    scene_roi[:] = tmp
+    return scene
+
+
+def _mask_supports(
+    masks: np.ndarray,
+) -> List[Optional[Tuple[int, int, int, int]]]:
+    supports = []
+    for mask, rows in zip(masks, masks.any(axis=2)):
+        ys = np.flatnonzero(rows)
+        if len(ys) == 0:
+            supports.append(None)
+            continue
+        y1, y2 = int(ys[0]), int(ys[-1]) + 1
+        xs = np.flatnonzero(mask[y1:y2].any(axis=0))
+        supports.append((int(xs[0]), y1, int(xs[-1]) + 1, y2))
+    return supports
+
+
+def _annotation_roi(
+    supports: List[Optional[Tuple[int, int, int, int]]],
+    xyxy: np.ndarray,
+    image_shape: Tuple[int, int],
+) -> Optional[Tuple[int, int, int, int]]:
+    present = [box for box in supports if box is not None]
+    if not present:
+        return None
+    union = (
+        min(box[0] for box in present),
+        min(box[1] for box in present),
+        max(box[2] for box in present),
+        max(box[3] for box in present),
+    )
+    if xyxy is None or len(xyxy) == 0:
+        return union
+    image_h, image_w = image_shape
+    x1 = max(0, int(np.floor(xyxy[:, 0].min())))
+    y1 = max(0, int(np.floor(xyxy[:, 1].min())))
+    x2 = min(image_w, int(np.floor(xyxy[:, 2].max())) + 1)
+    y2 = min(image_h, int(np.floor(xyxy[:, 3].max())) + 1)
+    if (
+        x1 < x2
+        and y1 < y2
+        and x1 <= union[0]
+        and y1 <= union[1]
+        and union[2] <= x2
+        and union[3] <= y2
+    ):
+        return x1, y1, x2, y2
+    return union

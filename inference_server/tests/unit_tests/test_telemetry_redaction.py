@@ -119,7 +119,7 @@ async def test_invalid_platform_url_does_not_export_configured_key(
         "inference_server.legacy.errors.LegacyHTTPError"
     )
     assert "MissingSchema" in event.attributes["exception.stacktrace"]
-    assert "api_key=[REDACTED]" in event.attributes["exception.stacktrace"]
+    assert "api_key=***" in event.attributes["exception.stacktrace"]
     assert api_key not in span.to_json()
 
 
@@ -141,3 +141,24 @@ def test_unconfigured_credentials_preserve_error_diagnostics(
     assert event.attributes["exception.stacktrace"] == (
         "ValueError: model demo/1 unavailable\n"
     )
+
+
+def test_exported_errors_redact_secondary_internal_service_secret(
+    monkeypatch, exported_spans
+):
+    tracer, exporter = exported_spans
+    secondary_secret = "synthetic-secondary-internal-secret"
+    monkeypatch.setattr(configuration, "PRELOAD_API_KEY", None)
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "synthetic-primary-secret"
+    )
+    monkeypatch.setattr(
+        configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY", secondary_secret
+    )
+
+    with tracer.start_as_current_span("model.load"):
+        telemetry.record_error(ValueError(f"upstream rejected {secondary_secret}"))
+
+    (span,) = exporter.get_finished_spans()
+    assert span.status.description == "upstream rejected [REDACTED]"
+    assert secondary_secret not in span.to_json()

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import Response
 
@@ -13,14 +13,8 @@ from inference_model_manager.serializers_typed import (
     serialize_sam_segmentation_compact,
 )
 from inference_server.framework.entities import CommonRequestParams
+from inference_server.framework.model_proxy import NO_CLASS_NAMES, ModelProxy
 from inference_server.serializers import serialize_json
-
-
-class _ModelProxy:
-    __slots__ = ("class_names",)
-
-    def __init__(self, class_names: Optional[list]):
-        self.class_names = class_names
 
 
 def _envelope(predictions: list, common: CommonRequestParams) -> Response:
@@ -40,7 +34,7 @@ def _envelope(predictions: list, common: CommonRequestParams) -> Response:
 
 
 def _embeddings_or_passthrough(
-    prediction: Any, proxy: _ModelProxy, common: CommonRequestParams
+    prediction: Any, proxy: ModelProxy, common: CommonRequestParams
 ) -> Any:
     if hasattr(prediction, "image_hash"):
         stripped = strip_tenant_namespace(prediction.image_hash, common.api_key)
@@ -54,14 +48,14 @@ def _embeddings_or_passthrough(
 
 def serialize_sam_embeddings(prediction: Any, common: CommonRequestParams) -> Response:
     items = prediction if isinstance(prediction, list) else [prediction]
-    proxy = _ModelProxy(class_names=None)
+    proxy = NO_CLASS_NAMES
     typed = [_embeddings_or_passthrough(p, proxy, common) for p in items]
     return _envelope(typed, common)
 
 
 def serialize_sam_masks(prediction: Any, common: CommonRequestParams) -> Response:
     items = prediction if isinstance(prediction, list) else [prediction]
-    proxy = _ModelProxy(class_names=None)
+    proxy = NO_CLASS_NAMES
     typed = [serialize_sam_segmentation_compact(p, proxy) for p in items]
     return _envelope(typed, common)
 
@@ -70,6 +64,6 @@ def serialize_sam_segmentation(
     prediction: Any, common: CommonRequestParams
 ) -> Response:
     items = prediction if isinstance(prediction, list) else [prediction]
-    proxy = _ModelProxy(class_names=None)
+    proxy = NO_CLASS_NAMES
     typed = [serialize_sam3_text_segmentation(p, proxy) for p in items]
     return _envelope(typed, common)

@@ -315,7 +315,7 @@ def _parse_google_vision_response(
 
     predictions[DETECTION_ID_KEY] = np.array(detections_id)
     predictions[PREDICTION_TYPE_KEY] = np.array(["ocr"] * len(predictions))
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     predictions[IMAGE_DIMENSIONS_KEY] = np.array(
         [[image_height, image_width]] * len(predictions)
     )

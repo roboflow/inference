@@ -31,11 +31,13 @@ class TimingCacheManager:
         cls,
         models_service_client: ModelsServiceClient,
         compilation_features: Dict[str, Any],
+        read_only: bool = False,
     ) -> "TimingCacheManager":
         return cls(
             cache_root=TIMING_CACHE_ROOT,
             models_service_client=models_service_client,
             compilation_features=compilation_features,
+            read_only=read_only,
         )
 
     def __init__(
@@ -43,11 +45,13 @@ class TimingCacheManager:
         cache_root: str,
         models_service_client: ModelsServiceClient,
         compilation_features: Dict[str, Any],
+        read_only: bool = False,
     ):
         self._cache_root = cache_root
         self._models_service_client = models_service_client
         self._compilation_features = compilation_features
-        self._should_not_populate_private_cache = False
+        # read_only: cache entries are still downloaded, but never uploaded.
+        self._should_not_populate_private_cache = read_only
 
     def get_cache_for_features(self) -> bytes:
         try:

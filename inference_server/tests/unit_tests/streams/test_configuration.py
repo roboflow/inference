@@ -14,6 +14,7 @@ from streamvision.stream.configuration import (
 )
 
 STREAM_ENV_NAMES = (
+    "ENABLE_STREAM_API",
     "ENABLE_TENSOR_DATA_REPRESENTATION",
     "ENABLE_WORKFLOWS_PROFILING",
     "WORKFLOWS_PROFILER_BUFFER_SIZE",
@@ -48,6 +49,7 @@ STREAM_ENV_NAMES = (
 )
 
 EXPLICIT_VALUES = {
+    "ENABLE_STREAM_API": "True",
     "STREAM_MANAGER_HOST": "0.0.0.0",
     "STREAM_MANAGER_PORT": "7171",
     "STREAM_MANAGER_SOCKET_TIMEOUT": "2.5",
@@ -268,6 +270,17 @@ def test_running_on_jetson_spelling_is_honoured():
     built = _built_configuration((("RUNNING_ON_JETSON", "True"),))
 
     assert built["runs_on_jetson"] is True
+
+
+def test_webrtc_modal_function_time_limit_is_carried(monkeypatch):
+    from inference_server import configuration
+    from inference_server.streams.configuration import build_streams_configuration
+
+    monkeypatch.setattr(configuration, "WEBRTC_MODAL_FUNCTION_TIME_LIMIT", 1234)
+
+    built = build_streams_configuration()
+
+    assert built.webrtc_modal_function_time_limit == 1234
 
 
 @pytest.fixture

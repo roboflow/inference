@@ -23,6 +23,10 @@ on:
           - instance-segmentation
           - classification
           - workflows
+      staging_model_id:
+        type: string
+        description: "Optional staging detection or instance segmentation model (project/version or workspace/model)"
+        required: false
 
 jobs:
   build:
@@ -31,6 +35,24 @@ jobs:
       group: public-depot
     timeout-minutes: 30
     steps:
+      - name: Validate staging model override
+        if: inputs.staging_model_id != ''
+        env:
+          MODEL_ID: ${{ inputs.staging_model_id }}
+          TARGET_ENV: ${{ inputs.environment }}
+          MODEL_TYPE: ${{ inputs.model_type }}
+        run: |
+          if [[ "$TARGET_ENV" != staging || ! "$MODEL_TYPE" =~ ^(object-detection|instance-segmentation)$ ]]; then
+            echo "::error::Select staging and a detection or instance segmentation model."
+            exit 1
+          fi
+          # The hosted route permits consecutive hyphens only in the model segment.
+          project_slug='[a-z0-9_]+(-[a-z0-9_]+)*'
+          model_slug='[a-z0-9_]+(-+[a-z0-9_]+)*'
+          if [[ ! "$MODEL_ID" =~ ^${project_slug}/${model_slug}$ ]]; then
+            echo "::error::Use a project/version or workspace/model identifier."
+            exit 1
+          fi
       - name: 🛎️ Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: 🐍 Set up Python 3.12
@@ -52,6 +74,23 @@ jobs:
           pip install --upgrade setuptools
           pip install -r requirements/requirements.cli.txt -r requirements/requirements.test.unit.txt -r requirements/requirements.sdk.http.txt
 
+      - name: Verify the selected staging model task
+        if: inputs.staging_model_id != ''
+        env:
+          MODEL_ID: ${{ inputs.staging_model_id }}
+          EXPECTED_TASK: ${{ inputs.model_type }}
+          ROBOFLOW_API_KEY: ${{ secrets.LOAD_TEST_STAGING_API_KEY }}
+        shell: bash
+        run: |
+          task=$(curl --fail --silent --show-error --max-time 30 \
+            --header "Authorization: Bearer $ROBOFLOW_API_KEY" \
+            --get --data-urlencode "modelId=$MODEL_ID" \
+            https://api.roboflow.one/models/v1/external/stat | jq -er '.modelMetadata.taskType')
+          if [[ "$task" != "$EXPECTED_TASK" ]]; then
+            echo "::error::Selected model has task '$task', expected '$EXPECTED_TASK'."
+            exit 1
+          fi
+
       - name: 🏋️‍♂️ Load test 🚨 PRODUCTION 🚨 SERVERLESS V2 | object-detection 🔥🔥🔥🔥
         if: ${{ github.event.inputs.environment == 'production' && github.event.inputs.model_type == 'object-detection' && github.event.inputs.test_target == 'serverless-v2' }}
         run: |
@@ -69,14 +108,14 @@ jobs:
         run: |
           ROBOFLOW_API_KEY=${{ secrets.LOAD_TEST_PRODUCTION_API_KEY }} python -m inference_cli.main benchmark api-speed -wid workflows-production-test -wn paul-guerrie-tang1 -d coco -rps 5 -br 500 -h https://serverless.roboflow.com --yes --output_location test_results.json --max_error_rate 5.0
 
-      - name: 🏋️‍♂️ Load test 😎 STAGING 😎 SERVERLESS V2 | object-detection 🔥🔥🔥🔥
-        if: ${{ github.event.inputs.environment == 'staging' && github.event.inputs.model_type == 'object-detection' && github.event.inputs.test_target == 'serverless-v2' }}
+      - name: Load test staging serverless detection or instance segmentation
+        id: staging_benchmark
+        if: inputs.environment == 'staging' && inputs.test_target == 'serverless-v2' && (inputs.model_type == 'object-detection' || inputs.model_type == 'instance-segmentation')
+        env:
+          ROBOFLOW_API_KEY: ${{ secrets.LOAD_TEST_STAGING_API_KEY }}
+          MODEL_ID: ${{ inputs.staging_model_id || (inputs.model_type == 'object-detection' && 'eye-detection/35' || 'asl-instance-seg/116') }}
         run: |
-          ROBOFLOW_API_KEY=${{ secrets.LOAD_TEST_STAGING_API_KEY }} python -m inference_cli.main benchmark api-speed -m eye-detection/35  -d coco -rps 5 -br 500 -h https://serverless.roboflow.one --legacy-endpoints --yes --output_location test_results.json --max_error_rate 5.0
-      - name: 🏋️‍♂️ Load test 😎 STAGING 😎 SERVERLESS V2 | instance-segmentation 🔥🔥🔥🔥
-        if: ${{ github.event.inputs.environment == 'staging' && github.event.inputs.model_type == 'instance-segmentation' && github.event.inputs.test_target == 'serverless-v2' }}
-        run: |
-          ROBOFLOW_API_KEY=${{ secrets.LOAD_TEST_STAGING_API_KEY }} python -m inference_cli.main benchmark api-speed -m asl-instance-seg/116 -d coco -rps 5 -br 500 -h https://serverless.roboflow.one --legacy-endpoints --yes --output_location test_results.json --max_error_rate 5.0
+          python -m inference_cli.main benchmark api-speed -m "$MODEL_ID" -d coco -rps 5 -br 500 -h https://serverless.roboflow.one --legacy-endpoints --yes --output_location test_results.json --max_error_rate 5.0
       - name: 🏋️‍♂️ Load test 😎 STAGING 😎 SERVERLESS V2 | classification 🔥🔥🔥🔥
         if: ${{ github.event.inputs.environment == 'staging' && github.event.inputs.model_type == 'classification' && github.event.inputs.test_target == 'serverless-v2' }}
         run: |
@@ -88,3 +127,9 @@ jobs:
       - name: 📈 RESULTS
         run: cat test_results.json | jq
         if: always()
+      - name: Save staging benchmark result
+        if: always() && steps.staging_benchmark.outcome != 'skipped' && hashFiles('test_results.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-benchmark
+          path: test_results.json

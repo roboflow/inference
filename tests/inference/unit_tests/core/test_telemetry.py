@@ -137,3 +137,30 @@ def test_exported_span_does_not_include_preload_key_in_exception_chain(monkeypat
         assert "[REDACTED]" in payload
     finally:
         provider.shutdown()
+
+
+def test_error_trace_redacts_secondary_internal_service_secret(monkeypatch):
+    import inference.core.telemetry as telemetry
+
+    secondary_secret = "synthetic-secondary-trace-credential"
+    span = MagicMock()
+    monkeypatch.setattr(telemetry, "_otel_enabled", lambda: True)
+    monkeypatch.setattr(telemetry, "PRELOAD_API_KEY", None)
+    monkeypatch.setattr(
+        telemetry, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "synthetic-primary-credential"
+    )
+    monkeypatch.setattr(
+        telemetry, "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY", secondary_secret
+    )
+    monkeypatch.setattr(telemetry.trace, "get_current_span", lambda: span)
+    try:
+        raise RuntimeError(f"upstream failure {secondary_secret}")
+    except RuntimeError as error:
+        telemetry.record_error(error)
+
+    exception = span.record_exception.call_args.args[0]
+    attributes = span.record_exception.call_args.kwargs["attributes"]
+    status = span.set_status.call_args.args[1]
+    for value in (str(exception), str(attributes), status):
+        assert secondary_secret not in value
+    assert "upstream failure [REDACTED]" in attributes["exception.message"]

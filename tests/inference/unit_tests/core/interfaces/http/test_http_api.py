@@ -1,6 +1,9 @@
+import asyncio
+import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import numpy as np
 import pytest
 from pydantic import BaseModel
@@ -14,7 +17,20 @@ from inference.core.constants import (
     WORKSPACE_ID_HEADER,
 )
 from inference.core.env import CORRELATION_ID_HEADER
-from inference.core.exceptions import RoboflowAPINotAuthorizedError
+from inference.core.exceptions import (
+    MalformedRoboflowAPIResponseError,
+    PaymentRequiredError,
+    RoboflowAPIConnectionError,
+    RoboflowAPIForbiddenError,
+    RoboflowAPINotAuthorizedError,
+    RoboflowAPINotNotFoundError,
+    RoboflowAPIRateLimitedError,
+    RoboflowAPITimeoutError,
+    RoboflowAPIUnsuccessfulRequestError,
+    RoboflowAPIUsagePausedError,
+    WorkspaceLoadError,
+)
+from inference.core.interfaces.http.error_handlers import with_route_exceptions_async
 from inference.core.roboflow_api import ServerlessUsageCheckResponse
 from inference.core.utils.depth_encoding import decode_png_normalized_depth
 
@@ -295,6 +311,212 @@ def test_serverless_registers_sam3_routes_when_model_flags_are_enabled(
     paths = _route_paths(interface)
     assert "/sam3/embed_image" in paths
     assert "/sam3_3d/infer" in paths
+
+
+def _make_embedding_request() -> dict:
+    return {
+        "model_id": "resnet18",
+        "image": {"type": "url", "value": "https://example.com/test.jpg"},
+    }
+
+
+def _build_serverless_embeddings_interface(monkeypatch, usage_check_result):
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    built = _build_serverless_interface(
+        monkeypatch=monkeypatch, usage_check_result=usage_check_result
+    )
+
+    return built
+
+
+def test_serverless_embeddings_flag_opens_no_other_gated_infer_route(
+    monkeypatch,
+) -> None:
+    interface, _, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+
+    paths = _route_paths(interface)
+    assert "/infer/embeddings" in paths
+    assert (
+        not {
+            "/infer/object_detection",
+            "/infer/instance_segmentation",
+            "/infer/semantic_segmentation",
+            "/infer/classification",
+            "/infer/keypoints_detection",
+        }
+        & paths
+    )
+
+
+def test_lambda_does_not_register_the_embeddings_route(monkeypatch) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "InferenceInstrumentator", _DummyInstrumentator)
+    monkeypatch.setattr(http_api, "LAMBDA", True)
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", False)
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", True)
+    model_manager = MagicMock()
+    model_manager.pingback = None
+    model_manager.num_errors = 0
+
+    interface = http_api.HttpInterface(model_manager=model_manager)
+
+    assert "/infer/embeddings" not in _route_paths(interface)
+
+
+def test_serverless_embeddings_route_beats_the_legacy_model_route(monkeypatch) -> None:
+    interface, model_manager, usage_check_mock, _ = (
+        _build_serverless_embeddings_interface(
+            monkeypatch=monkeypatch,
+            usage_check_result=ServerlessUsageCheckResponse(
+                status_code=200,
+                workspace_id="rf-inference-benchmark",
+                under_cap=True,
+            ),
+        )
+    )
+    assert "/{dataset_id}/{version_id:str}" in _route_paths(interface)
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json=_make_embedding_request(),
+        )
+
+    assert response.status_code == 200, response.text
+    usage_check_mock.assert_awaited_once()
+    model_manager.add_model.assert_called_once()
+    assert model_manager.add_model.call_args.kwargs["required_capabilities"] == [
+        "image_embeddings"
+    ]
+    assert (
+        model_manager.infer_from_request_sync.call_args.args[0]
+        == "resnet18:capabilities=image_embeddings"
+    )
+
+
+def test_serverless_embeddings_route_rejects_an_empty_image_list(monkeypatch) -> None:
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": []},
+        )
+
+    assert response.status_code == 422
+    assert "At least one image is required" in response.text
+    model_manager.add_model.assert_not_called()
+
+
+def test_serverless_embeddings_route_refuses_a_list_above_the_limit(
+    monkeypatch,
+) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+    monkeypatch.setattr(http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 2)
+    image = _make_embedding_request()["image"]
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": [image] * 3},
+        )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "message": "The maximum number of images that can be embedded at once is 2"
+    }
+    model_manager.add_model.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "gcp_serverless, max_batch_size, image_count",
+    [(True, 2, 2), (False, 2, 3), (True, 0, 9)],
+    ids=["at_the_limit", "above_the_limit_off_serverless", "no_limit_set"],
+)
+def test_embeddings_route_runs_a_list_no_limit_refuses(
+    monkeypatch, gcp_serverless, max_batch_size, image_count
+) -> None:
+    import inference.core.interfaces.http.http_api as http_api
+
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(
+            status_code=200,
+            workspace_id="rf-inference-benchmark",
+            under_cap=True,
+        ),
+    )
+    monkeypatch.setattr(http_api, "GCP_SERVERLESS", gcp_serverless)
+    monkeypatch.setattr(
+        http_api, "SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", max_batch_size
+    )
+    image = _make_embedding_request()["image"]
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings",
+            params={"api_key": "query-api-key"},
+            json={"model_id": "resnet18", "image": [image] * image_count},
+        )
+
+    assert response.status_code == 200, response.text
+    model_manager.infer_from_request_sync.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        {},
+        {"params": {"api_key": "query-api-key"}},
+        {"headers": {"Authorization": "Bearer header-api-key"}},
+    ],
+    ids=["no_key", "query_key", "header_key"],
+)
+def test_serverless_embeddings_route_refuses_a_key_without_serverless_access(
+    monkeypatch, request_kwargs
+) -> None:
+    interface, model_manager, _, _ = _build_serverless_embeddings_interface(
+        monkeypatch=monkeypatch,
+        usage_check_result=ServerlessUsageCheckResponse(status_code=401),
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.post(
+            "/infer/embeddings", json=_make_embedding_request(), **request_kwargs
+        )
+
+    assert response.status_code == 401
+    model_manager.add_model.assert_not_called()
+    model_manager.infer_from_request_sync.assert_not_called()
 
 
 def test_serverless_sam3_3d_route_only_depends_on_sam3_3d_flag(
@@ -2559,3 +2781,118 @@ def test_preload_errors_redact_credentials_from_logs_and_state(
     assert states[0].initialization_errors == [
         ("florence-2-base", reason_template.format(key="[REDACTED]"))
     ]
+
+
+def _caused_by_status(error: Exception, status: int) -> Exception:
+    error.__cause__ = aiohttp.ClientResponseError(
+        request_info=MagicMock(), history=(), status=status
+    )
+    return error
+
+
+_KEY_CHECK_FAILURES = {
+    "connect_error": RoboflowAPIConnectionError("Could not connect to Roboflow API."),
+    "timeout": RoboflowAPITimeoutError("Timeout when attempting to connect."),
+    "upstream_503": _caused_by_status(
+        RoboflowAPIUnsuccessfulRequestError("response code: 503"), 503
+    ),
+    "upstream_429": _caused_by_status(RoboflowAPIRateLimitedError("Rate limit."), 429),
+    "malformed_answer": MalformedRoboflowAPIResponseError("Could not decode JSON."),
+}
+
+
+@pytest.mark.parametrize(
+    "error", _KEY_CHECK_FAILURES.values(), ids=_KEY_CHECK_FAILURES.keys()
+)
+def test_dedicated_middleware_answers_a_failed_key_check_as_a_route_does(
+    monkeypatch, error
+) -> None:
+    interface, model_manager, workspace_lookup_mock = (
+        _build_dedicated_deployment_interface(
+            monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+        )
+    )
+
+    async def failing_route():
+        raise error
+
+    route_response = asyncio.run(with_route_exceptions_async(failing_route)())
+
+    with TestClient(interface.app) as client:
+        responses = [
+            client.post(
+                "/infer/object_detection",
+                params={"api_key": "my-key"},
+                json=_make_inference_request(),
+            )
+            for _ in range(2)
+        ]
+
+    for response in responses:
+        assert response.status_code == route_response.status_code
+        assert response.json() == json.loads(route_response.body)
+        assert response.headers["Retry-After"] == "5"
+    model_manager.infer_from_request_sync.assert_not_called()
+    # Nothing is cached: the second request checks the key again.
+    assert workspace_lookup_mock.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RoboflowAPINotAuthorizedError("Unauthorized."), WorkspaceLoadError("Empty.")],
+)
+def test_dedicated_middleware_still_refuses_a_bad_key_with_401(
+    monkeypatch, error
+) -> None:
+    interface, _, _ = _build_dedicated_deployment_interface(
+        monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+    )
+
+    with TestClient(interface.app) as client:
+        response = client.get("/device/stats", params={"api_key": "my-key"})
+
+    assert response.status_code == 401
+    assert response.content == b'{"status":401,"message":"Unauthorized api_key"}'
+    assert "Retry-After" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PaymentRequiredError("402"),
+        RoboflowAPIForbiddenError("403"),
+        RoboflowAPINotNotFoundError("404"),
+        RoboflowAPIUsagePausedError("423"),
+    ],
+)
+def test_dedicated_middleware_leaves_other_key_refusals_unchanged(
+    monkeypatch, error
+) -> None:
+    interface, model_manager, _ = _build_dedicated_deployment_interface(
+        monkeypatch=monkeypatch, workspace_lookup_side_effect=error
+    )
+
+    with TestClient(interface.app) as client:
+        with pytest.raises(type(error)):
+            client.get("/device/stats", params={"api_key": "my-key"})
+
+    model_manager.infer_from_request_sync.assert_not_called()
+
+
+def test_failed_key_check_log_names_the_error_and_status_only(monkeypatch) -> None:
+    import inference.core.interfaces.http.error_handlers as error_handlers
+
+    log = MagicMock()
+    monkeypatch.setattr(error_handlers.logger, "warning", log)
+    error = _caused_by_status(
+        RoboflowAPIUnsuccessfulRequestError("GET /?api_key=my-key: 503 upstream body"),
+        503,
+    )
+
+    response = error_handlers.api_key_check_failed_response(error)
+
+    assert response.status_code == 502
+    assert log.call_count == 1
+    assert log.call_args.args[1:] == ("RoboflowAPIUnsuccessfulRequestError", 503)
+    assert "my-key" not in str(log.call_args_list)
+    assert "upstream body" not in str(log.call_args_list)

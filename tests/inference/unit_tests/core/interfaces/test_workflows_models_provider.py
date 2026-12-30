@@ -1,7 +1,9 @@
 import ast
 import inspect
+from collections import defaultdict
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import torch
 
@@ -16,6 +18,8 @@ from inference.core.interfaces.workflows_models_provider import (
 )
 from inference.core.models.embeddings import make_embedding_info
 from inference.core.workflows.prototypes.models_provider import ModelsProvider
+from inference.usage_tracking import collector as collector_module
+from inference.usage_tracking.collector import usage_collector
 
 # A payload `InferenceRequestImage` accepts. A bare string does not validate.
 IMAGE = {"type": "base64", "value": "aGVsbG8="}
@@ -109,6 +113,70 @@ def test_native_embeddings_forward_tensor_images_without_response_conversion(
     assert manager.run_tensor_native_embeddings.call_args.kwargs["images"] is images
     manager.infer_from_request_sync.assert_not_called()
     manager.add_model.assert_not_called()
+
+
+def test_fast_plate_ocr_forwards_crops_and_options_to_the_native_model_call():
+    images = [torch.zeros((3, 16, 48), dtype=torch.uint8)]
+    reads = [{"result": "AB12", "char_probs": None, "region": None}]
+    manager = MagicMock()
+    manager.run_tensor_native_inference.return_value = reads
+    provider = ModelManagerModelsProvider(manager)
+
+    actual = provider.run_fast_plate_ocr(
+        "fast-plate-ocr/xs-v2-global",
+        images,
+        input_color_format="rgb",
+        api_key="key",
+        return_region=True,
+        return_confidence=True,
+        remove_pad_char=False,
+    )
+
+    assert actual is reads
+    manager.run_tensor_native_inference.assert_called_once_with(
+        model_id="fast-plate-ocr/xs-v2-global",
+        images=images,
+        input_color_format="rgb",
+        return_region=True,
+        return_confidence=True,
+        remove_pad_char=False,
+    )
+    manager.infer_from_request_sync.assert_not_called()
+    manager.add_model.assert_not_called()
+
+
+def test_fast_plate_ocr_batch_records_one_model_row_counting_every_crop(
+    monkeypatch,
+) -> None:
+    images = [np.zeros((16, 48, 3), dtype=np.uint8) for _ in range(8)]
+    manager = MagicMock()
+    manager.run_tensor_native_inference.return_value = [{"result": "AB12"}] * 8
+    provider = ModelManagerModelsProvider(manager)
+    monkeypatch.setattr(collector_module, "OFFLINE_MODE", False)
+    monkeypatch.setattr(
+        usage_collector, "_usage", usage_collector.empty_usage_dict("plate-test")
+    )
+    monkeypatch.setattr(usage_collector, "_api_keys_hashing_enabled", False)
+    monkeypatch.setattr(usage_collector, "_hashed_api_keys", {})
+    monkeypatch.setattr(usage_collector, "_resource_details", defaultdict(dict))
+    monkeypatch.setattr(
+        usage_collector,
+        "_system_info",
+        {"ip_address_hash": "", "is_gpu_available": False, "hostname": ""},
+    )
+
+    provider.run_fast_plate_ocr(
+        model_id="fast-plate-ocr/xs-v2-global",
+        images=images,
+        input_color_format="bgr",
+        api_key="plate-key",
+    )
+
+    rows = list(usage_collector._usage["plate-key"].values())
+    assert len(rows) == 1
+    assert rows[0]["category"] == "model"
+    assert rows[0]["resource_id"] == "fast-plate-ocr/xs-v2-global"
+    assert rows[0]["processed_frames"] == 8
 
 
 def test_adapter_implements_every_port_member() -> None:

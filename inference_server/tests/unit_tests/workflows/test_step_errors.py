@@ -10,6 +10,7 @@ from inference_sdk.http.errors import HTTPCallErrorError
 from PIL import Image
 from roboflow_workflows.errors import (
     ClientCausedStepExecutionError,
+    ModelDiscontinuationError,
     RuntimeLimitsCausedStepExecutionError,
 )
 from roboflow_workflows.prototypes.platform_errors import (
@@ -495,6 +496,22 @@ def test_model_not_ready_in_a_step_answers_the_plain_not_ready_response(
     assert response.status_code == 503
     assert response.json() == NOT_READY
     assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_model_not_ready_with_a_reason_in_a_step_answers_with_the_header(
+    legacy_client, fake_stat, refusal
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    gateway = _gateway_failing_inference(ModelNotReadyError(refusal))
+
+    response = _run(legacy_client(gateway))
+
+    assert response.status_code == 503
+    assert response.json() == NOT_READY
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
 
 
 def test_failed_reload_in_a_step_is_answered_by_the_recorded_cause(
@@ -646,8 +663,31 @@ def test_server_busy_in_a_step_answers_the_plain_busy_response_with_retry_after(
     response = _run(legacy_client(_gateway_failing_inference(busy)))
 
     assert response.status_code == 503
-    assert response.json() == {"message": "No free SHM slots after 5s"}
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_server_busy_with_a_reason_in_a_step_answers_with_the_header(
+    legacy_client, fake_stat, refusal
+):
+    fake_stat["ds/1"] = ("object-detection", "infer")
+    busy = _wrapped(
+        ServerBusyError("reload refused", refusal=refusal),
+        TimeoutError("reload refused"),
+    )
+
+    response = _run(legacy_client(_gateway_failing_inference(busy)))
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
 
 
 def _post_to_platform(provider, model_id, api_key):
@@ -883,3 +923,24 @@ def test_loaded_model_in_a_step_is_refused_to_a_key_without_access(
     assert body["inner_error_type"] == "UnauthorizedModelAccessError"
     assert len([c for c in gateway.calls if c[0] == "infer"]) == 1
     assert _run_with_key(client, "key-a").status_code == 200
+
+
+def test_step_error_handler_converts_model_discontinuation_to_client_error():
+    # given: a block refused to run a model its provider discontinued
+    error = ModelDiscontinuationError("Model `gpt-5` was discontinued by OpenAI.")
+
+    # when
+    with pytest.raises(ClientCausedStepExecutionError) as exc:
+        host.step_error_handler("det", error)
+
+    # then: a client error, as when the same check fails at compilation
+    assert exc.value.status_code == 400
+    assert exc.value.block_id == "det"
+    assert exc.value.inner_error is error
+    assert exc.value.public_message == (
+        "Problem with Workflow Block configuration - "
+        "Model `gpt-5` was discontinued by OpenAI."
+    )
+    assert exc.value.context == (
+        "workflow_execution | step_execution | model_discontinued"
+    )

@@ -155,7 +155,7 @@ def _package(name, version, requirements=(), extras=()):
         "version": version,
         "requires_dist": list(requirements),
         "provides_extra": list(extras),
-        "requires_python": ">=3.11,<3.14",
+        "requires_python": ">=3.11,<3.15",
     }
     return result
 
@@ -882,10 +882,10 @@ def test_retained_dependency_gates_reject_mutation(monkeypatch, fault):
         dependencies._verify_plan(plan, registry=_registry(), consumers=consumers)
 
 
-@pytest.mark.parametrize("minor", range(11, 14))
+@pytest.mark.parametrize("minor", range(11, 15))
 def test_every_supported_python_version_is_required(monkeypatch, minor):
     package = _package("inference-models", "2")
-    package["requires_python"] = f">=3.11,<3.14,!=3.{minor}.0"
+    package["requires_python"] = f">=3.11,<3.15,!=3.{minor}.0"
     _PyPI(monkeypatch, [package])
     with pytest.raises(ValueError, match="No compatible"):
         dependencies._plan(

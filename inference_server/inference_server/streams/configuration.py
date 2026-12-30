@@ -67,6 +67,7 @@ def build_streams_configuration() -> StreamsConfiguration:
         debug_aiortc_queues=configuration.DEBUG_AIORTC_QUEUES,
         debug_webrtc_processing_latency=configuration.DEBUG_WEBRTC_PROCESSING_LATENCY,
         offline_mode=configuration.OFFLINE_MODE,
+        webrtc_modal_function_time_limit=configuration.WEBRTC_MODAL_FUNCTION_TIME_LIMIT,
         webrtc_realtime_processing=configuration.WEBRTC_REALTIME_PROCESSING,
         model_config_defaults=ModelConfigDefaults(
             class_agnostic_nms=configuration.CLASS_AGNOSTIC_NMS,

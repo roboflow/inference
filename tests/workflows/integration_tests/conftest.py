@@ -10,6 +10,31 @@ from inference.core.managers.base import ModelManager
 from inference.core.managers.decorators.fixed_size_cache import WithFixedSizeCache
 from inference.core.registries.roboflow import RoboflowModelRegistry
 from inference.models.utils import ROBOFLOW_MODEL_TYPES
+from tests.workflows.integration_tests.token_expensive_selection import (
+    TOKEN_EXPENSIVE_MARKER,
+    selects_token_expensive,
+)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
+    """Skip `token_expensive` tests unless the run selects them with `-m`.
+
+    These tests call third-party models through the Roboflow API proxy and are
+    billed per token, so they must not run in the regular test grid or in a
+    plain local `pytest` run. The dedicated CI workflow selects them with
+    `-m token_expensive`.
+    """
+    mark_expression = config.getoption("-m", default="") or ""
+    skip_token_expensive = pytest.mark.skip(
+        reason="spends model tokens; select with `-m token_expensive`"
+    )
+    for item in items:
+        markers = {marker.name for marker in item.iter_markers()}
+        if TOKEN_EXPENSIVE_MARKER not in markers:
+            continue
+
+        if not selects_token_expensive(mark_expression, markers=markers):
+            item.add_marker(skip_token_expensive)
 
 
 @pytest.fixture

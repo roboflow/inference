@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import numpy as np
 import pytest
 from fastapi import FastAPI, Request, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -17,6 +18,7 @@ from inference_server.framework.entities import (
     ModelHandlerDescription,
     ModelInterfaceDescription,
 )
+from inference_server.framework.model_stat import ModelStat
 from inference_server.framework.registry import _HANDLERS
 from inference_server.prometheus import (
     MODEL_METRICS,
@@ -187,6 +189,11 @@ def test_counter_includes_concurrency_limit_rejections(monkeypatch):
         'inference_http_requests_total{handler="/v2/models/infer",method="POST",'
         'status="5xx"} 1.0' in body
     )
+    assert _gauge_value(body, "inference_concurrency_limit") == 1.0
+    assert _gauge_value(body, "inference_requests_in_flight") == 0.0
+    assert _gauge_value(body, "inference_requests_queued") == 0.0
+    assert 'inference_requests_rejected_total{reason="queue_timeout"} 1.0' in body
+    assert 'inference_request_queue_wait_seconds_count{outcome="rejected"} 1.0' in body
 
 
 def test_slash_redirects_use_the_route_template():
@@ -207,6 +214,57 @@ def test_slash_redirects_use_the_route_template():
     assert (
         'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
         'status="3xx"} 2.0' in body
+    )
+
+
+def test_requests_served_by_a_root_mount_are_grouped_under_none(tmp_path):
+    (tmp_path / "index.html").write_text("landing")
+    app = FastAPI()
+
+    @app.get("/items/{item_id}")
+    def item(item_id: str):
+        return item_id
+
+    install_prometheus_metrics(app)
+    # As in the server: the mount at "/" comes after every route.
+    app.mount("/", StaticFiles(directory=tmp_path, html=True), name="root")
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/not-a-route").status_code == 404
+        assert client.get("/items/alpha").status_code == 200
+        body = client.get("/metrics").text
+
+    assert 'handler="/"' not in body
+    assert "/not-a-route" not in body
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="2xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="none",method="GET",status="4xx"} 1.0'
+        in body
+    )
+    assert (
+        'inference_http_requests_total{handler="/items/{item_id}",method="GET",'
+        'status="2xx"} 1.0' in body
+    )
+
+
+def test_root_route_keeps_its_template():
+    app = FastAPI()
+
+    @app.get("/")
+    def root():
+        return "ok"
+
+    install_prometheus_metrics(app)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        body = client.get("/metrics").text
+
+    assert (
+        'inference_http_requests_total{handler="/",method="GET",status="2xx"} 1.0'
+        in body
     )
 
 
@@ -754,8 +812,8 @@ async def _dispatch_v2(model_id: str, model, count: int) -> list:
     )
     try:
         with patch(
-            "inference_server.framework.dispatch.stat_model_while_checking_auth",
-            new=AsyncMock(return_value=("metrics-task", "infer")),
+            "inference_server.framework.dispatch.stat_model_details_while_checking_auth",
+            new=AsyncMock(return_value=ModelStat("metrics-task", "infer")),
         ):
             statuses = [
                 (

@@ -32,6 +32,7 @@ from inference.core.env import (
     DISABLED_INFERENCE_MODELS_BACKENDS,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.embeddings import (
     FEATURE_VECTOR_OUTPUT_TYPE,
@@ -45,7 +46,9 @@ from inference.core.roboflow_api import get_extra_weights_provider_headers
 from inference.core.utils.image_utils import load_image_bgr
 from inference.core.utils.postprocess import cosine_similarity
 from inference.usage_tracking.collector import usage_collector
-from inference_models import AutoModel
+from inference.usage_tracking.decorator_helpers import (
+    record_fixed_model_input_for_request,
+)
 from inference_models.models.clip.clip_onnx import ClipOnnx
 from inference_models.models.clip.clip_pytorch import ClipTorch
 
@@ -112,6 +115,7 @@ class InferenceModelsClipAdapter(Model):
         else:
             self.image_size = getattr(self._model, "_image_size", None)
 
+    @usage_collector("model")
     def infer_embeddings_from_request(
         self, request: ImageEmbeddingRequest
     ) -> ImageEmbeddingResponse:
@@ -126,6 +130,7 @@ class InferenceModelsClipAdapter(Model):
         Raises:
             ModelInputError: If the request asks for logits.
         """
+        record_fixed_model_input_for_request(self, request)
         started = perf_counter()
         require_feature_vector_output(request.output_type)
 

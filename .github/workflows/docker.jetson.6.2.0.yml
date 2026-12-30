@@ -70,3 +70,5 @@ jobs:
           tags: ${{ steps.tags.outputs.image_tags }}
           platforms: linux/arm64
           file: ./docker/dockerfiles/Dockerfile.onnx.jetson.6.2.0
+          # Registered source patches (docker/patches/README.md), applied before compiling onnxruntime.
+          build-contexts: patches=./docker/patches

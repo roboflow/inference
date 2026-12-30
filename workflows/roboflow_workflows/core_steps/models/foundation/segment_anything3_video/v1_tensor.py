@@ -1,7 +1,7 @@
 """Tensor-native sibling of ``roboflow_core/sam3_video@v1``.
 
-The block supports SAM3 concept tracking and point- or box-prompted visual
-tracking. It keeps the same manifest and session behavior as the NumPy
+The block supports SAM3 concept tracking and visual tracking from points,
+boxes or a mask. It keeps the same manifest and session behavior as the NumPy
 sibling. Only image and prediction representations differ:
 
 - INPUT frame: when the workflow image is tensor-materialised the block
@@ -43,15 +43,26 @@ from roboflow_workflows.core_steps.common.tensor_native import (
 from roboflow_workflows.core_steps.common.workload_presets import (
     STATEFUL_VIDEO_ACTUAL_RESTRICTION,
 )
+from roboflow_workflows.core_steps.models.foundation.segment_anything3_video.visual_seed import (
+    BoxInput,
+    MaskInput,
+    _prepare_visual_frame,
+    _seed_input_errors,
+    _single_object_prompt,
+    _validate_single_object_seed,
+)
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     SAM3_CONCEPT_VIDEO_MODEL_ID,
     SAM3_VISUAL_VIDEO_MODEL_ID,
+    VideoMaskFormat,
+    VideoMaskFormatField,
     VideoSessionBookkeeping,
     build_obj_id_metadata_from_visual_prompts,
-    decide_prompt_vs_track,
     normalise_class_names,
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video_tensor import (
+    VIDEO_PREDICTION_TYPES,
+    TensorVideoMaskManifest,
     extract_box_prompts_tensor,
     masks_to_instance_detections,
 )
@@ -76,11 +87,7 @@ from roboflow_workflows.execution_engine.constants import (
     DETECTION_ID_KEY,
     TRACKER_ID_KEY,
 )
-from roboflow_workflows.execution_engine.entities.base import (
-    Batch,
-    OutputDefinition,
-    WorkflowImageData,
-)
+from roboflow_workflows.execution_engine.entities.base import Batch, WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
@@ -124,7 +131,6 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.types import InstancesRLEMasks
 from inference_models.models.common.rle_utils import torch_mask_to_coco_rle
 
-PREDICTION_TYPE = "instance-segmentation"
 PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 TrackingMode = Literal["concept", "visual"]
 
@@ -142,15 +148,9 @@ def _frame_for_model(single_image: WorkflowImageData):
     return np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
 
 
-def _resolve_mask_representation() -> str:
-    """Execution-level selection of the instance-mask carrier ("rle"/"dense").
-
-    Deliberately NOT a manifest field: the numpy sibling has no such knob and
-    manifests must stay identical across the flag swap. Driven by the
-    ``WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION`` env variable ("rle" default);
-    ``GCP_SERVERLESS`` forces the compact RLE carrier regardless.
-    """
-    if GCP_SERVERLESS:
+def _resolve_mask_representation(output_format: VideoMaskFormat) -> str:
+    """Use compact masks for RLE output and serverless execution."""
+    if output_format == "rle" or GCP_SERVERLESS:
         return "rle"
     return WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION
 
@@ -165,7 +165,9 @@ frames.
 Use `concept` mode to track text concepts. SAM3 detects matching objects
 on every frame and assigns tracker IDs to objects that enter the scene.
 
-Use `visual` mode to track objects from points or boxes. The block reads
+Use `visual` mode to track objects from points, boxes or a COCO RLE mask.
+A single `box` and any `points` seed the same object. A `mask` seeds one
+object on its own. Each detection in `boxes` seeds a separate object. The block reads
 the visual prompts according to `prompt_mode`, then keeps temporal state
 between prompts. Each re-prompt starts a new session and restarts tracker IDs.
 
@@ -193,7 +195,7 @@ class _ConceptSessionBookkeeping:
     prompt_signature: Tuple[str, ...] = field(default_factory=tuple)
 
 
-class BlockManifest(WorkflowBlockManifest):
+class BlockManifest(TensorVideoMaskManifest):
     model_config = ConfigDict(
         json_schema_extra={
             "name": "SAM3 Video Tracker",
@@ -231,7 +233,7 @@ class BlockManifest(WorkflowBlockManifest):
     tracking_mode: TrackingMode = Field(
         default="concept",
         title="Tracking Mode",
-        description="Use `concept` for text prompts. Use `visual` for point or box prompts.",
+        description="Use `concept` for text prompts. Use `visual` for point, box or mask prompts.",
         json_schema_extra={"always_visible": True},
     )
     class_names: Optional[
@@ -267,6 +269,8 @@ class BlockManifest(WorkflowBlockManifest):
             "relevant_for": {"tracking_mode": {"values": ["visual"], "required": True}},
         },
     )
+    box: BoxInput = None
+    mask: MaskInput = None
     boxes: Optional[
         Selector(
             kind=[
@@ -307,7 +311,8 @@ class BlockManifest(WorkflowBlockManifest):
             "When visual mode reads its prompts. `first_frame` reads prompts "
             "once. `every_n_frames` reads them at the selected interval. "
             "`every_frame` reads them on each frame. Each re-prompt starts a "
-            "new session and restarts tracker IDs."
+            "new session and restarts tracker IDs. Literal points reuse the same "
+            "pixel coordinates."
         ),
         json_schema_extra={"relevant_for": {"tracking_mode": {"values": ["visual"]}}},
     )
@@ -331,17 +336,30 @@ class BlockManifest(WorkflowBlockManifest):
         ),
         examples=[0.5],
     )
+    output_format: VideoMaskFormat = VideoMaskFormatField
 
     @model_validator(mode="after")
-    def validate_tracking_mode(self) -> "BlockManifest":
+    def _validate_tracking_mode(self) -> "BlockManifest":
+        _validate_single_object_seed(
+            tracking_mode=self.tracking_mode,
+            prompt_mode=self.prompt_mode,
+            box=self.box,
+            mask=self.mask,
+            boxes=self.boxes,
+            points=self.points,
+        )
         if self.tracking_mode == "concept" and self.class_names is None:
             raise ValueError("Concept mode requires `class_names`.")
         if (
             self.tracking_mode == "visual"
             and self.points is None
             and self.boxes is None
+            and self.box is None
+            and self.mask is None
         ):
-            raise ValueError("Visual mode requires `points`, `boxes`, or both.")
+            raise ValueError(
+                "Visual mode requires `points`, `boxes`, `box`, or `mask`."
+            )
         if isinstance(self.points, list):
             normalise_labeled_points(self.points)
         return self
@@ -349,15 +367,6 @@ class BlockManifest(WorkflowBlockManifest):
     @classmethod
     def get_parameters_accepting_batches(cls) -> List[str]:
         return ["images", "boxes"]
-
-    @classmethod
-    def describe_outputs(cls) -> List[OutputDefinition]:
-        return [
-            OutputDefinition(
-                name="predictions",
-                kind=[TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND],
-            ),
-        ]
 
     @classmethod
     def get_execution_engine_compatibility(cls) -> Optional[str]:
@@ -520,26 +529,65 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         boxes: Optional[Batch] = None,
         prompt_mode: PromptMode = "first_frame",
         prompt_interval: int = 30,
+        box: Optional[List[float]] = None,
+        mask: Optional[dict] = None,
+        output_format: VideoMaskFormat = "polygons",
     ) -> BlockResult:
+        """Track objects across input frames and format the output masks.
+
+        Args:
+            images: Video frames with identifiers and frame numbers.
+            boxes: Bounding box prompts aligned with the frames.
+            model_id: Model identifier for concept tracking.
+            prompt_mode: When to seed or refresh the visual tracks.
+            prompt_interval: Number of frames between periodic prompts.
+            threshold: Minimum prompt confidence in visual mode or detection score in concept mode.
+            class_names: Text prompts for concept tracking.
+            tracking_mode: Choose concept or visual tracking.
+            visual_model_id: Visual tracker model identifier.
+            points: Labeled points for one visual track.
+            box: Single XYXY pixel box to seed tracking on the first frame.
+            mask: Single COCO RLE mask to seed tracking on the first frame.
+            output_format: Polygon points or full COCO RLE masks in serialized results.
+
+        Returns:
+            Instance predictions aligned with the input frames.
+
+        Raises:
+            NotImplementedError: If remote step execution is requested.
+            RuntimeInputError: If the box or mask is invalid for the input frame.
+        """
         if self._step_execution_mode is not StepExecutionMode.LOCAL:
             raise NotImplementedError(self._REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
-        selected_model_id = model_id if tracking_mode == "concept" else visual_model_id
-        model = self._get_model(model_id=selected_model_id)
+
+        with _seed_input_errors():
+            _validate_single_object_seed(
+                tracking_mode=tracking_mode,
+                prompt_mode=prompt_mode,
+                box=box,
+                mask=mask,
+                boxes=boxes,
+                points=points,
+            )
         if tracking_mode == "visual":
             return self._run_visual(
-                model=model,
+                model_id=visual_model_id,
                 images=images,
                 points=points,
                 boxes=boxes,
+                box=box,
+                mask=mask,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
                 threshold=threshold,
+                output_format=output_format,
             )
         return self._run_concept(
-            model=model,
+            model=self._get_model(model_id=model_id),
             images=images,
             class_names=class_names,
             threshold=threshold,
+            output_format=output_format,
         )
 
     def _run_concept(
@@ -548,6 +596,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
         images: Batch[WorkflowImageData],
         class_names: Optional[Union[List[str], str]],
         threshold: float,
+        output_format: VideoMaskFormat,
     ) -> BlockResult:
         class_list = normalise_class_names(class_names)
         prompt_signature = tuple(class_list)
@@ -572,7 +621,9 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
 
             if not class_list:
                 predictions = _empty_instance_detections(
-                    image=single_image, class_names=class_list
+                    image=single_image,
+                    class_names=class_list,
+                    output_format=output_format,
                 )
             else:
                 if session.state_dict is None:
@@ -594,6 +645,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     class_names=class_list,
                     image=single_image,
                     threshold=threshold,
+                    output_format=output_format,
                 )
 
             session.last_frame_number = frame_number
@@ -603,15 +655,18 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
 
     def _run_visual(
         self,
-        model,
+        model_id: str,
         images: Batch[WorkflowImageData],
         points: Optional[List[Any]],
         boxes: Optional[Batch],
+        box: Optional[List[float]],
+        mask: Optional[dict],
         prompt_mode: PromptMode,
         prompt_interval: int,
         threshold: float,
+        output_format: VideoMaskFormat,
     ) -> BlockResult:
-        mask_representation = _resolve_mask_representation()
+        mask_representation = _resolve_mask_representation(output_format)
         point_prompts = normalise_labeled_points(points)
         boxes_iter = boxes if boxes is not None else [None] * len(images)
         results: List[dict] = []
@@ -620,24 +675,32 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
             metadata = single_image.video_metadata
             video_id = metadata.video_identifier
             frame_number = metadata.frame_number or 0
-            session = self._visual_sessions.setdefault(
-                video_id, VideoSessionBookkeeping()
+            stored_session = (
+                self._visual_sessions.get(video_id)
+                if self._current_model_id == model_id
+                else None
             )
-            has_box_prompts = boxes_for_image is not None and len(boxes_for_image) > 0
-            has_prompts = has_box_prompts or bool(point_prompts)
-            should_reset, should_prompt = decide_prompt_vs_track(
-                session=session,
-                frame_number=frame_number,
+            session, should_prompt = _prepare_visual_frame(
+                single_image,
+                session=stored_session,
                 prompt_mode=prompt_mode,
                 prompt_interval=prompt_interval,
-                has_prompts=has_prompts,
+                has_prompts=bool(point_prompts)
+                or (boxes_for_image is not None and len(boxes_for_image) > 0)
+                or box is not None
+                or mask is not None,
             )
-            if should_reset:
-                session.state_dict = None
-                session.obj_id_metadata = {}
-                session.frames_since_prompt = 0
-
-            if should_prompt:
+            if session is not stored_session:
+                # A restart that fails below must not leave the previous
+                # stream's memory for later frames to track from.
+                self._visual_sessions.pop(video_id, None)
+            prompt_kwargs = (
+                _single_object_prompt(box=box, mask=mask, image=single_image)
+                if should_prompt
+                else None
+            )
+            model = self._get_model(model_id=model_id)
+            if prompt_kwargs is not None:
                 frame = _frame_for_model(single_image)
                 boxes_xyxy, per_box_meta = extract_box_prompts_tensor(boxes_for_image)
                 masks, obj_ids, new_state = model.prompt(
@@ -645,7 +708,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                     bboxes=boxes_xyxy,
                     points=point_prompts,
                     clear_old_prompts=True,
-                    frame_idx=frame_number,
+                    **prompt_kwargs,
                 )
                 session.obj_id_metadata = build_obj_id_metadata_from_visual_prompts(
                     obj_ids=obj_ids,
@@ -667,6 +730,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                 obj_ids = np.zeros((0,), dtype=np.int64)
 
             session.last_frame_number = frame_number
+            self._visual_sessions[video_id] = session
             results.append(
                 {
                     "predictions": masks_to_instance_detections(
@@ -676,6 +740,7 @@ class SegmentAnything3VideoBlockV1(WorkflowBlock):
                         obj_id_metadata=session.obj_id_metadata,
                         threshold=threshold,
                         mask_representation=mask_representation,
+                        output_format=output_format,
                         fallback_class_id=SYNTHETIC_POINT_PROMPT_CLASS_ID,
                         fallback_class_name=SYNTHETIC_POINT_PROMPT_CLASS_NAME,
                     )
@@ -693,6 +758,7 @@ def _concept_frame_to_instance_detections(
     class_names: List[str],
     image: WorkflowImageData,
     threshold: float,
+    output_format: VideoMaskFormat,
 ) -> InstanceDetections:
     """Tensor-native equivalent of ``concept_frame_to_sv_detections``: assemble one
     ``InstanceDetections`` from one SAM3 concept-tracker frame.
@@ -704,7 +770,9 @@ def _concept_frame_to_instance_detections(
     masks are carried as compact ``InstancesRLEMasks``.
     """
     if masks.shape[0] == 0:
-        return _empty_instance_detections(image=image, class_names=class_names)
+        return _empty_instance_detections(
+            image=image, class_names=class_names, output_format=output_format
+        )
 
     object_id_to_prompt = {
         int(obj_id): prompt
@@ -743,10 +811,12 @@ def _concept_frame_to_instance_detections(
         kept_masks.append(mask.astype(bool))
 
     if not kept_masks:
-        return _empty_instance_detections(image=image, class_names=class_names)
+        return _empty_instance_detections(
+            image=image, class_names=class_names, output_format=output_format
+        )
 
     height, width = image._read_shape_without_materialization()
-    if _resolve_mask_representation() == "rle":
+    if _resolve_mask_representation(output_format) == "rle":
         rle_dicts = [torch_mask_to_coco_rle(torch.from_numpy(m)) for m in kept_masks]
         mask = InstancesRLEMasks.from_coco_rle_masks(
             image_size=(height, width), masks=rle_dicts
@@ -768,7 +838,7 @@ def _concept_frame_to_instance_detections(
     detections.image_metadata = build_native_image_metadata(
         image=image,
         class_names=_prompt_class_names_map(class_names),
-        prediction_type=PREDICTION_TYPE,
+        prediction_type=VIDEO_PREDICTION_TYPES[output_format],
     )
     detections.bboxes_metadata = bboxes_metadata
     return detections
@@ -777,9 +847,10 @@ def _concept_frame_to_instance_detections(
 def _empty_instance_detections(
     image: WorkflowImageData,
     class_names: List[str],
+    output_format: VideoMaskFormat,
 ) -> InstanceDetections:
     height, width = image._read_shape_without_materialization()
-    if _resolve_mask_representation() == "rle":
+    if _resolve_mask_representation(output_format) == "rle":
         mask = InstancesRLEMasks(image_size=(height, width), masks=[])
     else:
         mask = torch.zeros((0, height, width), dtype=torch.bool).to(
@@ -796,7 +867,7 @@ def _empty_instance_detections(
     detections.image_metadata = build_native_image_metadata(
         image=image,
         class_names=_prompt_class_names_map(class_names),
-        prediction_type=PREDICTION_TYPE,
+        prediction_type=VIDEO_PREDICTION_TYPES[output_format],
     )
     detections.bboxes_metadata = None
     return detections

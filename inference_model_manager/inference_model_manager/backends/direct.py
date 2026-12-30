@@ -65,7 +65,6 @@ class DirectBackend(Backend):
         self._model_id = model_id
         self._device_str = device
         self._decoder_name = decoder
-        self._executor = executor
         self._state_value: str = BackendState.LOADING
 
         self._decode: Callable[[bytes], Any] = make_decoder(
@@ -174,6 +173,10 @@ class DirectBackend(Backend):
     def inflight_end(self) -> None:
         with self._inflight_lock:
             self._inflight = max(0, self._inflight - 1)
+
+    @property
+    def inflight_count(self) -> int:
+        return self._inflight
 
     def drain_and_unload(self, timeout_s: float = 30.0) -> None:
         with self._inflight_lock:
@@ -301,6 +304,14 @@ class DirectBackend(Backend):
         if not dataclasses.is_dataclass(sampling):
             return None
         return dataclasses.asdict(sampling)
+
+    @property
+    def supports_confidence(self) -> bool:
+        return bool(getattr(self._model, "supports_confidence", False))
+
+    @property
+    def supports_observed_duration(self) -> bool:
+        return bool(getattr(self._model, "supports_observed_duration", False))
 
     @property
     def last_used_ts(self) -> Optional[float]:

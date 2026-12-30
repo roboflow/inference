@@ -14,7 +14,38 @@ def run_steps_in_parallel(
     max_workers: int = 1,
     executor: Optional[ThreadPoolExecutor] = None,
     flat_dispatch: bool = False,
+    run_single_step_waves_inline: bool = False,
 ) -> List[T]:
+    """Run the steps of one wave and return their results in step order.
+
+    Every step runs inside its own copy of the caller's ``contextvars`` context
+    (see ``wrap_with_context_snapshot``), whichever thread it runs on.
+
+    Args:
+        steps: The steps of the wave, as callables without arguments.
+        max_workers: Size of the pool built when ``executor`` is None, and the
+            number of steps a host-provided ``executor`` is given at a time.
+        executor: Pool to run the steps on. When None, a pool is built for
+            this wave and shut down with it.
+        flat_dispatch: Whether ``executor`` is a pool the engine built for one
+            run. The whole wave is then submitted at once, not in chunks of
+            ``max_workers``.
+        run_single_step_waves_inline: Whether a wave of one step runs on the
+            calling thread instead of being submitted to a host-provided
+            ``executor``, which saves two thread hand-offs per step of a
+            linear workflow. Off by default: every step of every wave goes
+            through the host's pool, so the pool's size bounds how many steps
+            run at once across concurrent runs. With it on, raw
+            ``threading.local`` state such a step sets lands on the calling
+            thread, and the pool no longer bounds how many one-step waves
+            run at once, so a host that shares its pool between concurrent
+            runs, like an HTTP server, must leave it off. No effect when
+            ``executor`` is None or ``flat_dispatch`` is True: those pools
+            live for one run or one wave.
+
+    Returns:
+        The results of the steps, in the order of ``steps``.
+    """
     steps = [wrap_with_context_snapshot(step) for step in steps]
     if executor is None:
         with ThreadPoolExecutor(max_workers=max_workers) as inner_executor:
@@ -45,6 +76,13 @@ def run_steps_in_parallel(
                     future.exception()
                 except CancelledError:
                     pass
+    if run_single_step_waves_inline and len(steps) == 1:
+        # Nothing to run in parallel with: skip the two thread hand-offs of
+        # submitting to the pool and waiting. See the docstring for what a
+        # host that asks for this takes on.
+        result = steps[0]()
+
+        return [result]
     results = []
     for batch in create_batches(sequence=steps, batch_size=max_workers):
         batch_results = list(executor.map(_run, batch))

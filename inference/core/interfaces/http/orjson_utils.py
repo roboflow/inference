@@ -1,8 +1,8 @@
 import base64
 from typing import Any, Dict, List, Optional, Union
 
-import orjson
-from fastapi.responses import ORJSONResponse
+import meteorjson
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from inference.core.entities.responses.inference import InferenceResponse
@@ -38,12 +38,12 @@ def _resolve_wildcard_serializer():
     return serialize_wildcard_kind
 
 
-class ORJSONResponseBytes(ORJSONResponse):
+class ORJSONResponseBytes(JSONResponse):
     def render(self, content: Any) -> bytes:
-        return orjson.dumps(
+        return meteorjson.dumps(
             content,
             default=default,
-            option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY,
+            option=meteorjson.OPT_NON_STR_KEYS | meteorjson.OPT_SERIALIZE_NUMPY,
         )
 
 

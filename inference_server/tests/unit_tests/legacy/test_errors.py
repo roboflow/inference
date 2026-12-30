@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import functools
 import importlib
 import io
 import json
@@ -65,8 +66,13 @@ from streamvision.stream_manager.manager_app.errors import (
 
 from inference_server.errors import PayloadTooLargeError, ServerBusyError
 from inference_server.legacy.errors import (
+    MAX_REDACTED_REASON_LENGTH,
+    MODEL_NOT_READY_MESSAGE,
+    InputImageLoadError,
     LegacyHTTPError,
+    ModelNotReadyError,
     legacy_error_response,
+    server_error_status,
     with_legacy_errors,
 )
 
@@ -477,12 +483,7 @@ LEGACY_MATRIX = [
         REGISTRY_REQUEST_FAILED,
         id="registry-unsuccessful-request",
     ),
-    pytest.param(
-        asyncio.TimeoutError(),
-        504,
-        {"message": "Timed out waiting for inference result."},
-        id="inference-timeout",
-    ),
+    pytest.param(asyncio.TimeoutError(), 500, INTERNAL_ERROR, id="builtin-timeout"),
     pytest.param(ValueError("bad"), 500, INTERNAL_ERROR, id="value-error"),
     pytest.param(_validation_error(), 500, INTERNAL_ERROR, id="validation-error"),
     pytest.param(RuntimeError("boom"), 500, INTERNAL_ERROR, id="runtime-error"),
@@ -652,8 +653,49 @@ def test_server_busy_answer_carries_retry_after():
     response = legacy_error_response(ServerBusyError("busy"))
 
     assert response.status_code == 503
-    assert json.loads(response.body) == {"message": "busy"}
+    assert json.loads(response.body) == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
     assert response.headers["retry-after"] == "1"
+    assert "x-inference-refusal" not in response.headers
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_server_busy_answer_carries_the_refusal_reason(refusal):
+    response = legacy_error_response(ServerBusyError("busy", refusal=refusal))
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {
+        "message": "Server is at its concurrent request limit - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
+
+
+def test_model_not_ready_answer_without_a_reason_has_only_retry_after():
+    response = legacy_error_response(ModelNotReadyError())
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {
+        "message": "Model is temporarily not ready - retry request."
+    }
+    assert {
+        name: value
+        for name, value in response.headers.items()
+        if name in ("retry-after", "x-inference-refusal")
+    } == {"retry-after": "1"}
+
+
+@pytest.mark.parametrize("refusal", ["no_room", "load_timeout"])
+def test_model_not_ready_answer_carries_the_refusal_reason(refusal):
+    response = legacy_error_response(ModelNotReadyError(refusal))
+
+    assert response.status_code == 503
+    assert json.loads(response.body) == {
+        "message": "Model is temporarily not ready - retry request."
+    }
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-inference-refusal"] == refusal
 
 
 @pytest.mark.parametrize(
@@ -673,6 +715,95 @@ def test_handled_error_is_logged_like_legacy(error, level, has_traceback, caplog
 
     assert [record.levelno for record in caplog.records] == [level]
     assert (caplog.records[0].exc_info is not None) == has_traceback
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (ServerBusyError("no free slot"), "no free slot"),
+        (ModelNotReadyError(), MODEL_NOT_READY_MESSAGE),
+    ],
+)
+def test_503_answer_is_logged_as_one_warning_with_its_reason(error, reason, caplog):
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(error)
+
+    assert response.status_code == 503
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"503: {reason}")
+    ]
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (LegacyHTTPError(400, "missing field"), "missing field"),
+        (InputImageLoadError("could not decode image"), "could not decode image"),
+    ],
+)
+def test_400_answer_is_logged_as_one_warning_with_its_reason(error, reason, caplog):
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(error)
+
+    assert response.status_code == 400
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"400: {reason}")
+    ]
+
+
+def test_credentials_are_removed_from_the_logged_reason_of_a_400(caplog):
+    error = LegacyHTTPError(400, "cannot load https://h.example/x?api_key=SECRET-ONE")
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        legacy_error_response(error)
+
+    assert len(caplog.records) == 1
+    assert "SECRET-ONE" not in _formatted_records(caplog)
+
+
+def test_long_reason_of_a_400_is_cut_in_the_log_but_not_in_the_answer(caplog):
+    reason = "x" * 5000
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(LegacyHTTPError(400, reason))
+
+    assert caplog.records[0].getMessage() == f"400: {reason[:512]}"
+    assert json.loads(response.body) == {"message": reason}
+
+
+def test_line_breaks_in_the_reason_of_a_400_are_escaped_in_the_log(caplog):
+    reason = "Invalid format json\r\n2026-12-17 00:00:00 INFO forged line"
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(LegacyHTTPError(400, reason))
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "400: Invalid format json\\r\\n2026-12-17 00:00:00 INFO forged line"
+    ]
+    assert json.loads(response.body) == {"message": reason}
+
+
+def test_oversized_reason_of_a_400_is_logged_by_its_length_and_not_scanned(
+    caplog, monkeypatch
+):
+    reason = "x" * (MAX_REDACTED_REASON_LENGTH + 1)
+    scanned = []
+
+    def record_scan(text, values=()):
+        scanned.append(len(text))
+
+        return text
+
+    monkeypatch.setattr("inference_server.legacy.errors.redact_text", record_scan)
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = legacy_error_response(LegacyHTTPError(400, reason))
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"400: <reason of {len(reason)} characters>"
+    ]
+    assert scanned == []
+    assert json.loads(response.body) == {"message": reason}
 
 
 _CAUSE_TEXT = "fetch https://h.example/x?api_key=SECRET-ONE failed"
@@ -722,6 +853,27 @@ async def test_registered_values_are_removed_from_logged_errors(caplog):
     text = _formatted_records(caplog)
     assert "bare-key-value" not in text
     assert "*** and short" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_error", [ServerBusyError, functools.partial(LegacyHTTPError, 503)]
+)
+async def test_registered_values_are_removed_from_the_logged_reason_of_a_503(
+    make_error, caplog
+):
+    from inference_server.legacy.errors import add_redaction_values
+
+    @with_legacy_errors
+    async def route():
+        add_redaction_values("bare-key-value", "short")
+        raise make_error(_BARE_TEXT)
+
+    with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
+        response = await route()
+
+    assert response.status_code == 503
+    assert [record.getMessage() for record in caplog.records] == ["503: *** and short"]
 
 
 def test_unprintable_error_is_still_answered_and_logged(caplog):
@@ -811,12 +963,12 @@ def test_registry_failure_on_a_legacy_route(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = outcome
+    fake_stat["model/1"] = outcome
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == status
@@ -831,14 +983,14 @@ def test_value_error_from_the_gateway_on_a_legacy_route_is_a_model_input_error(
     def _reject(image, params):
         raise ValueError("bad shape")
 
-    fake_stat["ws/model/1"] = ("object-detection", "infer")
-    client = legacy_client(FakeGateway(predictions={("ws/model/1", "infer"): _reject}))
+    fake_stat["model/1"] = ("object-detection", "infer")
+    client = legacy_client(FakeGateway(predictions={("model/1", "infer"): _reject}))
 
     with caplog.at_level(logging.DEBUG, logger="inference_server.legacy.errors"):
         response = client.post(
             "/infer/object_detection",
             json={
-                "model_id": "ws/model/1",
+                "model_id": "model/1",
                 "image": {"type": "base64", "value": _jpeg_b64()},
             },
         )
@@ -858,12 +1010,12 @@ def test_value_error_raised_by_the_route_before_inference_is_an_internal_error(
 ):
     from tests.unit_tests.legacy.conftest import FakeGateway
 
-    fake_stat["ws/model/1"] = ValueError("bad id")
+    fake_stat["model/1"] = ValueError("bad id")
     client = legacy_client(FakeGateway())
 
     response = client.post(
         "/infer/object_detection",
-        json={"model_id": "ws/model/1", "image": {"type": "base64", "value": "AA=="}},
+        json={"model_id": "model/1", "image": {"type": "base64", "value": "AA=="}},
     )
 
     assert response.status_code == 500
@@ -964,3 +1116,39 @@ async def test_body_limit_middleware_rejects_streamed_typed_body(monkeypatch):
     assert sent[0]["status"] == 413
     assert json.loads(sent[1]["body"]) == {"message": "Request payload too large."}
     assert not chunks
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA out of memory"),
+        ModelRuntimeError("forward pass failed"),
+        ServerBusyError("busy"),
+        asyncio.TimeoutError(),
+        LegacyHTTPError(503, "not ready"),
+        ModelInputError("bad shape"),
+        PayloadTooLargeError("big"),
+        UnauthorizedModelAccessError("no access"),
+        ModelNotFoundError("missing"),
+        LegacyHTTPError(400, "bad request"),
+    ],
+    ids=[
+        "out_of_memory",
+        "model_runtime_error",
+        "server_busy",
+        "timeout",
+        "legacy_server_error",
+        "model_input_error",
+        "payload_too_large",
+        "unauthorized",
+        "model_not_found",
+        "legacy_client_error",
+    ],
+)
+def test_server_error_status_is_the_status_of_a_server_error_answer(error):
+    response = legacy_error_response(error)
+
+    status_code = server_error_status(error)
+
+    expected_status_code = response.status_code if response.status_code >= 500 else None
+    assert status_code == expected_status_code

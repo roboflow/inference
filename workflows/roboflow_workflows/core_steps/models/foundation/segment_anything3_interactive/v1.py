@@ -751,7 +751,7 @@ def _convert_rle_segmentation_predictions_to_sv_detections(
 ) -> sv.Detections:
     """One detection per prompt, carrying the model's RLE in ``data["rle_mask"]``
     and the decoded mask, like the RLE output of ``roboflow_core/sam3@v3``."""
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     predictions: List[InstanceSegmentationRLEPrediction] = []
     for prediction, class_id, class_name, detection_id in zip(
         segmentation_predictions,

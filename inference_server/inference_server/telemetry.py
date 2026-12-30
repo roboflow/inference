@@ -131,6 +131,7 @@ def record_error(error: Exception) -> None:
         credentials = (
             configuration.PRELOAD_API_KEY,
             configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET,
+            configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
         )
         reason = _redact_credentials(str(error), credentials=credentials)
         stacktrace = _redact_credentials(
