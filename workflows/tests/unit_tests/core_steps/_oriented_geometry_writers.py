@@ -35,6 +35,7 @@ from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     WorkflowImageData,
+    compose_perspective_transform,
 )
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
@@ -123,6 +124,30 @@ def reference_image(width: int = WIDTH, height: int = HEIGHT) -> WorkflowImageDa
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=np.zeros((height, width, 3), dtype=np.uint8),
     )
+
+
+def downscaled_reference_image() -> WorkflowImageData:
+    """Build a 400 x 300 px image that is a half-size copy of an 800 x 600 px source.
+
+    It carries the mapping of its pixels to the source, as an image resized
+    inside a workflow does. Predictions made on it, or on crops of it, state
+    that mapping (``perspective_transform`` and ``original_image``).
+    """
+    half_size = np.array([[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]])
+    return WorkflowImageData.copy_and_replace(
+        reference_image(),
+        perspective_transform=compose_perspective_transform(half_size, previous=None),
+        projection_root_dimensions=(2 * HEIGHT, 2 * WIDTH),
+    )
+
+
+def source_mapping(detections) -> dict:
+    """Read the serialized fields that map a prediction to its source image."""
+    serialized = serialise_native_obb(detections)
+    return {
+        key: serialized.get(key)
+        for key in ("image", "original_image", "perspective_transform")
+    }
 
 
 def crop_of(

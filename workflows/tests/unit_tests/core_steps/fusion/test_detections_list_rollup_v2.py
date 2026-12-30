@@ -27,6 +27,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     carrier,
     checked,
     crop_of,
+    downscaled_reference_image,
     fixed_uuids,
     header_of,
     input_kinds,
@@ -38,6 +39,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     run_workflow,
     serialized_boxes,
     serialized_rows,
+    source_mapping,
     stored,
     upright,
 )
@@ -307,6 +309,29 @@ def test_output_describes_the_parent_image() -> None:
         "oriented-object-detection"
     ]
     assert stored(rolled_up, "inference_id") == stored(child, "inference_id")
+
+
+def test_output_carries_the_source_mapping_of_the_parent_image() -> None:
+    # given: the parent image is a half-size copy of an 800 x 600 px source
+    reference = downscaled_reference_image()
+    children = [
+        oriented(IN_LEFT, image=crop_of(reference, 100, 50, 200, 200)),
+        oriented(AGAIN_IN_RIGHT, image=crop_of(reference, 150, 50, 200, 200)),
+    ]
+    assert source_mapping(children[1])["perspective_transform"] == pytest.approx(
+        [0.5, 0.0, -150.0, 0.0, 0.5, -50.0, 0.0, 0.0, 1.0]
+    )
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: the mapping of a prediction made on the parent image itself
+    assert source_mapping(rolled_up) == source_mapping(oriented(image=reference))
+    assert source_mapping(rolled_up) == {
+        "image": {"height": HEIGHT, "width": WIDTH},
+        "original_image": {"height": 2 * HEIGHT, "width": 2 * WIDTH},
+        "perspective_transform": [0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0],
+    }
 
 
 @pytest.mark.parametrize(

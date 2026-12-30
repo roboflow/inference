@@ -27,6 +27,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     carrier,
     checked,
     crop_of,
+    downscaled_reference_image,
     fixed_uuids,
     header_of,
     input_kinds,
@@ -37,6 +38,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     run_workflow,
     serialized_boxes,
     serialized_rows,
+    source_mapping,
     stored,
     upright,
 )
@@ -215,6 +217,41 @@ def test_output_describes_the_reference_image_not_the_crop() -> None:
     assert [str(value) for value in stored(result, "prediction_type")] == [
         "oriented-object-detection"
     ]
+
+
+def test_output_carries_the_source_mapping_of_the_reference_image() -> None:
+    # given: the reference image is a half-size copy of an 800 x 600 px source
+    reference = downscaled_reference_image()
+    left = crop_of(reference, 100, 50, 200, 200)
+    right = crop_of(reference, 150, 50, 200, 200)
+    in_crop = source_mapping(oriented(IN_LEFT, image=left))
+    assert in_crop["perspective_transform"] == pytest.approx(
+        [0.5, 0.0, -100.0, 0.0, 0.5, -50.0, 0.0, 0.0, 1.0]
+    )
+
+    # when
+    result = checked(
+        V2.DetectionsStitchBlockV2().run(
+            reference_image=reference,
+            predictions=[
+                oriented(IN_LEFT, image=left),
+                oriented(AGAIN_IN_RIGHT, image=right),
+            ],
+            overlap_filtering_strategy="nms",
+            iou_threshold=0.5,
+        )["predictions"]
+    )
+
+    # then: the mapping of a prediction made on the reference image itself
+    assert source_mapping(result) == source_mapping(oriented(image=reference))
+    assert source_mapping(result) == {
+        "image": {"height": HEIGHT, "width": WIDTH},
+        "original_image": {"height": 2 * HEIGHT, "width": 2 * WIDTH},
+        "perspective_transform": [0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0],
+    }
+    np.testing.assert_allclose(
+        serialized_boxes(result), [[200.0, 150.0, 120.0, 40.0, 30.0]], atol=1e-9
+    )
 
 
 def test_two_crossing_boxes_survive_nms_because_overlap_is_oriented() -> None:
