@@ -382,7 +382,8 @@ def _get_model_stat(
     if api_key and api_key != LOCAL_API_KEY:
         headers["Authorization"] = f"Bearer {api_key}"
     url = proxy_url_builder(
-        f"{ROBOFLOW_API_HOST}/models/v1/external/stat", {"modelId": model_id}
+        f"{ROBOFLOW_API_HOST.rstrip('/')}/models/v1/external/stat",
+        {"modelId": model_id},
     )
 
     grant = is_workflow_grant(api_key)

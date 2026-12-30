@@ -16,6 +16,7 @@ from inference_server.hosted.assume_identity import (
 )
 from inference_server.hosted.serverless_auth import ServerlessAuthMiddleware
 from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.usage.collector import UsageCollector
 
 UNAUTHORIZED = {"status": 401, "message": "Unauthorized api_key"}
 SERVERLESS_UNAUTHORIZED = {
@@ -879,7 +880,15 @@ def _approval(**changes):
 
 
 @pytest.fixture
-def dispatcher(monkeypatch):
+def dispatcher(monkeypatch, client):
+    monkeypatch.setattr(configuration, "GCP_SERVERLESS", True)
+    monkeypatch.setattr(configuration, "REDIS_HOST", None)
+    monkeypatch.setattr(
+        configuration,
+        "TELEMETRY_API_USAGE_ENDPOINT_URL",
+        f"{configuration.API_BASE_URL.rstrip('/')}/usage/inference",
+    )
+    client.app.state.usage_collector = UsageCollector()
     monkeypatch.setattr(configuration, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
     monkeypatch.setattr(configuration, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
 
@@ -987,11 +996,17 @@ def test_dispatch_describe_checks_even_without_dynamic_blocks(
     assert not serverless_auth._cache
 
 
-@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls"])
+@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls", "usage"])
 def test_dispatch_requires_direct_authenticated_issuer(
     client, platform, dispatcher, monkeypatch, invalid
 ):
-    if invalid == "http":
+    if invalid == "usage":
+        monkeypatch.setattr(
+            configuration,
+            "TELEMETRY_API_USAGE_ENDPOINT_URL",
+            "https://telemetry.example",
+        )
+    elif invalid == "http":
         monkeypatch.setattr(configuration, "API_BASE_URL", "http://api.example.com")
     elif invalid == "tls":
         monkeypatch.setattr(configuration, "ROBOFLOW_API_VERIFY_SSL", False)
@@ -1134,3 +1149,34 @@ def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform, includ
         assert conflict.status_code == 401
         assert len(decoded) == 1
     assert len(platform.calls) == 1
+
+
+def test_dispatch_with_redis_does_not_use_the_local_sender(
+    client, platform, dispatcher, monkeypatch
+):
+    monkeypatch.setattr(configuration, "REDIS_HOST", "redis")
+    client.app.state.usage_collector = UsageCollector(redis_client=object())
+    monkeypatch.setattr(
+        configuration, "TELEMETRY_API_USAGE_ENDPOINT_URL", "https://telemetry.example"
+    )
+    platform.answer = (200, _approval())
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
+    assert len(platform.calls) == 1
+
+
+def test_dispatch_rechecks_the_selected_queue_after_redis_fallback(
+    client, platform, dispatcher, monkeypatch
+):
+    def unavailable():
+        raise ImportError()
+
+    monkeypatch.setattr(configuration, "REDIS_HOST", "redis")
+    monkeypatch.setattr(
+        "inference_server.usage.queues._build_redis_client", unavailable
+    )
+    monkeypatch.setattr(
+        configuration, "TELEMETRY_API_USAGE_ENDPOINT_URL", "https://telemetry.example"
+    )
+    client.app.state.usage_collector = UsageCollector()
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 503
+    assert not platform.calls

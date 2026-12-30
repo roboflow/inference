@@ -400,7 +400,11 @@ from inference.core.utils.requests import (
     deduct_api_key_from_string,
 )
 from inference.core.utils.url_utils import get_secure_gateway_base_url, wrap_url
-from inference.core.workflow_credentials import is_workflow_grant, segmentation_payload
+from inference.core.workflow_credentials import (
+    WorkflowSegmentationError,
+    is_workflow_grant,
+    segmentation_payload,
+)
 from inference.core.workflows.core_steps.common.entities import StepExecutionMode
 from inference.core.workflows.errors import (
     WorkflowBlockError,
@@ -1114,6 +1118,14 @@ class HttpInterface(BaseInterface):
                                     )
                                 return _authorization_error_response(
                                     503, "Delegated stream admission unavailable"
+                                )
+
+                            if (
+                                dispatch.billable
+                                and not usage_collector.can_report_workflow_usage()
+                            ):
+                                return _authorization_error_response(
+                                    503, "Workflow usage reporting unavailable"
                                 )
 
                             result = await get_workflow_dispatch_authorization(
@@ -4291,6 +4303,11 @@ class HttpInterface(BaseInterface):
                             # The remote API returns the same structure as Sam3SegmentationResponse
                             return Sam3SegmentationResponse(**resp_json)
 
+                        except WorkflowSegmentationError as error:
+                            raise HTTPException(
+                                status_code=error.status_code,
+                                detail="Delegated segmentation refused",
+                            ) from None
                         except Exception as e:
                             # exception texts embed the request URL (and with it
                             # the resolved api_key) - redact before logging and
@@ -4440,6 +4457,11 @@ class HttpInterface(BaseInterface):
 
                             return Sam2SegmentationResponse(**resp_json)
 
+                        except WorkflowSegmentationError as error:
+                            raise HTTPException(
+                                status_code=error.status_code,
+                                detail="Delegated segmentation refused",
+                            ) from None
                         except Exception as e:
                             # exception texts embed the request URL (and with it
                             # the resolved api_key) - redact before logging and

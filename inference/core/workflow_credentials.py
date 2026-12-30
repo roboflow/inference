@@ -57,6 +57,19 @@ def direct_workflow_endpoint(api_base_url: str, url: str, path: str) -> bool:
     )
 
 
+class WorkflowSegmentationError(ValueError):
+    """A delegated segmentation refusal with no upstream response content."""
+
+    def __init__(self, status_code: int) -> None:
+        """Keep only the status needed by the HTTP endpoint.
+
+        Args:
+            status_code: Client error or authorization decision.
+        """
+        self.status_code = status_code
+        super().__init__("Delegated segmentation refused")
+
+
 def segmentation_payload(payload: dict) -> dict:
     """Prepare a delegated SAM3 request for the single-image proxy.
 
@@ -67,7 +80,7 @@ def segmentation_payload(payload: dict) -> dict:
         The proxy body without caller-controlled source metadata.
 
     Raises:
-        ValueError: If the request does not contain one inline image.
+        WorkflowSegmentationError: If the request does not contain one inline image.
     """
     image = payload.get("image")
     if (
@@ -76,11 +89,11 @@ def segmentation_payload(payload: dict) -> dict:
         or not isinstance(image.get("value"), str)
         or not image["value"]
     ):
-        raise ValueError("Delegated segmentation requires one inline image.")
+        raise WorkflowSegmentationError(400)
     return {
         key: value
         for key, value in payload.items()
-        if key not in {"source", "source_info"}
+        if key not in {"source", "source_info"} and value is not None
     }
 
 

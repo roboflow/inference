@@ -73,7 +73,7 @@ def test_delegated_sam3_remote_request(monkeypatch, endpoint):
     from inference_server.legacy import router
 
     monkeypatch.setattr(
-        "inference_server.configuration.API_BASE_URL", "https://api.example.test"
+        "inference_server.configuration.API_BASE_URL", "https://api.example.test/"
     )
     monkeypatch.setattr(
         "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
@@ -93,6 +93,8 @@ def test_delegated_sam3_remote_request(monkeypatch, endpoint):
         "image": _IMAGE,
         "source": "test",
         "source_info": "private",
+        "output_prob_thresh": None,
+        "format": None,
         "prompts": [],
     }
     router._post_sam3_remote(endpoint, payload, "wfgr_grant", dict)
@@ -111,3 +113,35 @@ def test_delegated_sam3_remote_request(monkeypatch, endpoint):
             dict,
         )
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 401, 402, 403])
+async def test_delegated_segmentation_preserves_refusals(monkeypatch, status):
+    from fastapi import HTTPException
+
+    from inference_server.legacy import router
+
+    monkeypatch.setattr(
+        "inference_server.configuration.API_BASE_URL", "https://api.example.test"
+    )
+    monkeypatch.setattr(
+        "inference_server.configuration.ROBOFLOW_INTERNAL_SERVICE_SECRET", "internal"
+    )
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(1)
+        return SimpleNamespace(status_code=status, text="private")
+
+    monkeypatch.setattr(platform_http.requests, "post", post)
+    image = (
+        {"type": "url", "value": "https://other.example"} if status == 400 else _IMAGE
+    )
+    with pytest.raises(HTTPException) as exc:
+        await router._sam3_remote(
+            "sam3-pvs", {"image": image}, "wfgr_test", dict, "Segmentation failed"
+        )
+    assert exc.value.status_code == status
+    assert exc.value.detail == "Segmentation failed"
+    assert len(calls) == int(status != 400)

@@ -134,6 +134,7 @@ def _modal_method(run_modal_session):
         return "workspace-1"
 
     namespace.update(
+        WebRTCWorkerResult=WebRTCWorkerResult,
         logger=MagicMock(),
         reuse_resolved_workspace_id_for_webrtc_request=resolve_workspace,
         usage_collector=MagicMock(),
@@ -503,8 +504,15 @@ def test_modal_worker_rechecks_the_issuer_deadline_before_startup():
     request = _request()
     request.api_key = "wfgr_example"
     for expiry in (None, 1):
-        with pytest.raises(ValueError, match="expired workflow approval"):
-            method(_instance(), request, MagicMock(), workflow_grant_expires_at=expiry)
+        queue = MagicMock()
+        method(_instance(), request, queue, workflow_grant_expires_at=expiry)
+        queue.put.assert_called_once_with(
+            WebRTCWorkerResult(
+                exception_type="RoboflowAPINotAuthorizedError",
+                error_message="Stream authorization expired",
+            ).model_dump(),
+            timeout=1,
+        )
     run.assert_not_called()
     method(_instance(), request, MagicMock(), workflow_grant_expires_at=4_000_000_000)
     run.assert_called_once()

@@ -272,6 +272,22 @@ class UsageCollector:
 
         atexit.register(self._cleanup)
 
+    def can_report_workflow_usage(self) -> bool:
+        """Check direct delivery before admitting a billable workflow.
+
+        Returns:
+            Whether this queue offloads reporting to Redis or both direct
+            endpoints accept delegated credentials.
+        """
+        return isinstance(self._queue, RedisQueue) or (
+            direct_workflow_endpoint(
+                API_BASE_URL, self._settings.api_usage_endpoint_url, "usage/inference"
+            )
+            and direct_workflow_endpoint(
+                API_BASE_URL, self._settings.api_plan_endpoint_url, "usage/plan"
+            )
+        )
+
     @staticmethod
     def empty_usage_dict(exec_session_id: str) -> APIKeyUsage:
         usage_dict = {

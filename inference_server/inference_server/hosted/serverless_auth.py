@@ -411,6 +411,11 @@ async def _authorize_dispatch(
     if dispatch is None:
         return Denial(401, UNAUTHORIZED_MESSAGE), None, True
 
+    if dispatch.billable:
+        collector = getattr(request.scope["app"].state, "usage_collector", None)
+        if collector is None or not collector.can_report_workflow_usage():
+            return Denial(503, "Workflow usage reporting unavailable"), None, True
+
     denial, entry = await asyncio.to_thread(_check_workflow_dispatch, dispatch)
     if entry is not None and dispatch.operation == "stream":
         request.scope.setdefault("state", {})[

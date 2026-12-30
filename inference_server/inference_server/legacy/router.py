@@ -192,6 +192,7 @@ from inference_server.usage.request_hook import (
 )
 from inference_server.usage.rows import failure_status_reported_by
 from inference_server.workflow_credentials import (
+    WorkflowSegmentationError,
     is_workflow_grant,
     segmentation_payload,
     workflow_service_headers,
@@ -2448,7 +2449,7 @@ def _sam3_remote_headers() -> dict:
 def _post_sam3_remote(
     proxy_path: str, payload: dict, api_key: Optional[str], response_model: type
 ) -> Any:
-    endpoint = f"{configuration.API_BASE_URL}/inferenceproxy/{proxy_path}"
+    endpoint = f"{configuration.API_BASE_URL.rstrip('/')}/inferenceproxy/{proxy_path}"
     grant = is_workflow_grant(api_key)
     url = platform_http.wrap_url(endpoint if grant else f"{endpoint}?api_key={api_key}")
     headers = _sam3_remote_headers()
@@ -2475,6 +2476,8 @@ def _post_sam3_remote(
         verify=True,
         **({"allow_redirects": False} if grant else {}),
     )
+    if grant and response.status_code in (400, 401, 402, 403):
+        raise WorkflowSegmentationError(response.status_code)
     if response.status_code >= (300 if grant else 400):
         raise RuntimeError(f"platform answered {response.status_code}")
     parsed = response_model(**response.json())
@@ -2493,6 +2496,10 @@ async def _sam3_remote(
         parsed = await asyncio.to_thread(
             _post_sam3_remote, proxy_path, payload, api_key, response_model
         )
+    except WorkflowSegmentationError as error:
+        raise HTTPException(
+            status_code=error.status_code, detail=failure_message
+        ) from None
     except Exception as error:
         logger.error("%s %s", failure_message, redact_text(str(error), (api_key,)))
         raise HTTPException(status_code=500, detail=failure_message) from None

@@ -1093,7 +1093,7 @@ def test_grant_model_lookup_requires_verified_direct_request(monkeypatch, mode):
     monkeypatch.setattr(
         model_stat,
         "ROBOFLOW_API_HOST",
-        "https://other.example" if mode == "other_origin" else base,
+        "https://other.example" if mode == "other_origin" else base + "/",
     )
     if mode == "gateway":
         monkeypatch.setattr(

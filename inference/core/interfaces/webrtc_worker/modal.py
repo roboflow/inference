@@ -285,7 +285,14 @@ if modal is not None:
             """
             if (webrtc_request.api_key or "").startswith("wfgr_"):
                 if not webrtc_request.bind_workflow_grant(workflow_grant_expires_at):
-                    raise ValueError("Missing or expired workflow approval")
+                    q.put(
+                        WebRTCWorkerResult(
+                            exception_type="RoboflowAPINotAuthorizedError",
+                            error_message="Stream authorization expired",
+                        ).model_dump(),
+                        timeout=1,
+                    )
+                    return
             _workspace_id = reuse_resolved_workspace_id_for_webrtc_request(
                 webrtc_request
             )

@@ -2900,7 +2900,21 @@ def test_failed_key_check_log_names_the_error_and_status_only(monkeypatch) -> No
 
 
 @pytest.fixture
-def serverless_dispatch(monkeypatch):
+def direct_workflow_usage(monkeypatch):
+    from inference.usage_tracking import collector
+
+    monkeypatch.setattr(collector, "API_BASE_URL", "https://api.example")
+    settings = http_api.usage_collector._settings
+    monkeypatch.setattr(
+        settings, "api_usage_endpoint_url", "https://api.example/usage/inference"
+    )
+    monkeypatch.setattr(
+        settings, "api_plan_endpoint_url", "https://api.example/usage/plan"
+    )
+
+
+@pytest.fixture
+def serverless_dispatch(monkeypatch, direct_workflow_usage):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_INTERNAL_SERVICE_SECRET", "issuer")
     monkeypatch.setattr(roboflow_api, "API_BASE_URL", "https://api.example")
@@ -3043,12 +3057,20 @@ def test_serverless_dispatch_requires_approval(
     execution.init.assert_not_called()
 
 
-@pytest.mark.parametrize("invalid", ["gateway", "secret", "http", "tls"])
+@pytest.mark.parametrize(
+    "invalid", ["gateway", "secret", "http", "tls", "usage", "plan"]
+)
 def test_serverless_dispatch_requires_direct_authenticated_issuer(
     serverless_dispatch, monkeypatch, invalid
 ):
     client, issuer, execution = serverless_dispatch
-    if invalid == "http":
+    if invalid in {"usage", "plan"}:
+        monkeypatch.setattr(
+            http_api.usage_collector._settings,
+            f"api_{invalid}_endpoint_url",
+            "https://telemetry.example",
+        )
+    elif invalid == "http":
         monkeypatch.setattr(roboflow_api, "API_BASE_URL", "http://api.example.com")
     elif invalid == "tls":
         monkeypatch.setattr(roboflow_api, "ROBOFLOW_API_VERIFY_SSL", False)
@@ -3165,7 +3187,9 @@ def test_delegated_stream_passes_issuer_deadline_to_worker(
     assert payload.processing_session_started is None
 
 
-def test_serverless_dispatch_modal_quota_requires_session_callbacks(monkeypatch):
+def test_serverless_dispatch_modal_quota_requires_session_callbacks(
+    monkeypatch, direct_workflow_usage
+):
     monkeypatch.setattr(roboflow_api, "ROBOFLOW_SERVICE_SECRET", "dispatcher")
     monkeypatch.setattr(http_api, "WEBRTC_WORKER_ENABLED", False)
     monkeypatch.setattr(http_api, "WEBRTC_WORKSPACE_STREAM_QUOTA_ENABLED", True)
@@ -3230,3 +3254,25 @@ def test_serverless_raw_image_does_not_decode_sdk_bytes(monkeypatch):
             )
             assert response.status_code != 401
     assert usage.await_count == 1
+
+
+def test_serverless_dispatch_with_redis_does_not_use_the_local_sender(
+    serverless_dispatch, monkeypatch
+):
+    client, issuer, execution = serverless_dispatch
+    from inference.usage_tracking.redis_queue import RedisQueue
+
+    monkeypatch.setattr(
+        http_api.usage_collector, "_queue", RedisQueue(redis_cache=MagicMock())
+    )
+    monkeypatch.setattr(
+        http_api.usage_collector._settings,
+        "api_usage_endpoint_url",
+        "https://telemetry.example",
+    )
+    issuer.get(
+        "https://api.example/serverless/usage-check?nocache=true",
+        payload=_dispatch_approval(),
+    )
+    assert client.post("/workflows/run", **_dispatch_request()).status_code == 200
+    execution.init.assert_called_once()

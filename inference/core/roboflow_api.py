@@ -111,6 +111,7 @@ from inference.core.utils.requests import (
 from inference.core.utils.url_utils import wrap_url
 from inference.core.version import __version__
 from inference.core.workflow_credentials import (
+    WorkflowSegmentationError,
     direct_workflow_endpoint,
     is_workflow_grant,
     workflow_service_headers,
@@ -2610,6 +2611,10 @@ def post_to_roboflow_api(
             )
             if grant:
                 _raise_for_redirect(response.status_code)
+                if endpoint.strip("/").startswith(
+                    "inferenceproxy/"
+                ) and response.status_code in (400, 401, 402, 403):
+                    raise WorkflowSegmentationError(response.status_code)
             if (
                 endpoint.strip("/") != "apiproxy/google_vision_ocr"
                 or response.status_code not in (502, 503, 504)
