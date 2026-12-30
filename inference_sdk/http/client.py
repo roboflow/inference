@@ -1942,6 +1942,10 @@ class InferenceHTTPClient:
 
         This method estimates depth maps from images using models like Depth Anything.
 
+        The server accepts one image per request regardless of `max_batch_size`.
+        Lists still use `max_concurrent_requests` to limit parallel requests.
+        Results are returned in input order.
+
         Args:
             inference_input (Union[ImagesReference, List[ImagesReference]]): Input image(s)
                 for depth estimation. Can be file paths, URLs, base64 strings, numpy arrays,
@@ -1997,6 +2001,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return decode_depth_estimation_result(result)
 
@@ -2009,6 +2014,10 @@ class InferenceHTTPClient:
         depth_map_format: str = "json",
     ) -> Union[dict, List[dict]]:
         """Run depth estimation on input image(s) asynchronously.
+
+        The server accepts one image per request regardless of `max_batch_size`.
+        Lists still use `max_concurrent_requests` to limit parallel requests.
+        Results are returned in input order.
 
         Args:
             inference_input (Union[ImagesReference, List[ImagesReference]]): Input image(s)
@@ -2054,6 +2063,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return decode_depth_estimation_result(result)
 
@@ -3391,6 +3401,8 @@ class InferenceHTTPClient:
         endpoint: str,
         model_id: Optional[str] = None,
         extra_payload: Optional[Dict[str, Any]] = None,
+        *,
+        single_image_per_request: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = load_static_inference_input(
             inference_input=inference_input,
@@ -3410,7 +3422,11 @@ class InferenceHTTPClient:
             # double-append them onto the final request.
             parameters=None,
             payload=payload,
-            max_batch_size=self.__inference_configuration.max_batch_size,
+            max_batch_size=(
+                1
+                if single_image_per_request
+                else self.__inference_configuration.max_batch_size
+            ),
             image_placement=ImagePlacement.JSON,
         )
         responses = execute_requests_packages(
@@ -3427,6 +3443,8 @@ class InferenceHTTPClient:
         endpoint: str,
         model_id: Optional[str] = None,
         extra_payload: Optional[Dict[str, Any]] = None,
+        *,
+        single_image_per_request: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = await load_static_inference_input_async(
             inference_input=inference_input,
@@ -3446,7 +3464,11 @@ class InferenceHTTPClient:
             # double-append them onto the final request.
             parameters=None,
             payload=payload,
-            max_batch_size=self.__inference_configuration.max_batch_size,
+            max_batch_size=(
+                1
+                if single_image_per_request
+                else self.__inference_configuration.max_batch_size
+            ),
             image_placement=ImagePlacement.JSON,
         )
         responses = await execute_requests_packages_async(
