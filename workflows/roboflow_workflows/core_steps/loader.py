@@ -368,6 +368,7 @@ from roboflow_workflows.core_steps.formatters.first_non_empty_or_default.v1 impo
     FirstNonEmptyOrDefaultBlockV1,
 )
 from roboflow_workflows.core_steps.formatters.json_parser.v1 import JSONParserBlockV1
+from roboflow_workflows.core_steps.formatters.json_parser.v2 import JSONParserBlockV2
 from roboflow_workflows.core_steps.formatters.property_definition.v1 import (
     PropertyDefinitionBlockV1,
 )
@@ -2032,6 +2033,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         MotionDetectionBlockV1,
         BackgroundSubtractionBlockV1,
         JSONParserBlockV1,
+        JSONParserBlockV2,
         LMMBlockV1,
         LMMForClassificationBlockV1,
         LabelVisualizationBlockV1,
