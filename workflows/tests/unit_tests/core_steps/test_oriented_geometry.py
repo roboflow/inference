@@ -545,6 +545,71 @@ def test_oriented_iou_on_nearly_collinear_cases(name: str, first, second) -> Non
     assert 0.0 <= result <= 1.0
 
 
+def float32_rounding(corners: list) -> list:
+    return np.array(corners, dtype=np.float32).astype(np.float64).tolist()
+
+
+@pytest.mark.xfail(
+    strict=False,
+    reason=(
+        "supervision 0.30.9: sv.oriented_box_iou_batch scores two nearly "
+        "identical boxes far too low (it intersects them in float32 with "
+        "cv2.intersectConvexConvex). Decision 2 of the OBB consumer blocks plan "
+        "binds oriented_iou to that function, so the defect is recorded here "
+        "and not worked around. These cases pass once the function is fixed "
+        "upstream or decision 2 changes."
+    ),
+)
+@pytest.mark.parametrize(
+    "name,first,second",
+    [
+        (
+            # Measured: 0.70154 against 0.99998 from shapely.
+            "120x4 px at 113 degrees, turned by 1e-6 radians",
+            box(200, 150, 120, 4, 113),
+            box(200, 150, 120, 4, 113 + math.degrees(1e-6)),
+        ),
+        (
+            # Measured: 0.47337 against 1.00000 from shapely.
+            "300x40 px at 1 degree, against its float32 rounding",
+            box(150, 300, 300, 40, 1),
+            float32_rounding(box(150, 300, 300, 40, 1)),
+        ),
+        (
+            # Measured: 0.0 against 1.00000 from shapely.
+            "20x20 px at 36 degrees, moved by 1e-6 px along both axes",
+            box(200, 150, 20, 20, 36),
+            box(200 + 1e-6, 150 + 1e-6, 20, 20, 36),
+        ),
+    ],
+)
+def test_oriented_iou_of_nearly_identical_boxes(name: str, first, second) -> None:
+    """Known defect: see the accuracy part of the ``oriented_iou`` docstring.
+
+    The assertion states the correct value. Do not use ``oriented_iou`` to
+    decide that two boxes are the same box while these cases fail.
+    """
+    first, second = np.array([first]), np.array([second])
+    assert not np.array_equal(first, second)
+    assert np.abs(first - second).max() < 2e-4
+
+    result = oriented_iou(first, second)[0, 0]
+
+    assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-4), name
+
+
+def test_oriented_iou_of_bit_for_bit_equal_boxes_is_not_affected() -> None:
+    # The three boxes of the cases above, each against an equal copy of itself.
+    for corners in (
+        box(200, 150, 120, 4, 113),
+        box(150, 300, 300, 40, 1),
+        box(200, 150, 20, 20, 36),
+    ):
+        first = np.array([corners])
+
+        assert oriented_iou(first, first.copy())[0, 0] == pytest.approx(1.0, abs=1e-4)
+
+
 def test_oriented_iou_known_values() -> None:
     tilted = TILTED
     half = np.array([box(200, 150, 60, 20, 30)])
@@ -685,6 +750,16 @@ def test_masks_reject_an_image_size_that_is_not_two_positive_integers(
         corners_to_masks(corners, image_hw)
 
 
+@pytest.mark.parametrize("image_hw", [300, None, 300.0, np.int64(300)])
+@pytest.mark.parametrize("corners", [[], EMPTY, TILTED])
+def test_masks_reject_an_image_size_that_is_not_a_sequence(image_hw, corners) -> None:
+    # `tuple(300)` used to raise TypeError before the documented check ran.
+    with pytest.raises(ValueError, match="pair of positive integers") as error:
+        corners_to_masks(corners, image_hw)
+
+    assert str(error.value).endswith(f"got {image_hw}.")
+
+
 @pytest.mark.parametrize(
     "image_hw",
     [(300, 400), [300, 400], (np.int64(300), np.int32(400)), np.array([300, 400])],
@@ -723,10 +798,102 @@ def test_grow_obb_accepts_one_value_per_box_and_negative_values() -> None:
 def test_grow_obb_never_turns_a_box_inside_out() -> None:
     collapsed = grow_obb(TILTED, -500, 0)
 
-    assert obb_side_lengths(collapsed) == pytest.approx(
-        np.array([[0.0, 40.0]]), abs=1e-9
-    )
+    width, height = obb_side_lengths(collapsed)[0]
+    assert width == 0.0  # exactly: the two front corners are one point
+    assert height == pytest.approx(40.0, abs=1e-9)
     assert collapsed.mean(axis=1) == pytest.approx(np.array([[200.0, 150.0]]))
+
+
+@pytest.mark.parametrize("degrees", [0, 30, 113, 200])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("axis", ["width", "height", "both"])
+@pytest.mark.parametrize("beyond", [0.0, 1.0, 500.0])
+def test_grow_obb_collapses_a_clamped_side_exactly(
+    degrees: float, reverse: bool, axis: str, beyond: float
+) -> None:
+    """Each corner is rebuilt on its own: without care a turned box keeps a
+    front edge of about 3e-14 px and a positive area."""
+    corners = np.array(box(200, 150, 120, 40, degrees))
+    if reverse:
+        corners = corners[::-1]  # the other winding order; sides stay 120 and 40
+    dw = -(120.0 + beyond) if axis in ("width", "both") else 0.0
+    dh = -(40.0 + beyond) if axis in ("height", "both") else 0.0
+
+    grown = grow_obb(corners[None], dw, dh)[0]
+
+    if axis == "width":
+        assert grown[0].tolist() == grown[1].tolist()
+        assert grown[3].tolist() == grown[2].tolist()
+        assert np.linalg.norm(grown[3] - grown[0]) == pytest.approx(40.0, abs=1e-9)
+    elif axis == "height":
+        assert grown[0].tolist() == grown[3].tolist()
+        assert grown[1].tolist() == grown[2].tolist()
+        assert np.linalg.norm(grown[1] - grown[0]) == pytest.approx(120.0, abs=1e-9)
+    else:
+        assert grown.tolist() == [corners.mean(axis=0).tolist()] * 4
+    assert quad_area(grown[None]).tolist() == [0.0]
+    assert grown.mean(axis=0) == pytest.approx(np.array([200.0, 150.0]), abs=1e-9)
+    # The direction of the side that is left is the one the box had.
+    if axis == "width":
+        assert grown[3] - grown[0] == pytest.approx(corners[3] - corners[0], abs=1e-9)
+    elif axis == "height":
+        assert grown[1] - grown[0] == pytest.approx(corners[1] - corners[0], abs=1e-9)
+
+
+def test_grow_obb_collapses_a_side_shrunk_by_its_own_length_at_every_angle() -> None:
+    # The measured width of a turned 120 px box can be 120.00000000000003.
+    boxes = np.array([box(200, 150, 120, 40, degrees) for degrees in range(360)])
+
+    narrow, flat = grow_obb(boxes, -120, 0), grow_obb(boxes, 0, -40)
+
+    assert np.array_equal(narrow[:, 0], narrow[:, 1])
+    assert np.array_equal(narrow[:, 3], narrow[:, 2])
+    assert np.array_equal(flat[:, 0], flat[:, 3])
+    assert np.array_equal(flat[:, 1], flat[:, 2])
+    assert quad_area(narrow).tolist() == [0.0] * 360
+    assert quad_area(flat).tolist() == [0.0] * 360
+
+
+def test_grow_obb_collapses_a_quadrilateral_exactly() -> None:
+    # TRAPEZOID: width 8 and height 4 between the midpoints of opposite edges,
+    # centroid (5, 2). Each collapsed pair becomes the mean of its two corners.
+    trapezoid = np.array([TRAPEZOID])
+
+    narrow = grow_obb(trapezoid, -8, 0)
+    flat = grow_obb(trapezoid, 0, -4)
+    point = grow_obb(trapezoid, -9, -5)
+
+    assert narrow.tolist() == [[[5.0, 0.0], [5.0, 0.0], [5.0, 4.0], [5.0, 4.0]]]
+    assert flat.tolist() == [[[1.0, 2.0], [9.0, 2.0], [9.0, 2.0], [1.0, 2.0]]]
+    assert point.tolist() == [[[5.0, 2.0]] * 4]
+    for collapsed in (narrow, flat, point):
+        assert quad_area(collapsed).tolist() == [0.0]
+
+
+def test_grow_obb_keeps_a_side_that_does_not_reach_zero() -> None:
+    for degrees in (0, 30, 113, 200):
+        # One millionth of a pixel is left of the width: not a collapsed box.
+        grown = grow_obb(np.array([box(200, 150, 120, 40, degrees)]), -(120 - 1e-6), 0)
+
+        assert grown == pytest.approx(
+            np.array([box(200, 150, 1e-6, 40, degrees)]), abs=1e-9
+        )
+        assert not np.array_equal(grown[0, 0], grown[0, 1])
+        assert quad_area(grown)[0] == pytest.approx(4e-5, rel=1e-6)
+    # A collapsing box in the same call does not change the other rows.
+    boxes = np.array(
+        [box(200, 150, 120, 40, 30), box(60, 60, 30, 10, -45), box(10, 20, 50, 20, 113)]
+    )
+    together = grow_obb(boxes, [-121, -10, 5], [0, 4, -3])
+    assert together[1:].tolist() == grow_obb(boxes[1:], [-10, 5], [4, -3]).tolist()
+    assert together[1:] == pytest.approx(
+        np.array([box(60, 60, 20, 14, -45), box(10, 20, 55, 17, 113)]), abs=1e-9
+    )
+    assert quad_area(together).tolist() == [
+        0.0,
+        pytest.approx(280.0),
+        pytest.approx(935.0),
+    ]
 
 
 @pytest.mark.parametrize("repeated", [0, 1, 2, 3])

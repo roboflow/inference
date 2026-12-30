@@ -71,6 +71,8 @@ _INT32_LIMIT = float(2**31 - 1)
 # Points are collinear when none lies farther from the line through the two
 # extreme points than this fraction of the distance between those two points.
 _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
+# `grow_obb`: a side shrunk to this fraction of its length, or less, is at zero.
+_COLLAPSED_SIDE_TOLERANCE = 1e-12
 
 
 def _host_float64(value: Any) -> np.ndarray:
@@ -234,17 +236,44 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     quadrilaterals; the result for a non-convex one is undefined. Passing the
     same object twice keeps the self-comparison shortcut of ``supervision``.
 
-    Accuracy is that of ``supervision``. Measured on 0.30.9 against ``shapely``
-    (the tests pin both bounds):
+    Accuracy is that of ``supervision``, which intersects the two polygons in
+    ``float32`` with ``cv2.intersectConvexConvex``. Measured on supervision
+    0.30.9 against ``shapely``. Two ranges hold for random pairs (the tests pin
+    both):
 
-    * boxes with both sides between 1 and 300 px: within 1e-4 on 20,000 random
-      rotated pairs. Largest difference measured: 2.2e-7.
-    * thin, long boxes (long side 300 to 4000 px, short side 0.5 to 5 px): within
-      1e-3 on 6,000 nearly identical pairs. Largest difference measured: 2.9e-4.
-      A box compared with itself scored as low as 0.9996 instead of 1.0.
+    * random pairs of boxes with both sides between 1 and 300 px: within 1e-4
+      on 20,000 random rotated pairs. Largest difference measured: 2.2e-7.
+    * random pairs of thin, long boxes (long side 300 to 4000 px, short side 0.5
+      to 5 px) that lie nearly on top of each other: within 1e-3 on 6,000 pairs.
+      Largest difference measured: 2.9e-4. A box compared with a bit-for-bit
+      copy of itself scored as low as 0.9996 instead of 1.0.
 
-    There is no shortcut for identical boxes. Do not test thin, long boxes for
-    equality with a threshold such as ``iou >= 0.9999``.
+    Known defect: two boxes that are almost, but not bit for bit, the same box
+    can score far too low, down to 0.0. Random pairs do not hit this case. It
+    occurs at any box size. Measured on 5,400 pairs per line (30 sizes from
+    20x1 to 300x120 px, 180 angles each), counting differences above 0.01:
+
+    * second box turned by 1e-7, 1e-6 or 1e-5 rad: 471, 697 and 421 pairs,
+      lowest score 0.08. No pair at 1e-4 rad or more.
+    * second box moved by 1e-6 or 1e-5 px, along x or along both axes: 29 to 89
+      pairs, lowest score 0.0. Larger moves are affected less often: at most 5
+      pairs at 1e-4 px, 12 at 0.01 px and 10 at 0.1 px, and none at 1e-3 px. No
+      pair at 1e-7 px or less. Differences between 1e-4 and 0.003 also occur,
+      in up to 97 pairs, for moves of 1e-4 and 1e-3 px.
+    * second box is the first one rounded to ``float32``: 712 pairs, lowest
+      score 0.0.
+    * bit-for-bit equal boxes are not affected: largest difference 3.1e-5.
+
+    Examples (the tests keep them as expected failures): a 120x4 px box at 113
+    degrees against itself turned by 1e-6 rad scores 0.70 instead of 0.99998; a
+    20x20 px box at 36 degrees against itself moved by 1e-6 px along both axes
+    scores 0.0 instead of 1.0.
+
+    There is no shortcut for identical boxes. Do not use this function to decide
+    that two boxes are the same box (a threshold such as ``iou >= 0.9999``, or
+    removing duplicates among boxes that differ only by rounding). This limit
+    stays until the use of ``sv.oriented_box_iou_batch`` for oriented overlap is
+    reviewed by the maintainers.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
@@ -288,9 +317,16 @@ def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
 
     Raises:
         ValueError: If ``image_hw`` is not a pair of positive integers (Python
-            or NumPy integers; a float is rejected, also a whole one).
+            or NumPy integers; a float is rejected, also a whole one). A value
+            that is not a sequence, such as one number or ``None``, is rejected
+            the same way.
     """
-    image_hw = tuple(image_hw)
+    try:
+        image_hw = tuple(image_hw)
+    except TypeError:
+        raise ValueError(
+            f"`image_hw` must be a pair of positive integers; got {image_hw}."
+        ) from None
     if len(image_hw) != 2 or any(
         isinstance(value, (bool, np.bool_))
         or not isinstance(value, (int, np.integer))
@@ -345,8 +381,25 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
 
     A rectangle with sides ``w`` (front axis) and ``h`` becomes a rectangle with
     sides ``w + dw`` and ``h + dh`` around the same centre and at the same angle.
-    Corner order is kept. A side never becomes negative: it stops at zero, and
-    such a collapsed box is degenerate (``serialise_native_obb`` rejects it).
+    Corner order is kept. A side never becomes negative: it stops at zero.
+
+    A side that stops at zero collapses exactly:
+
+    * width at zero: corners 0 and 1 become one point (the mean of the two grown
+      corners), and so do corners 3 and 2;
+    * height at zero: corners 0 and 3 become one point, and so do corners 1 and
+      2;
+    * both at zero: all four corners equal the centre.
+
+    The paired corners are then bit-for-bit equal, ``quad_area`` of the box is
+    exactly 0.0 and ``serialise_native_obb`` rejects it, at any angle. The same
+    rule applies to a quadrilateral.
+
+    A side is at zero when what is left of it, ``w + dw``, is not longer than
+    1e-12 times ``w``. The side is measured in ``float64``: the measured width
+    of a turned 120 px box can be 120.00000000000003, and ``dw=-120`` would
+    otherwise leave a box 3e-14 px wide with a positive area. A side left longer
+    than that is kept as it is, however short.
 
     A non-rectangular quadrilateral is scaled about its centroid (the mean of its
     corners) instead. Its front axis is the mean of the edges
@@ -402,8 +455,17 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
         width = np.where(valid, width, 1.0)
         height = np.where(valid, height, 1.0)
         cross = np.where(valid, cross, 1.0)
-        scale_front = np.maximum(width + np.where(valid, dw, 0.0), 0.0) / width
-        scale_side = np.maximum(height + np.where(valid, dh, 0.0), 0.0) / height
+        # What is left of a side counts as zero when it is rounding error.
+        left_front = width + np.where(valid, dw, 0.0)
+        left_side = height + np.where(valid, dh, 0.0)
+        scale_front = (
+            np.where(left_front > _COLLAPSED_SIDE_TOLERANCE * width, left_front, 0.0)
+            / width
+        )
+        scale_side = (
+            np.where(left_side > _COLLAPSED_SIDE_TOLERANCE * height, left_side, 0.0)
+            / height
+        )
         offsets = np.where(valid[:, None, None], corners, 0.0) - center[:, None, :]
         # Coordinates of each corner in the (front, side) basis of its own box.
         along_front = (
@@ -417,6 +479,16 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
             + (scale_front[:, None] * along_front)[..., None] * front[:, None, :]
             + (scale_side[:, None] * along_side)[..., None] * side[:, None, :]
         )
+        # Every corner is rebuilt on its own, so the two corners of a collapsed
+        # pair would differ by rounding and leave a box with a tiny positive
+        # area. Give both corners of such a pair one value.
+        no_width = (scale_front == 0.0)[:, None, None]
+        no_height = (scale_side == 0.0)[:, None, None]
+        without_width = (grown[:, [0, 0, 2, 2]] + grown[:, [1, 1, 3, 3]]) / 2
+        without_height = (grown[:, [0, 1, 1, 0]] + grown[:, [3, 2, 2, 3]]) / 2
+        grown = np.where(no_width, without_width, grown)
+        grown = np.where(no_height, without_height, grown)
+        grown = np.where(no_width & no_height, center[:, None, :], grown)
     return np.where(valid[:, None, None], grown, corners)
 
 
