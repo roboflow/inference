@@ -14,6 +14,7 @@ from roboflow_workflows.core_steps.common.oriented import (
 )
 from roboflow_workflows.core_steps.common.utils import sv_detections_to_root_coordinates
 from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (
     CLASS_HEADING,
@@ -629,6 +630,35 @@ def test_upright_parent_grown_by_offset_names_one_parent_in_both_representations
     # and without Detection Offset the parent is the outer crop
     assert saved_without_offset["predictions"][0]["parent_id"] == "crop-100-50"
     assert saved_without_offset["image"] == saved["image"]
+
+
+def test_box_of_a_crop_inside_a_crop_of_an_image_without_a_source_mapping_combines_with_its_parent() -> (
+    None
+):
+    # given: the image has no mapping to a source image, as Camera Calibration
+    # v1 leaves it. Predictions on it are then of one image frame only when
+    # they state the same frame id; every crop has its own.
+    local = WorkflowImageData.copy_and_replace(
+        REFERENCE, source_projection_unavailable=True
+    )
+    parent = _parent_on(_outer_crop(local), "oriented")
+    child = oriented(IN_INNER_CROP, image=_inner_crop(local))
+    combine = block_module("transformations.detections_combine.v1")
+
+    # when
+    rolled_up = _rolled_up([child], parent=parent)
+    combined = combine.DetectionsCombineBlockV1().run(rolled_up, parent)
+
+    # then: the rolled-up box and the parent box are boxes of the outer crop
+    np.testing.assert_allclose(
+        serialized_boxes(combined["predictions"])[:, :4],
+        [[80.0, 80.0, 20.0, 10.0], [80.0, 80.0, 100.0, 100.0]],
+        atol=1e-9,
+    )
+    # and a box of another crop of that image is still refused
+    elsewhere = oriented(INNER_ZONE, image=crop_of(local, 0, 0, 200, 200))
+    with pytest.raises(RuntimeInputError):
+        combine.DetectionsCombineBlockV1().run(rolled_up, elsewhere)
 
 
 @pytest.mark.parametrize(

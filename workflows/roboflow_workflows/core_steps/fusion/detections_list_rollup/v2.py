@@ -8,6 +8,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
     NATIVE_OBB,
     NATIVE_OBB_PREDICTION_TYPE,
+    UNPROJECTABLE_FRAME_ID_KEY,
     is_native_obb,
     native_corners,
     native_obb_in_frame,
@@ -1335,13 +1336,19 @@ def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]
     lacks it: oriented detections keep the frame in the header, other
     detections in their rows.
 
+    An image without a mapping to a source image is known by a frame id only
+    (``UNPROJECTABLE_FRAME_ID_KEY``). When the header states that id, it is
+    part of the frame: the result is then of the same image frame as the
+    parent prediction.
+
     Args:
         parent_prediction: Detections whose boxes are the crops.
 
     Returns:
-        The values of ``_PARENT_FRAME_KEYS``, or ``None`` when the prediction
-        does not state all of them or its image has no offset in its root
-        image. For ``None`` the header is built as for crops of the root image.
+        The values of ``_PARENT_FRAME_KEYS`` and, when the header states it,
+        the frame id; or ``None`` when the prediction does not state all of
+        ``_PARENT_FRAME_KEYS`` or its image has no offset in its root image.
+        For ``None`` the header is built as for crops of the root image.
     """
     frame = {}
     for key in _PARENT_FRAME_KEYS:
@@ -1358,6 +1365,9 @@ def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]
         )
     if not any(frame[ROOT_PARENT_COORDINATES_KEY]):
         return None
+    frame_id = parent_prediction.metadata.get(UNPROJECTABLE_FRAME_ID_KEY)
+    if frame_id is not None:
+        frame[UNPROJECTABLE_FRAME_ID_KEY] = frame_id
     return frame
 
 
