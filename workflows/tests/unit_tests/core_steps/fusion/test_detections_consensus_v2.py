@@ -34,6 +34,7 @@ import importlib
 import math
 import random
 from copy import deepcopy
+from datetime import datetime
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
@@ -76,6 +77,7 @@ from roboflow_workflows.execution_engine.constants import (
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
+    VideoMetadata,
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
@@ -1130,6 +1132,73 @@ def test_sources_with_different_extra_columns() -> None:
     assert "extra" not in native_obb_to_sv(predictions).data
 
 
+def _tracker_ids(detections) -> list:
+    if TENSOR:
+        return [
+            entry["tracker_id"]
+            for entry in detections.bboxes_metadata
+            if "tracker_id" in entry
+        ]
+    return [] if detections.tracker_id is None else detections.tracker_id.tolist()
+
+
+def _tracked_by_bytetrack(row: tuple, frames: int = 4):
+    """Run the row through ByteTrack v1 on consecutive video frames."""
+    module = importlib.import_module(
+        f"roboflow_workflows.core_steps.trackers.bytetrack.v1{_SUFFIX}"
+    )
+    block = module.ByteTrackBlockV1()
+    for frame in range(frames):
+        image = WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id="image"),
+            numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+            video_metadata=VideoMetadata(
+                video_identifier="video",
+                frame_number=frame,
+                frame_timestamp=datetime.fromtimestamp(1_700_000_000 + frame),
+                fps=30,
+            ),
+        )
+        tracked = block.run(image=image, detections=_oriented(row))[
+            "tracked_detections"
+        ]
+    return tracked
+
+
+@pytest.mark.parametrize("tracked_first", [True, False])
+def test_tracked_and_untracked_oriented_sources_drop_the_tracker_ids(
+    tracked_first: bool,
+) -> None:
+    tracked = _tracked_by_bytetrack(
+        (100.0, 100.0, 40.0, 20.0, 0.0, 0.9, 0, True, "forklift-tracked", "forklift")
+    )
+    untracked = _oriented(
+        (300.0, 100.0, 40.0, 20.0, 0.0, 0.9, 0, True, "forklift-other", "forklift")
+    )
+    assert is_native_obb(tracked) and len(_tracker_ids(tracked)) == 1
+    sources = [tracked, untracked] if tracked_first else [untracked, tracked]
+
+    predictions = _run(v2, sources, required_votes=1)["predictions"]
+
+    assert sorted(row["detection_id"] for row in _rows(predictions)) == [
+        "forklift-other",
+        "forklift-tracked",
+    ]
+    assert _tracker_ids(predictions) == []
+
+
+def test_tracked_oriented_source_alone_keeps_its_tracker_id() -> None:
+    tracked = _tracked_by_bytetrack(
+        (100.0, 100.0, 40.0, 20.0, 0.0, 0.9, 0, True, "forklift-tracked", "forklift")
+    )
+    assert len(_tracker_ids(tracked)) == 1
+
+    predictions = _run(v2, [tracked], required_votes=1)["predictions"]
+
+    assert [row["detection_id"] for row in _rows(predictions)] == ["forklift-tracked"]
+    assert _tracker_ids(predictions) == _tracker_ids(tracked)
+
+
 # --------------------------------------------------------------------------
 # T3: oriented and ordinary sources together
 # --------------------------------------------------------------------------
@@ -1378,12 +1447,16 @@ def _json_outputs(step: str = "consensus") -> List[dict]:
     ]
 
 
-def _run_workflow(workflow: dict, inputs: dict, init_parameters=None) -> dict:
+def _run_workflow(
+    workflow: dict, inputs: dict, init_parameters=None, serialize_results: bool = True
+) -> dict:
     engine = ExecutionEngine.init(
         workflow_definition=workflow, init_parameters=init_parameters or {}
     )
     try:
-        [result] = engine.run(runtime_parameters=inputs, serialize_results=True)
+        [result] = engine.run(
+            runtime_parameters=inputs, serialize_results=serialize_results
+        )
         return result
     finally:
         engine.close()
@@ -1619,6 +1692,91 @@ _TWO_ORIENTED_INPUTS = {
     "first": "oriented_object_detection_prediction",
     "second": "oriented_object_detection_prediction",
 }
+
+
+def _combine_then_consensus(**settings) -> dict:
+    """Two oriented inputs -> Detections Combine v1 -> Consensus v2, one source."""
+    return {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowBatchInput", "name": name, "kind": [kind]}
+            for name, kind in _TWO_ORIENTED_INPUTS.items()
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detections_combine@v1",
+                "name": "combine",
+                "prediction_one": "$inputs.first",
+                "prediction_two": "$inputs.second",
+            },
+            {
+                "type": "roboflow_core/detections_consensus@v2",
+                "name": "consensus",
+                "predictions_batches": ["$steps.combine.predictions"],
+                "required_votes": 1,
+                **settings,
+            },
+        ],
+        "outputs": _json_outputs(),
+    }
+
+
+def test_workflow_presence_uses_the_class_names_of_combined_oriented_rows() -> None:
+    # Detections Combine keeps the class ids of both inputs: here one class id
+    # (0) stands for two classes in the single source of the consensus.
+    car = (50.0, 50.0, 20.0, 10.0, 0.0, 0.9, 0, True, "car-0", "car")
+    truck = (200.0, 150.0, 20.0, 10.0, 0.0, 0.8, 0, False, "truck-0", "truck")
+    first, second = _oriented_payload(car), _oriented_payload(truck)
+    first["class_heading"], second["class_heading"] = {"car": True}, {"truck": False}
+
+    result = _run_workflow(
+        _combine_then_consensus(class_aware=True, required_objects={"car": 1}),
+        {"first": [first], "second": [second]},
+    )
+
+    assert [
+        (prediction["class"], prediction["class_id"], prediction["confidence"])
+        for prediction in result["predictions"]["predictions"]
+    ] == [("car", 0, pytest.approx(0.9)), ("truck", 0, pytest.approx(0.8))]
+    assert result["object_present"] is True
+    assert result["presence_confidence"] == {
+        "car": pytest.approx(0.9),
+        "truck": pytest.approx(0.8),
+    }
+
+
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_workflow_with_an_empty_and_a_non_empty_oriented_input_combined(
+    empty_first: bool,
+) -> None:
+    # Detections Combine keeps the header of its first input. The header of an
+    # empty prediction has no parent id: only the row of the other input has.
+    empty, tilted = _oriented_payload(), _oriented_payload(TILTED)
+    first, second = (empty, tilted) if empty_first else (tilted, empty)
+    inputs = {"first": [first], "second": [second]}
+
+    result = _run_workflow(_combine_then_consensus(), inputs)
+    raw = _run_workflow(_combine_then_consensus(), inputs, serialize_results=False)
+
+    assert result["object_present"] is True
+    assert result["presence_confidence"] == {"forklift": pytest.approx(0.9)}
+    assert result["predictions"]["task_type"] == "oriented-object-detection"
+    assert result["predictions"]["image"] == {"height": HEIGHT, "width": WIDTH}
+    assert result["predictions"]["class_heading"] == CLASS_HEADING
+    [prediction] = result["predictions"]["predictions"]
+    assert prediction == {
+        "class_id": 0,
+        "class": "forklift",
+        "confidence": pytest.approx(0.9),
+        "heading": True,
+        "detection_id": "forklift-a",
+        "obb": pytest.approx([200, 150, 120, 40, math.radians(30)]),
+        "parent_id": "image",
+    }
+    assert_native_invariants(raw["predictions"])
+    [row] = _rows(raw["predictions"])
+    assert row["corners"] == pytest.approx(np.array(TILTED_CORNERS), abs=1e-4)
+    assert row["xyxy"] == pytest.approx(TILTED_BOUNDS, abs=1e-3)
 
 
 def _thin(

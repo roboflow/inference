@@ -1264,6 +1264,14 @@ def agree_on_oriented_consensus_for_all_detections_sources(
     # boxes and no masks. `raise_on_class_name_conflict` is not used either: the
     # class ids of the result never collide (see
     # `merge_oriented_consensus_detections`).
+    detections_from_sources = [
+        (
+            fill_frame_of_oriented_header_from_rows(detections)
+            if is_native_obb(detections)
+            else detections
+        )
+        for detections in detections_from_sources
+    ]
     oriented_sources = [
         detections
         for detections in detections_from_sources
@@ -1306,7 +1314,7 @@ def agree_on_oriented_consensus_for_all_detections_sources(
     (
         object_present,
         presence_confidence,
-    ) = check_objects_presence_in_consensus_detections(
+    ) = check_objects_presence_in_oriented_consensus_detections(
         consensus_detections=consensus_detections,
         aggregation_mode=presence_confidence_aggregation,
         class_aware=class_aware,
@@ -1318,6 +1326,83 @@ def agree_on_oriented_consensus_for_all_detections_sources(
         presence_confidence,
         consensus_detections,
     )
+
+
+def fill_frame_of_oriented_header_from_rows(
+    detections: TensorNativeDetections,
+) -> TensorNativeDetections:
+    # The header owns the image frame. A frame key it lacks (Detections
+    # Combine keeps the header of an empty first input, and that header has no
+    # parent id) is filled from row 0, as the NumPy block does when it reads
+    # the source. The input carrier is not changed.
+    entries = detections.bboxes_metadata or []
+    image_metadata = dict(detections.image_metadata or {})
+    missing_keys = [
+        key
+        for key in _NATIVE_FRAME_KEYS
+        if key not in image_metadata and entries and key in (entries[0] or {})
+    ]
+    if not missing_keys:
+        return detections
+    for key in missing_keys:
+        value = entries[0][key]
+        image_metadata[key] = value.tolist() if isinstance(value, np.ndarray) else value
+    return replace(detections, image_metadata=image_metadata)
+
+
+def check_objects_presence_in_oriented_consensus_detections(
+    consensus_detections: TensorNativeDetections,
+    class_aware: bool,
+    aggregation_mode: AggregationMode,
+    required_objects: Optional[Union[int, Dict[str, int]]],
+) -> Tuple[bool, Dict[str, float]]:
+    # The presence check of v1, with one difference: the class names are those
+    # of the rows. One class id can stand for two classes in an oriented result
+    # (the class ids of a single source are kept), so the per-image map of
+    # class names by class id cannot tell them apart.
+    if len(consensus_detections) == 0:
+        return False, {}
+    if required_objects is None:
+        required_objects = 0
+    if isinstance(required_objects, dict) and not class_aware:
+        required_objects = sum(required_objects.values())
+    if (
+        isinstance(required_objects, int)
+        and len(consensus_detections) < required_objects
+    ):
+        return False, {}
+    if not class_aware:
+        aggregated_confidence = aggregate_field_values(
+            detections=consensus_detections,
+            field="confidence",
+            aggregation_mode=aggregation_mode,
+        )
+        return True, {"any_object": aggregated_confidence}
+    class_names = get_class_names_of_rows(consensus_detections)
+    class2detections = {}
+    for class_name in set(class_names):
+        indices = [
+            index for index, name in enumerate(class_names) if name == class_name
+        ]
+        class2detections[class_name] = take_prediction_by_indices(
+            consensus_detections, indices
+        )
+    if isinstance(required_objects, dict):
+        for requested_class, required_objects_count in required_objects.items():
+            if (
+                requested_class not in class2detections
+                or len(class2detections[requested_class]) < required_objects_count
+            ):
+                return False, {}
+    class2confidence = {
+        class_name: aggregate_field_values(
+            detections=class_detections,
+            field="confidence",
+            aggregation_mode=aggregation_mode,
+        )
+        for class_name, class_detections in class2detections.items()
+    }
+    return True, class2confidence
 
 
 def get_header_of_oriented_consensus(

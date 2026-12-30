@@ -1073,11 +1073,17 @@ def merge_oriented_consensus_detections(
         for key in consensus_detections[0].data
         if all(key in detections.data for detections in consensus_detections[1:])
     ]
+    # The same for tracker ids: `sv.Detections.merge` needs them on all the
+    # selected detections or on none, so they stay only when all have them.
+    keep_tracker_ids = all(
+        detections.tracker_id is not None for detections in consensus_detections
+    )
     merged = sv.Detections.merge(
         [
             native_obb_in_frame(
                 replace(
                     detections,
+                    tracker_id=detections.tracker_id if keep_tracker_ids else None,
                     data={key: detections.data[key] for key in shared_columns},
                 ),
                 header,
