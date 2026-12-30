@@ -710,7 +710,9 @@ def _stabilize_detections() -> dict:
         turn_smoothing = f"differs: xyxy {_xyxy(turned)}"
     return {
         "smoothing": UPRIGHT_BOUNDS if _xyxy(oriented) == _xyxy(upright) else "differs",
-        "output": _classify(oriented, last),
+        # Against the input as the block got it, with its tracker id: the
+        # serialized output holds `tracker_id` since it is written to JSON.
+        "output": _classify(oriented, _with_tracker_ids(last, [7])),
         "smoothing of a turn in place": turn_smoothing,
         "stored corners after a turn in place": (
             "those of the last input frame"

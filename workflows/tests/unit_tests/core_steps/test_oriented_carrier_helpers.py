@@ -8,6 +8,7 @@ from the carrier type.
 
 import math
 from copy import deepcopy
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -290,6 +291,191 @@ def test_native_obb_to_sv_result_can_be_edited_in_place(kind: str) -> None:
         private = oriented._native_obb_to_sv(detections)
         assert np.shares_memory(private.xyxy, detections.xyxy.numpy())
         assert not np.shares_memory(result.xyxy, detections.xyxy.numpy())
+
+
+# ------------------------------------------- optional values blocks add
+
+# One value per row, as blocks write them (tracker id, time in zone, ...).
+TRACKER_IDS = [7, 9]
+OPTIONAL_COLUMNS = {
+    "path_deviation": [12.5, 3.25],
+    "time_in_zone": [1.5, 0.0],
+    "data": ["code-a", "code-b"],
+    "velocity": [[1.0, -2.0], [0.5, 0.25]],
+    "speed": [2.25, 0.5],
+    "smoothed_velocity": [[0.5, -1.0], [0.25, 0.125]],
+    "smoothed_speed": [1.125, 0.25],
+    "area_px": [4800.0, 1800.0],
+    "area_converted": [48.0, 18.0],
+    # `None` is a value here: no target was found for the second row.
+    "nearest_target_distance": [33.5, None],
+}
+
+
+def with_optional_values(detections, only_rows=(0, 1)):
+    """Add a tracker id and every optional value where blocks put them.
+
+    A NumPy carrier holds them for all rows. A tensor carrier holds them in the
+    rows listed in ``only_rows``.
+    """
+    if isinstance(detections, sv.Detections):
+        result = deepcopy(detections)
+        result.tracker_id = np.array(TRACKER_IDS)
+        for key, values in OPTIONAL_COLUMNS.items():
+            result.data[key] = np.array(values)
+        return result
+    entries = [dict(entry) for entry in detections.bboxes_metadata]
+    for index in only_rows:
+        entries[index]["tracker_id"] = TRACKER_IDS[index]
+        for key, values in OPTIONAL_COLUMNS.items():
+            entries[index][key] = values[index]
+    return replace(detections, bboxes_metadata=entries)
+
+
+def optional_values(detections) -> list:
+    """Read, per row, the optional values a carrier holds, as plain values."""
+    plain = lambda value: value.tolist() if hasattr(value, "tolist") else value
+    if isinstance(detections, sv.Detections):
+        result = [{} for _ in range(len(detections))]
+        if detections.tracker_id is not None:
+            for row, value in zip(result, detections.tracker_id):
+                row["tracker_id"] = plain(value)
+        for key in OPTIONAL_COLUMNS:
+            if key in detections.data:
+                for row, value in zip(result, detections.data[key]):
+                    row[key] = plain(value)
+        return result
+    return [
+        {
+            key: plain(entry[key])
+            for key in ("tracker_id", *OPTIONAL_COLUMNS)
+            if key in entry
+        }
+        for entry in detections.bboxes_metadata
+    ]
+
+
+EVERY_OPTIONAL_VALUE = [
+    {
+        "tracker_id": TRACKER_IDS[index],
+        **{key: values[index] for key, values in OPTIONAL_COLUMNS.items()},
+    }
+    for index in range(2)
+]
+
+
+def serialized_optional_values(detections) -> list:
+    return [
+        {key: row[key] for key in ("tracker_id", *OPTIONAL_COLUMNS) if key in row}
+        for row in serialise_native_obb(detections)["predictions"]
+    ]
+
+
+def test_conversion_to_the_other_carrier_keeps_optional_values(kind: str) -> None:
+    source = with_optional_values(build(kind, FORKLIFT, PALLET))
+    before = deepcopy(source)
+    to_other, to_same = native_obb_to_tensor, native_obb_to_sv
+    if kind == "tensor":
+        to_other, to_same = to_same, to_other
+
+    other = to_other(source)
+    back = to_same(other)
+
+    assert type(other) is not type(source) and type(back) is type(source)
+    for carrier in (source, other, back):
+        assert optional_values(carrier) == EVERY_OPTIONAL_VALUE
+        assert serialized_optional_values(carrier) == EVERY_OPTIONAL_VALUE
+        assert_native_invariants(carrier)
+    assert serialise_native_obb(other) == serialise_native_obb(source)
+    assert serialise_native_obb(back) == serialise_native_obb(source)
+    assert_same_carrier(source, before)
+
+
+def test_tracker_ids_live_where_each_carrier_holds_them() -> None:
+    tensor = with_optional_values(build("tensor", FORKLIFT, PALLET))
+
+    converted = native_obb_to_sv(tensor)
+
+    # `sv.Detections` holds tracker ids in `tracker_id`, not in a data column.
+    assert converted.tracker_id.tolist() == TRACKER_IDS
+    assert converted.tracker_id.dtype.kind == "i"
+    assert "tracker_id" not in converted.data
+    again = native_obb_to_tensor(converted)
+    assert [entry["tracker_id"] for entry in again.bboxes_metadata] == TRACKER_IDS
+    assert all(type(entry["tracker_id"]) is int for entry in again.bboxes_metadata)
+    # A carrier without tracker ids gets none.
+    plain = build("tensor", FORKLIFT, PALLET)
+    assert native_obb_to_sv(plain).tracker_id is None
+    assert all(
+        "tracker_id" not in entry
+        for entry in native_obb_to_tensor(native_obb_to_sv(plain)).bboxes_metadata
+    )
+    columns = set(native_obb_to_sv(tensor).data)
+    assert set(native_obb_to_sv(plain).data) == columns - set(OPTIONAL_COLUMNS)
+
+
+def test_tensor_rows_with_different_optional_values_convert_and_serialize() -> None:
+    """Tensor Detections Combine of a tracked and an untracked input gives such rows."""
+    partial = with_optional_values(build("tensor", FORKLIFT, PALLET), only_rows=(0,))
+    del partial.bboxes_metadata[0]["nearest_target_distance"]
+    expected = [
+        {
+            key: value
+            for key, value in EVERY_OPTIONAL_VALUE[0].items()
+            if key != "nearest_target_distance"
+        },
+        {},
+    ]
+    assert serialized_optional_values(partial) == expected
+
+    converted = native_obb_to_sv(partial)
+
+    # A row without a value holds `None`.
+    assert converted.tracker_id.tolist() == [7, None]
+    assert converted.data["time_in_zone"].tolist() == [1.5, None]
+    assert converted.data["velocity"].tolist() == [[1.0, -2.0], None]
+    assert serialized_optional_values(converted) == expected
+    again = native_obb_to_tensor(converted)
+    assert optional_values(again) == expected
+    assert serialise_native_obb(again) == serialise_native_obb(partial)
+    assert_native_invariants(partial)
+
+
+def test_carrier_helpers_keep_optional_values(kind: str) -> None:
+    detections = with_optional_values(build(kind, FORKLIFT, PALLET))
+
+    moved = replace_native_corners(
+        detections, translate_obb(native_corners(detections), 12, -7)
+    )
+    renamed = relabel_native(moved, ["truck", "pallet"], new_class_ids=[3, 1])
+    synced = sync_xyxy_from_corners(renamed)
+    nothing = empty_native_like(synced)
+
+    for result in (moved, renamed, synced):
+        assert optional_values(result) == EVERY_OPTIONAL_VALUE
+        assert_native_invariants(result)
+    assert serialise_native_obb(nothing)["predictions"] == []
+    assert_native_invariants(nothing)
+
+
+def test_two_carriers_with_the_same_optional_columns_merge(kind: str) -> None:
+    first = native_obb_to_sv(with_optional_values(build(kind, FORKLIFT, PALLET)))
+    second = native_obb_to_sv(with_optional_values(build(kind, FORKLIFT, PALLET)))
+
+    merged = sv.Detections.merge([first, second])
+
+    assert optional_values(merged) == EVERY_OPTIONAL_VALUE * 2
+    assert serialized_optional_values(merged) == EVERY_OPTIONAL_VALUE * 2
+    assert merged.tracker_id.tolist() == TRACKER_IDS * 2
+    # Carriers without optional values merge as before, to rows without them.
+    plain = sv.Detections.merge(
+        [
+            native_obb_to_sv(build(kind, FORKLIFT)),
+            native_obb_to_sv(build(kind, FORKLIFT)),
+        ]
+    )
+    assert plain.tracker_id is None
+    assert serialized_optional_values(plain) == [{}, {}]
 
 
 # ---------------------------------------------------------------- corners
