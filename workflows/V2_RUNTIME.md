@@ -207,8 +207,29 @@ a false condition at that same time.
 
 To keep cameras independent, supply stable `SampleContext.source_id`
 values through `InputValue` metadata. The delta filter and rate limiter
-prefer the video identifier when available. Continue If uses the source
-of the combined call. Keep timestamps in order for each delayed gate.
+prefer the video identifier when available. Keep timestamps in order for
+each delayed gate.
+
+### Choose the source for a delayed Continue If
+
+By default, `roboflow_core/continue_if@v1` uses the combined call context.
+When a condition combines several cameras, set `reference` to the input or
+step output whose source and observation time should govern `stop_delay`.
+For example, add these fields to the gate to track holds by front camera.
+
+```json
+{
+  "reference": "$steps.front_counter.count",
+  "stop_delay": 10
+}
+```
+
+The count can be zero. The gate uses the reference's metadata and evaluates
+the condition through `evaluation_parameters` as usual. An image reference
+prefers its video identifier over its sample source ID. Without identity
+the gate uses the shared anonymous history. Without observation time it
+uses one engine timestamp per run. A filtered or missing reference skips
+the invocation like any other required selector once bound.
 
 ## Limit how often downstream steps run
 

@@ -10,7 +10,9 @@
                                         -> Select(next_steps)   (hold)
       failed otherwise                  -> Stop()
 
-Lanes, observation time and their limits:
+An explicit reference selects its own source and observation time for the
+hold. An image reference prefers its video identifier. Without a reference,
+the gate uses the combined call context as follows:
 
     lane = ("source", SampleContext.source_id)  if the call's index has a source
            ("anonymous",)                        otherwise (passive fallback)
@@ -71,13 +73,14 @@ from pydantic import (
     model_validator,
 )
 from roboflow_workflows.v2.blocks import workload as work
-from roboflow_workflows.v2.blocks.control._shared.routing import ANONYMOUS_LANE
+from roboflow_workflows.v2.blocks.control._shared.routing import ANONYMOUS_LANE, _lane_of
 from roboflow_workflows.v2.blocks.query import (
     CompiledCondition,
     StatementGroup,
     compile_condition,
 )
 from roboflow_workflows.v2.data.batch import TimeSpan, Timestamp
+from roboflow_workflows.v2.data.image import ImageData
 from roboflow_workflows.v2.data.kinds import FLOAT_KIND
 from roboflow_workflows.v2.engine.declaration import (
     Block,
@@ -173,6 +176,14 @@ class ContinueIfQueryBlock(Block):
             description="Steps that run while the gate is open; empty always stops.",
             examples=[["$steps.detector"]],
         )
+        reference: Optional[Ref()] = Field(
+            default=None,
+            description=(
+                "Input or step output providing source identity and observation "
+                "time for stop_delay. Omit to use the combined call context."
+            ),
+            examples=["$steps.front_counter.count"],
+        )
         stop_delay: StopDelay | Ref(FLOAT_KIND) = Field(
             default=0,
             description=(
@@ -239,6 +250,7 @@ class ContinueIfQueryBlock(Block):
         next_steps: List[str],
         stop_delay: float,
         max_sources: int,
+        reference: Any = None,
     ) -> Select:
         """Evaluate the condition and select ``next_steps`` or stop.
 
@@ -248,6 +260,7 @@ class ContinueIfQueryBlock(Block):
             next_steps: Step selectors as written in the step parameters.
             stop_delay: Hold time in seconds, ``>= 0``.
             max_sources: Most lanes with a record.
+            reference: Optional input providing the hold's source and time.
 
         Returns:
             ``Select(next_steps)`` when the condition holds or a hold is
@@ -271,7 +284,7 @@ class ContinueIfQueryBlock(Block):
 
         delay = _checked_delay(stop_delay)
         with self._lock:
-            lane, now = self._lane_and_time()
+            lane, now = self._lane_and_time(reference)
             held = self._lanes.observe(
                 lane, now=now, passed=passed, delay=delay, max_sources=max_sources
             )
@@ -298,15 +311,17 @@ class ContinueIfQueryBlock(Block):
 
         return cached[2]
 
-    def _lane_and_time(self) -> Tuple[Hashable, Timestamp]:
+    def _lane_and_time(self, reference: Any) -> Tuple[Hashable, Timestamp]:
         context = self.execution_context
         index = context.indices[0]
-        sample = context.sample_at(index)
-        temporal = context.temporal_at(index)
-        if sample is not None:
-            lane = ("source", sample.source_id)
+        if reference is None:
+            sample = context.sample_at(index)
+            lane = ("source", sample.source_id) if sample is not None else ANONYMOUS_LANE
+            temporal = context.temporal_at(index)
         else:
-            lane = ANONYMOUS_LANE
+            image = reference if isinstance(reference, ImageData) else None
+            lane = _lane_of(image, block=self, field="reference")
+            temporal = context.temporal_at(index, field="reference")
 
         if temporal is None:
             return lane, self._moment_of_run(context.run_id)

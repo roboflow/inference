@@ -95,6 +95,8 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Add an optional `reference` selector to V2 Continue If to choose the
+  source and observation time for `stop_delay` in multi-input workflows.
 - Share one anonymous source across batch positions and runs for V2 Delta
   Filter, per-source Rate Limiter and delayed Continue If. Supply explicit
   source IDs to preserve independent histories for separate cameras.

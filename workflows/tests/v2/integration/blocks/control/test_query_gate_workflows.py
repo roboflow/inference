@@ -347,8 +347,13 @@ def _camera_frames(values: Sequence[int], *, seconds: float) -> InputValue:
     return frames
 
 
-def test_stop_delay_holds_each_source_on_its_own_observed_time() -> None:
-    session = _compile(_classified_detection(stop_delay=5.0)).create_session(
+@pytest.mark.parametrize("reference", [None, "$steps.top_confidence.output"])
+def test_stop_delay_holds_each_source_on_its_own_observed_time(reference) -> None:
+    definition = _classified_detection(stop_delay=5.0)
+    if reference is not None:
+        definition["steps"][2]["reference"] = reference
+
+    session = _compile(definition).create_session(
         {"models": {"cls": Classifier(), "od": NmsDetector()}}
     )
 
@@ -365,6 +370,39 @@ def test_stop_delay_holds_each_source_on_its_own_observed_time() -> None:
     assert opened([BRIGHT, DARK], seconds=5.0) == [True, True]
     assert opened([BRIGHT, BRIGHT], seconds=6.0) == [False, True]
     assert opened([BRIGHT, BRIGHT], seconds=10.5) == [False, False]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_reference_controls_hold_identity_and_time_across_inputs(mode: str) -> None:
+    definition = _classified_detection(
+        stop_delay=5.0,
+        inputs=[{"type": "WorkflowBatchInput", "name": "count"}],
+    )
+    gate = definition["steps"][2]
+    gate["reference"] = "$inputs.count"
+    session = _compile(definition, mode=mode).create_session(
+        {"models": {"cls": Classifier(), "od": NmsDetector()}}
+    )
+
+    def opened(value: int, *, camera: str, second: int) -> bool:
+        stamp = Timestamp(second, Fraction(1), "reference-clock")
+        count = InputValue(
+            data=[0],
+            metadata=EntryMetadata(
+                sample={(0,): SampleContext(source_id=camera)},
+                temporal={(0,): TemporalContext(observed_coverage=stamp)},
+            ),
+        )
+        rows = session.run(
+            {"image": _camera_frames([value], seconds=100), "count": count}
+        ).rows()
+
+        return rows[0]["detections"] is not None
+
+    assert opened(DARK, camera="front", second=0)
+    assert not opened(BRIGHT, camera="back", second=1)
+    assert opened(BRIGHT, camera="front", second=5)
+    assert not opened(BRIGHT, camera="front", second=6)
 
 
 def test_a_selector_bound_stop_delay_is_read_per_run() -> None:

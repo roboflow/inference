@@ -32,7 +32,7 @@
   "roboflow_core/rate_limiter@v2": "v1:sha256:98f413e88775ca6329d96a3bce57aaa3074e63c1399c9a42220d234329417b76",
   "roboflow_core/switch_case@v1": "v1:sha256:4e466273a31983e3c45f4415ee2174dd702d434928a3cb6ba392262ca8197bae",
   "roboflow_core/continue_if_boolean@v1": "v1:sha256:a97e9e171c8e5f1eb072145542c958dcdf162efc767d1ba3a180e9030e894f1c",
-  "roboflow_core/continue_if@v1": "v1:sha256:ffa657bd244073714f231dde9ba996be9a69f92227869dd4cb4254aea52f68bf",
+  "roboflow_core/continue_if@v1": "v1:sha256:27249ddcf2f5074544f26344380a420b9325750fe35092540a6fbd132184440b",
   "roboflow_core/best_frame@v1": "v1:sha256:fbc3ff6af35b6c8b30639913b2a182ed926e138f671425e6fbe4379859f53c2a",
   "roboflow_core/top_k_brightest@v1": "v1:sha256:4461f57bf9f2c5d498017d46766ce425edbb2a69267bb7f40ab7a370f38dedbf",
   "roboflow_core/frame_delay@v1": "v1:sha256:0f70cb8708a161cc2982ef6910c393eba7e31bc201d19a8210501b6baf7a8099",
