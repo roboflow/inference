@@ -393,13 +393,16 @@ async def test_cancel_pending_poll_releases_transport_without_stopping_job(clien
 
 
 @pytest.mark.asyncio
-async def test_async_timeout_is_safe_and_creation_is_not_replayed(client):
-    with patch("aiohttp.request", side_effect=TimeoutError("private-key")) as send:
+async def test_async_timeout_replays_creation_once_with_same_key(client):
+    with patch(
+        "aiohttp.request", side_effect=TimeoutError("private-key")
+    ) as send, patch("asyncio.sleep"):
         with pytest.raises(CloudStreamingError) as error:
             await client._create_cloud_video_job_async(
                 "camera", {"modelId": "detect/1"}
             )
-        send.assert_called_once()
+        assert send.call_count == 2
+        assert send.call_args_list[0] == send.call_args_list[1]
         assert "private-key" not in str(error.value)
 
 
@@ -635,7 +638,9 @@ async def test_wrong_job_handshake_stops_without_retry(client):
 async def test_socket_does_not_follow_redirects(client):
     @asynccontextmanager
     async def handshake(session, url, **kwargs):
-        await session.trace_configs[0].on_request_redirect.send(session, None, None)
+        await session.trace_configs[0].on_request_redirect.send(
+            session, None, Mock(response=Mock(status=307))
+        )
         pytest.fail("Redirect accepted")
         yield
 
@@ -644,6 +649,7 @@ async def test_socket_does_not_follow_redirects(client):
     ), patch("aiohttp.ClientSession.ws_connect", handshake):
         with pytest.raises(CloudStreamingError, match="redirect") as exc:
             await anext(client.iter_live_results_async("test"))
+        assert exc.value.status_code == 307
         assert "feed-only" not in str(exc.value)
 
 
@@ -735,3 +741,109 @@ async def test_close_stops_buffered_polling_callbacks(client, async_handler):
     assert seen == [0]
     extra.assert_not_called()
     client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")
+
+
+def test_reconnect_after_poll_transport_loss(client):
+    with patch("time.sleep"), patch(
+        "requests.Session.request",
+        side_effect=[
+            _response(_GRANT),
+            _response({"cursor": 1, "events": [{}]}),
+            requests.ConnectionError("lost"),
+            _response(_GRANT),
+            _response({"cursor": 2, "events": [{}]}),
+        ],
+    ) as send:
+        reader = client.iter_live_results("test", results_transport="polling")
+        assert next(reader)["seq"] == 0
+        assert next(reader)["seq"] == 1
+        assert send.call_args.kwargs["params"] == {"cursor": 1}
+        reader.close()
+
+
+@pytest.mark.asyncio
+async def test_socket_recovers_subscription_and_generation_race(client):
+    with patch.object(
+        client,
+        "_subscribe_cloud_video_job_results_async",
+        side_effect=[
+            _WS_GRANT,
+            CloudStreamingError("unavailable", status_code=503),
+            _WS_GRANT,
+            {**_WS_GRANT, "executionGeneration": 3},
+            {"ended": True},
+        ],
+    ), patch(
+        "aiohttp.ClientSession.ws_connect",
+        side_effect=[
+            _socket(),
+            _socket(generation=3),
+            _socket({"type": "result", "seq": 0, "result": {}}, generation=3),
+        ],
+    ), patch(
+        "asyncio.sleep"
+    ):
+        events = [event async for event in client.iter_live_results_async("test")]
+    assert [e["executionGeneration"] for e in events] == [3]
+
+
+@pytest.mark.asyncio
+async def test_empty_socket_closes_are_bounded(client):
+    with patch.object(
+        client, "_subscribe_cloud_video_job_results_async", return_value=_WS_GRANT
+    ), patch(
+        "aiohttp.ClientSession.ws_connect", side_effect=[_socket() for _ in range(5)]
+    ) as connect, patch(
+        "asyncio.sleep"
+    ):
+        with pytest.raises(CloudStreamingError, match="5 consecutive"):
+            await anext(client.iter_live_results_async("test"))
+    assert connect.call_count == 5
+
+
+@pytest.mark.asyncio
+async def test_same_key_recovers_both_allocations(client):
+    with patch(
+        "aiohttp.request",
+        side_effect=[
+            TimeoutError(),
+            _async_response({"sourceId": "temp"}),
+            aiohttp.ClientConnectionError(),
+            _async_response({"job": {"id": "owned"}}),
+        ],
+    ) as send, patch("asyncio.sleep"):
+        await client._create_cloud_temporary_source_async()
+        await client._create_cloud_video_job_async("temp", {"modelId": "demo/1"})
+    first, second, third, fourth = send.call_args_list
+    assert first == second and third == fourth
+    assert (
+        first.kwargs["headers"]["Idempotency-Key"]
+        != third.kwargs["headers"]["Idempotency-Key"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_proxy_uses_https_settings_for_websocket_and_respects_bypass(monkeypatch):
+    from inference_sdk.cloud_streaming import _proxy_options
+
+    monkeypatch.setenv("https_proxy", "http://proxy.invalid:8080")
+    monkeypatch.setenv("no_proxy", "local.invalid")
+    for scheme in ("https", "wss"):
+        assert await _proxy_options(f"{scheme}://remote.invalid") == {
+            "proxy": "http://proxy.invalid:8080"
+        }
+        assert await _proxy_options(f"{scheme}://local.invalid") == {}
+
+
+def test_subscription_retry_is_bounded_and_preserves_auth_errors(client):
+    with patch("time.sleep"), patch(
+        "requests.Session.request", return_value=_response({}, 503)
+    ) as send:
+        with pytest.raises(CloudStreamingError, match="5 consecutive"):
+            next(client.iter_live_results("test", results_transport="polling"))
+        assert send.call_count == 5
+    with patch("requests.Session.request", return_value=_response({}, 403)) as send:
+        with pytest.raises(CloudStreamingError) as failure:
+            next(client.iter_live_results("test", results_transport="polling"))
+        send.assert_called_once()
+        assert failure.value.status_code == 403

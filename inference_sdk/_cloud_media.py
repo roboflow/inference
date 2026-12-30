@@ -8,7 +8,7 @@ from aiortc import RTCConfiguration, RTCRtpSender
 from yarl import URL
 
 from inference_sdk._cloud_ice import _MediaPeer
-from inference_sdk.cloud_streaming import CloudStreamingError
+from inference_sdk.cloud_streaming import CloudStreamingError, _proxy_options
 
 
 async def _negotiate(peer: _MediaPeer, url: str) -> None:
@@ -30,6 +30,7 @@ async def _negotiate(peer: _MediaPeer, url: str) -> None:
                 data=peer.localDescription.sdp,
                 headers={"Content-Type": "application/sdp"},
                 allow_redirects=False,
+                **await _proxy_options(url),
             ) as response:
                 if response.status not in (200, 201):
                     raise CloudStreamingError(

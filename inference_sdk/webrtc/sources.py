@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -142,14 +143,16 @@ class _OpenCVVideoTrack(VideoStreamTrack):
     This consolidates common logic for webcam tracks.
     """
 
-    def __init__(self, source: Any, error_name: str):
+    def __init__(self, source: Any, error_name: str, *, worker: ThreadPoolExecutor):
         """Initialize OpenCV video track.
 
         Args:
             source: OpenCV VideoCapture source (int for webcam, str for file)
             error_name: Human-readable name for error messages
+            worker: Single worker that serializes capture operations.
         """
         super().__init__()
+        self._worker = worker
         self._cap = cv2.VideoCapture(source)
         if not self._cap.isOpened():
             raise RuntimeError(f"Could not open {error_name}: {source}")
@@ -157,7 +160,9 @@ class _OpenCVVideoTrack(VideoStreamTrack):
 
     async def recv(self) -> VideoFrame:  # type: ignore[override]
         """Read next frame from OpenCV capture."""
-        ret, frame = self._cap.read()
+        ret, frame = await asyncio.get_running_loop().run_in_executor(
+            self._worker, self._cap.read
+        )
         if not ret or frame is None:
             raise RuntimeError(f"Failed to read from {self._error_name}")
 
@@ -192,8 +197,14 @@ class _OpenCVVideoTrack(VideoStreamTrack):
 class _WebcamVideoTrack(_OpenCVVideoTrack):
     """aiortc VideoStreamTrack that reads frames from OpenCV webcam."""
 
-    def __init__(self, device_id: int, resolution: Optional[Tuple[int, int]]):
-        super().__init__(device_id, "webcam device")
+    def __init__(
+        self,
+        device_id: int,
+        resolution: Optional[Tuple[int, int]],
+        *,
+        worker: ThreadPoolExecutor,
+    ):
+        super().__init__(device_id, "webcam device", worker=worker)
 
         if resolution:
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
@@ -218,19 +229,28 @@ class WebcamSource(StreamSource):
         """
         self.device_id = device_id
         self.resolution = resolution
+        self._worker: Optional[ThreadPoolExecutor] = None
         self._track: Optional[_WebcamVideoTrack] = None
         self._declared_fps: Optional[float] = None
 
     async def configure_peer_connection(self, pc: RTCPeerConnection) -> None:
         """Create webcam video track and add it to the peer connection."""
-        # Create local video track that reads from OpenCV
-        self._track = _WebcamVideoTrack(self.device_id, self.resolution)
+        # A single worker keeps OpenCV open/read/release ordered even if a
+        # cancelled await leaves a camera operation running in the background.
+        worker = self._worker = ThreadPoolExecutor(max_workers=1)
 
-        # Capture FPS for server
-        self._declared_fps = self._track.get_declared_fps()
+        def open_camera():
+            self._track = _WebcamVideoTrack(
+                self.device_id, self.resolution, worker=worker
+            )
+            self._declared_fps = self._track.get_declared_fps()
 
-        # Add track to send video
-        pc.addTrack(self._track)
+        try:
+            await asyncio.get_running_loop().run_in_executor(worker, open_camera)
+            pc.addTrack(self._track)
+        except BaseException:
+            await self.cleanup()
+            raise
 
     def get_initialization_params(self, config: "StreamConfig") -> Dict[str, Any]:
         """Return FPS if available."""
@@ -241,8 +261,19 @@ class WebcamSource(StreamSource):
 
     async def cleanup(self) -> None:
         """Release webcam resources."""
-        if self._track:
-            self._track.release()
+        worker, self._worker = self._worker, None
+        if worker is None:
+            return
+
+        def release():
+            if self._track:
+                self._track.release()
+                self._track = None
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(worker, release)
+        finally:
+            worker.shutdown(wait=False)
 
 
 class _PacedTrack(VideoStreamTrack):

@@ -227,9 +227,11 @@ class WebRTCClient:
         ):
             warnings.warn(
                 "The hosted Serverless Video Streaming API is deprecated and will be "
-                "removed in a future release. Use Cloud Streaming for live cameras "
-                "and Cloud Jobs for stored files. Self-hosted WebRTC is unaffected. "
-                "https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming",
+                "removed in a future release. Use Cloud Streaming for connected cameras "
+                "and webcams (https://docs.roboflow.com/deployment/roboflow-cloud/cloud-streaming) "
+                "or Cloud Jobs for stored files (https://docs.roboflow.com/deployment/roboflow-cloud/cloud-jobs). "
+                "For MJPEGSource, ManualSource and LocalStreamSource, use WebRTC "
+                "with your own Inference Server. Self-hosted WebRTC is unaffected.",
                 category=_HostedWebRTCWarning,
                 stacklevel=2,
             )

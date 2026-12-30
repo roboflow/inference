@@ -38,3 +38,6 @@ def test_warning_once_per_hosted_client(url, expected):
         assert issubclass(notices[0].category, InferenceSDKDeprecationWarning)
         assert "Cloud Streaming" in str(notices[0].message)
         assert "Cloud Jobs" in str(notices[0].message)
+        assert "/cloud-jobs" in str(notices[0].message)
+        for source in ("ManualSource", "MJPEGSource", "LocalStreamSource"):
+            assert source in str(notices[0].message)

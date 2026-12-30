@@ -141,7 +141,7 @@ def _request(method: str, url: str, *, timeout: float, **kwargs: Any) -> dict[st
             **_options(**kwargs),
         )
     except requests.RequestException:
-        raise CloudStreamingError("Cloud Streaming transport error") from None
+        raise _Disconnected("Cloud Streaming transport error") from None
 
     try:
         payload = response.json()
@@ -157,6 +157,7 @@ async def _request_async(
     method: str, url: str, *, timeout: float, **kwargs: Any
 ) -> dict[str, Any]:
     options = _options(**kwargs)
+    options.update(await _proxy_options(url))
     try:
         async with aiohttp.request(
             method, url, timeout=aiohttp.ClientTimeout(total=timeout), **options
@@ -169,18 +170,95 @@ async def _request_async(
             result = _decode(response.status, payload)
     except (aiohttp.ClientError, TimeoutError):
         # Never attach a prepared request, camera credentials or a grant URL.
-        raise CloudStreamingError("Cloud Streaming transport error") from None
+        raise _Disconnected("Cloud Streaming transport error") from None
 
     return result
 
 
 class _Disconnected(CloudStreamingError):
-    """Retryable loss of a results connection without an HTTP response."""
+    """Transient transport failure or stale connection."""
+
+
+async def _proxy_options(url) -> dict:
+    # Match requests' HTTPS_PROXY / NO_PROXY handling without letting .netrc
+    # replace the explicit Bearer credential. Never pass the signed query.
+    try:
+        origin = URL(url).origin().with_scheme("https")
+        proxies = await asyncio.to_thread(
+            requests.utils.get_environ_proxies, str(origin)
+        )
+        proxy = requests.utils.select_proxy(str(origin), proxies)
+    except (ValueError, OSError):
+        raise CloudStreamingError("Invalid Cloud Streaming URL or proxy") from None
+
+    return {"proxy": proxy} if proxy else {}
+
+
+def _transient(error: CloudStreamingError) -> bool:
+    status = error.status_code or 0
+    return (
+        isinstance(error, _Disconnected) or status in (408, 429) or 500 <= status < 600
+    )
+
+
+async def _retry(operation, *, attempts=3, attempt_timeout=None):
+    for attempt in range(attempts):
+        try:
+            async with asyncio.timeout(attempt_timeout):
+                result = await operation()
+            return result
+        except TimeoutError:
+            error = _Disconnected("Cloud Streaming request timed out")
+        except CloudStreamingError as exc:
+            error = exc
+
+        if not _transient(error) or attempt + 1 == attempts:
+            raise error
+
+        await asyncio.sleep(5 if error.status_code == 429 else 2**attempt)
+
+
+async def _finish(awaitable):
+    """Defer even repeated cancellation until a bounded critical operation finishes."""
+    task = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+
+    result = task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+    return result
+
+
+def _field(data, name, expected=str):
+    value = data.get(name) if isinstance(data, dict) else None
+    if not isinstance(value, expected) or (expected is str and not value):
+        raise CloudStreamingError(f"Invalid Cloud Streaming response field {name}")
+
+    return value
+
+
+async def _release(operation, resource_id, *, resource):
+    try:
+        await _retry(lambda: operation(resource_id))
+    except CloudStreamingError as exc:
+        raise CloudStreamingError(
+            f"Could not release {resource} {resource_id}. The preview may still be running. "
+            "Check Cloud Streaming in the dashboard.",
+            status_code=exc.status_code,
+        ) from exc
 
 
 async def _reject_redirect(session, context, params):
     # Never forward a results grant to a redirect target.
-    raise CloudStreamingError("Unexpected live results redirect", status_code=302)
+    raise CloudStreamingError(
+        "Unexpected live results redirect", status_code=params.response.status
+    )
 
 
 class _Feed:
@@ -218,7 +296,11 @@ class _Feed:
             return 1
 
         if grant.get("retryAfterSeconds"):
-            return grant["retryAfterSeconds"]
+            delay = grant["retryAfterSeconds"]
+            if not isinstance(delay, (int, float)) or delay < 0:
+                raise CloudStreamingError("Invalid live results retry delay")
+
+            return delay
 
         generation = grant.get("executionGeneration")
         if self.generation is not None and generation != self.generation:
@@ -256,15 +338,10 @@ class _Feed:
 
         return {"cursor": self.cursor}
 
-    def retry_delay(self, error: CloudStreamingError) -> int:
-        if not isinstance(error, _Disconnected) and error.status_code not in (
-            401,
-            403,
-            404,
-            429,
-            502,
-            503,
-            504,
+    def retry_delay(self, error: CloudStreamingError, *, subscribing=False) -> int:
+        # Refresh an expired processor grant, but fail fast on workspace auth errors.
+        if not _transient(error) and (
+            subscribing or error.status_code not in (401, 403, 404)
         ):
             raise error
 
@@ -291,10 +368,14 @@ class _Feed:
         trace = aiohttp.TraceConfig()
         trace.on_request_redirect.append(_reject_redirect)
         try:
+            proxy = await _proxy_options(url)
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=timeout), trace_configs=[trace]
             ) as client, client.ws_connect(
-                url, headers={"Authorization": f"Bearer {self.token}"}, heartbeat=20
+                url,
+                headers={"Authorization": f"Bearer {self.token}"},
+                heartbeat=20,
+                **proxy,
             ) as ws:
                 opening = await ws.receive(timeout=timeout)
                 if opening.type != aiohttp.WSMsgType.TEXT:
@@ -307,17 +388,20 @@ class _Feed:
                     or type(hello.get("nextSeq")) is not int
                     or hello["nextSeq"] < 0
                     or hello.get("jobId") != self.job_id
-                    or (
-                        self.generation is not None
-                        and hello.get("executionGeneration") != self.generation
-                    )
                 ):
                     raise CloudStreamingError("Unexpected live results handshake")
+
+                if (
+                    self.generation is not None
+                    and hello.get("executionGeneration") != self.generation
+                ):
+                    raise _Disconnected("Live results execution changed")
 
                 # Preserve replay even if the connection drops before the first result.
                 if self.cursor is None:
                     self.cursor = hello["nextSeq"]
 
+                received = False
                 async for message in ws:
                     if message.type == aiohttp.WSMsgType.ERROR:
                         raise _Disconnected("Live results interrupted")
@@ -344,13 +428,14 @@ class _Feed:
                         self.cursor = event["toSeq"] + 1
                     else:
                         raise CloudStreamingError("Invalid live result")
+                    received = True
                     self.failures = 0
                     yield {
                         **event,
                         "jobId": self.job_id,
                         "executionGeneration": self.generation,
                     }
-                if ws.exception() is not None:
+                if not received or ws.exception() is not None:
                     raise _Disconnected("Live results interrupted")
         except aiohttp.WSServerHandshakeError as exc:
             raise CloudStreamingError(
@@ -542,7 +627,12 @@ class CloudStreamingClient:
                     runner.run(reader.aclose())
 
         while True:
-            grant = self._subscribe_cloud_video_job_results(feed.job_id)
+            try:
+                grant = self._subscribe_cloud_video_job_results(feed.job_id)
+            except CloudStreamingError as exc:
+                time.sleep(feed.retry_delay(exc, subscribing=True))
+                continue
+
             delay = feed.accept(grant)
             if feed.ended:
                 return
@@ -598,7 +688,12 @@ class CloudStreamingClient:
         """
         feed = _Feed(job_id, after=after, transport=results_transport)
         while True:
-            grant = await self._subscribe_cloud_video_job_results_async(feed.job_id)
+            try:
+                grant = await self._subscribe_cloud_video_job_results_async(feed.job_id)
+            except CloudStreamingError as exc:
+                await asyncio.sleep(feed.retry_delay(exc, subscribing=True))
+                continue
+
             delay = feed.accept(grant)
             if feed.ended:
                 return
@@ -642,11 +737,12 @@ class CloudStreamingClient:
         *,
         idempotency_key: str | None = None,
     ) -> types.CloudTemporarySourceGrant:
-        response = await self._call_async(
-            "POST",
-            "video-sources/v1/temporary",
-            idempotency_key=_key(idempotency_key),
-            body=body,
+        key = _key(idempotency_key)
+        response = await _retry(
+            lambda: self._call_async(
+                "POST", "video-sources/v1/temporary", idempotency_key=key, body=body
+            ),
+            attempts=2,
         )
         return response
 
@@ -665,11 +761,15 @@ class CloudStreamingClient:
         *,
         idempotency_key: str | None = None,
     ) -> types.CloudStartResponse:
-        response = await self._call_async(
-            "POST",
-            f"video-sources/v1/{_segment(source_id)}/jobs",
-            idempotency_key=_key(idempotency_key),
-            body=body,
+        key = _key(idempotency_key)
+        response = await _retry(
+            lambda: self._call_async(
+                "POST",
+                f"video-sources/v1/{_segment(source_id)}/jobs",
+                idempotency_key=key,
+                body=body,
+            ),
+            attempts=2,
         )
         return response
 
@@ -825,64 +925,76 @@ class CloudStreamingSession:
                 ) from exc
 
         self._loop = asyncio.get_running_loop()
+        stack = AsyncExitStack()
         try:
-            await _until_first(self._run(), self._stop.wait())
+            await _until_first(self._run(stack), self._stop.wait())
         finally:
             self._loop = None
+            # Shutdown must never race the requests that stop a metered preview.
+            await _finish(stack.aclose())
 
-    async def _acquire(self, stack, request, key, release):
-        # Keep the creation response long enough to register its cleanup, even
-        # when the caller cancels the session during an in-flight HTTP request.
-        task = asyncio.create_task(request)
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            result = await task
-            stack.push_async_callback(release, key(result))
-            raise
+    async def _acquire(self, stack, request, key, release, *, resource):
+        async def register():
+            result = await request
+            resource_id = key(result)
+            stack.push_async_callback(_release, release, resource_id, resource=resource)
+            return result
 
-        stack.push_async_callback(release, key(result))
-        return result
+        # Register ownership before propagating cancellation to the caller.
+        return await _finish(register())
 
-    async def _run(self) -> None:
-        async with AsyncExitStack() as stack:
-            if isinstance(self._source, str):
-                await self._process(stack, self._source, temporary=False)
-                return
+    async def _run(self, stack) -> None:
+        if self._close_requested.is_set():
+            return
 
-            from inference_sdk import _cloud_media as media
+        if isinstance(self._source, str):
+            await self._process(stack, self._source, temporary=False)
+            return
 
-            grant = await self._acquire(
-                stack,
-                self._client._create_cloud_temporary_source_async(
-                    {"name": "Inference SDK webcam"}
-                ),
-                lambda g: g["sourceId"],
-                self._client._stop_cloud_temporary_source_async,
-            )
-            peer = media._peer()
-            stack.push_async_callback(self._source.cleanup)
-            stack.push_async_callback(peer.close)
-            await media._publish(peer, self._source, grant["whipUrl"])
-            await media._connected(peer)
-            await _until_first(
-                self._process(stack, grant["sourceId"], temporary=True),
-                media._monitor(peer),
-            )
+        from inference_sdk import _cloud_media as media
+
+        grant = await self._acquire(
+            stack,
+            self._client._create_cloud_temporary_source_async(
+                {"name": "Inference SDK webcam"}
+            ),
+            lambda g: _field(g, "sourceId"),
+            self._client._stop_cloud_temporary_source_async,
+            resource="temporary source",
+        )
+        peer = media._peer()
+        stack.push_async_callback(self._source.cleanup)
+        stack.push_async_callback(peer.close)
+        await media._publish(peer, self._source, _field(grant, "whipUrl"))
+        await media._connected(peer)
+        await _until_first(
+            self._process(stack, grant["sourceId"], temporary=True),
+            media._monitor(peer),
+        )
 
     async def _process(self, stack, source_id: str, *, temporary: bool) -> None:
+        if self._close_requested.is_set():
+            return
+
         job = await self._acquire(
             stack,
             self._client._create_cloud_video_job_async(source_id, self._body),
-            lambda r: r["job"]["id"],
+            lambda r: _field(_field(r, "job", dict), "id"),
             self._client._cancel_cloud_video_job_async,
+            resource="job",
         )
         self.job_id = job["job"]["id"]
         readers = [self._results(self.job_id)]
         if temporary:
             readers.append(self._hold(self.job_id))
         if self._frame_handlers:
-            readers.append(self._video(self.job_id))
+
+            async def playback():
+                await self._video(self.job_id)
+                # A normal end of video must not discard buffered predictions.
+                await asyncio.Future()
+
+            readers.append(playback())
 
         await _until_first(*readers)
 
@@ -899,7 +1011,7 @@ class CloudStreamingSession:
                 if event["type"] == "gap":
                     continue
 
-                outputs = event["result"]["outputs"]
+                outputs = _field(event.get("result"), "outputs", dict)
                 for field, callback in self._data_handlers:
                     if field is None or field in outputs:
                         await _invoke(
@@ -913,17 +1025,21 @@ class CloudStreamingSession:
     async def _hold(self, job_id: str) -> None:
         while True:
             await asyncio.sleep(30)
-            response = await self._client._hold_cloud_preview_job_async(job_id)
-            if not response["held"]:
+            response = await _retry(
+                lambda: self._client._hold_cloud_preview_job_async(job_id),
+                attempt_timeout=5,
+            )
+            if not _field(response, "held", bool):
                 raise CloudStreamingError("Temporary preview lease ended")
 
     async def _video(self, job_id: str) -> None:
         from inference_sdk import _cloud_media as media
 
         while True:
-            state = (await self._client._get_cloud_video_job_async(job_id))["job"][
-                "state"
-            ]
+            response = await _retry(
+                lambda: self._client._get_cloud_video_job_async(job_id)
+            )
+            state = _field(_field(response, "job", dict), "state")
             if state == "running":
                 break
 
@@ -935,10 +1051,15 @@ class CloudStreamingSession:
             await asyncio.sleep(1)
 
         async def watch():
-            grant = await self._client._watch_cloud_video_job_async(
-                job_id, {"output": self._body.get("imageOutput")}
+            # Three five-second attempts plus two rate-limit waits fit between
+            # the 30-second refresh and the 60-second playback lease expiry.
+            grant = await _retry(
+                lambda: self._client._watch_cloud_video_job_async(
+                    job_id, {"output": self._body.get("imageOutput")}
+                ),
+                attempt_timeout=5,
             )
-            return grant["whepUrl"]
+            return _field(grant, "whepUrl")
 
         async def renew():
             while True:
@@ -968,6 +1089,8 @@ class CloudStreamingSession:
         await _until_first(consume(), renew())
 
     async def _deliver_frames(self, track) -> None:
+        from aiortc.mediastreams import MediaStreamError
+
         # Drain the decoder while async handlers run. Only the newest frame waits.
         pending = asyncio.Queue(maxsize=1)
 
@@ -976,6 +1099,8 @@ class CloudStreamingSession:
                 try:
                     async with asyncio.timeout(30):
                         frame = await track.recv()
+                except MediaStreamError:
+                    return
                 except TimeoutError:
                     raise CloudStreamingError(
                         "Timed out waiting for processed video"
@@ -1012,7 +1137,7 @@ async def _until_first(*coroutines) -> None:
             if not task.done():
                 task.cancel()
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await _finish(asyncio.gather(*tasks, return_exceptions=True))
         for result in results:
             if isinstance(result, BaseException) and not isinstance(
                 result, asyncio.CancelledError

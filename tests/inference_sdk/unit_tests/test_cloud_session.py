@@ -288,6 +288,7 @@ async def test_failed_preview_raises_and_cleans_up(client, mode):
 
 @pytest.mark.asyncio
 async def test_slow_callback_only_receives_latest_waiting_frame(client):
+    pytest.importorskip("aiortc")
     session = client.stream("camera", workflow="detect")
     incoming = asyncio.Queue()
     started = asyncio.Event()
@@ -321,3 +322,351 @@ async def test_slow_callback_only_receives_latest_waiting_frame(client):
             playback.cancel()
             await asyncio.gather(playback, return_exceptions=True)
     assert seen == [0, 60]
+
+
+@pytest.mark.parametrize("transport", ["polling", "websocket"])
+@pytest.mark.parametrize("async_handler", [False, True])
+@pytest.mark.parametrize("async_run", [False, True])
+def test_close_waits_for_slow_cancellation(client, transport, async_handler, async_run):
+    session = client.stream("camera", workflow="detect", results_transport=transport)
+    completed = []
+
+    async def cancel(job_id):
+        await asyncio.sleep(0.03)
+        completed.append(job_id)
+
+    async def receive(outputs, event):
+        session.close()
+
+    client._cancel_cloud_video_job_async = cancel
+    session.on_data()(receive if async_handler else lambda *_: session.close())
+    if async_run:
+        asyncio.run(session.run_async())
+    else:
+        session.run()
+    assert completed == ["preview"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_waits_for_late_job(client):
+    created = asyncio.Future()
+    started = asyncio.Event()
+
+    async def create(*args, **kwargs):
+        started.set()
+        return await created
+
+    client._create_cloud_video_job_async = create
+    session = client.stream("camera", workflow="detect")
+    task = asyncio.create_task(session.run_async())
+    await started.wait()
+    for _ in range(3):
+        task.cancel()
+        await asyncio.sleep(0)
+
+    assert not created.cancelled()
+    created.set_result({"job": {"id": "late"}})
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("late")
+
+
+@pytest.mark.asyncio
+async def test_close_before_first_request(client):
+    session = client.stream("camera", workflow="detect")
+    task = asyncio.create_task(session.run_async())
+    await asyncio.sleep(0)
+    session.close()
+    await task
+    client._create_cloud_video_job_async.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_close_from_another_thread_during_release(client):
+    session = client.stream("camera", workflow="detect")
+    started = asyncio.Event()
+    completed = []
+
+    async def finite(*args, **kwargs):
+        yield {"type": "result", "result": {"outputs": {}}}
+
+    async def cancel(job_id):
+        started.set()
+        await asyncio.sleep(0.05)
+        completed.append(job_id)
+
+    client.iter_live_results_async = finite
+    client._cancel_cloud_video_job_async = cancel
+    task = asyncio.create_task(session.run_async())
+    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.to_thread(session.close)
+    await task
+    assert completed == ["preview"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover", [False, True])
+async def test_release_retries_and_reports_unconfirmed_job(client, recover):
+    failure = CloudStreamingError("unavailable", status_code=503)
+    client._cancel_cloud_video_job_async.side_effect = [
+        failure,
+        failure,
+        {} if recover else failure,
+    ]
+    session = client.stream("camera", workflow="detect")
+    session.on_data()(lambda *_: session.close())
+    with patch("asyncio.sleep") as sleep:
+        if recover:
+            await session.run_async()
+        else:
+            with pytest.raises(
+                CloudStreamingError, match="job preview.*may still be running"
+            ):
+                await session.run_async()
+    assert [args.args[0] for args in sleep.await_args_list] == [1, 2]
+    assert client._cancel_cloud_video_job_async.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_hold_retries_but_stops_on_explicit_lease_loss(client):
+    client._hold_cloud_preview_job_async = AsyncMock(
+        side_effect=[CloudStreamingError("busy", status_code=502), {"held": False}]
+    )
+    session = client.stream("camera", workflow="detect")
+    with patch("asyncio.sleep") as sleep:
+        with pytest.raises(CloudStreamingError, match="lease ended"):
+            await session._hold("preview")
+    assert [args.args[0] for args in sleep.await_args_list] == [30, 1]
+
+
+@pytest.mark.asyncio
+async def test_terminal_video_does_not_interrupt_results(client):
+    pytest.importorskip("aiortc")
+    checked = asyncio.Event()
+
+    async def status(job_id):
+        checked.set()
+        return {"job": {"state": "completed"}}
+
+    async def buffered(*args, **kwargs):
+        await checked.wait()
+        await asyncio.sleep(0.02)
+        yield {"type": "result", "result": {"outputs": {"predictions": [1]}}}
+
+    client._get_cloud_video_job_async = status
+    client.iter_live_results_async = buffered
+    session = client.stream("camera", model_id="detector/1")
+    session.on_frame(Mock())
+    receive = Mock()
+    session.on_data("predictions")(receive)
+    await asyncio.wait_for(session.run_async(), 2)
+    receive.assert_called_once_with(
+        [1], {"type": "result", "result": {"outputs": {"predictions": [1]}}}
+    )
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")
+
+
+@pytest.mark.asyncio
+async def test_watch_renewal_retries_and_playback_ends_normally(client):
+    pytest.importorskip("aiortc")
+    from aiortc.mediastreams import MediaStreamError
+
+    from inference_sdk import _cloud_media as media
+
+    session = client.stream("camera", workflow="detect", video_output="image")
+    received, renewed = asyncio.Event(), asyncio.Event()
+    frames = []
+    url = "https://relay.example/watch"
+    client._get_cloud_video_job_async = AsyncMock(
+        side_effect=[
+            CloudStreamingError("busy", status_code=429),
+            {"job": {"state": "running"}},
+        ]
+    )
+    grants = iter(
+        [
+            {"whepUrl": url},
+            CloudStreamingError("busy", status_code=503),
+            {"whepUrl": url},
+        ]
+    )
+
+    async def watch(job_id, body):
+        grant = next(grants)
+        if isinstance(grant, Exception):
+            raise grant
+        if received.is_set():
+            renewed.set()
+        return grant
+
+    async def recv():
+        if not frames:
+            frames.append(Mock(time=1))
+            return frames[0]
+
+        await renewed.wait()
+        raise MediaStreamError
+
+    async def tick(seconds):
+        if seconds == 30:
+            await received.wait()
+            if renewed.is_set():
+                await asyncio.Future()
+
+    client._watch_cloud_video_job_async = AsyncMock(side_effect=watch)
+    session.on_frame(lambda image, metadata: received.set())
+    peer = Mock(close=AsyncMock())
+    peer.addTransceiver.return_value.receiver.track = Mock(recv=recv)
+    with patch.object(media, "_peer", return_value=peer), patch.object(
+        media, "_negotiate", new_callable=AsyncMock
+    ) as negotiate, patch("asyncio.sleep", tick):
+        await asyncio.wait_for(session._video("preview"), 2)
+
+    negotiate.assert_awaited_once_with(peer, url)
+    peer.addTransceiver.assert_called_once_with("video", direction="recvonly")
+    assert client._watch_cloud_video_job_async.await_count == 3
+    assert received.is_set() and renewed.is_set()
+    peer.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_close_skips_buffered_frame_handlers(client):
+    pytest.importorskip("aiortc")
+    session = client.stream("camera", workflow="detect")
+    second = Mock()
+    session.on_frame(lambda *_: session.close())
+    session.on_frame(second)
+    queue = asyncio.Queue()
+    queue.put_nowait(Mock(time=1))
+    await asyncio.wait_for(session._deliver_frames(Mock(recv=queue.get)), 2)
+    second.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_bridge_rewrites_passive_candidate_and_closes():
+    pytest.importorskip("aiortc")
+    from inference_sdk._cloud_ice import _MediaPeer
+
+    peer = _MediaPeer()
+    writer = Mock()
+    reader = asyncio.StreamReader()
+    sdp = "a=candidate:1 1 tcp 1 1.1.1.1 8189 typ host tcptype passive\r\n"
+    local = Mock(sdp="a=candidate:1 1 udp 1 127.0.0.1 1234 typ host")
+    with patch.object(type(peer), "localDescription", local), patch.object(
+        peer, "setRemoteDescription", new_callable=AsyncMock
+    ) as answer, patch("asyncio.open_connection", return_value=(reader, writer)):
+        try:
+            await peer._answer(sdp)
+            transport, _, task = peer._bridge
+            assert "127.0.0.1" in answer.await_args.args[0].sdp
+            assert "1.1.1.1" not in answer.await_args.args[0].sdp
+        finally:
+            await peer.close()
+    assert transport.is_closing() and task.done() and peer._bridge is None
+    writer.close.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_webcam_capture_runs_off_event_loop():
+    pytest.importorskip("aiortc")
+    import threading
+
+    import numpy as np
+
+    from inference_sdk.webrtc import WebcamSource
+
+    threads = []
+    cap = Mock()
+
+    def record(value):
+        threads.append(threading.get_ident())
+        return value
+
+    cap.read.side_effect = lambda: record((True, np.zeros((8, 8, 3), dtype=np.uint8)))
+    cap.release.side_effect = lambda: record(None)
+    cap.get.return_value = 30
+    peer = Mock()
+    source = WebcamSource()
+    with patch("cv2.VideoCapture", side_effect=lambda _: record(cap)):
+        await source.configure_peer_connection(peer)
+        try:
+            await peer.addTrack.call_args.args[0].recv()
+        finally:
+            await source.cleanup()
+    assert len(threads) == 3 and len(set(threads)) == 1
+    assert threading.get_ident() not in threads
+
+
+@pytest.mark.asyncio
+async def test_bad_outputs_still_cancel_preview(client):
+    async def malformed(*args, **kwargs):
+        yield {"type": "result", "result": None}
+
+    client.iter_live_results_async = malformed
+    with pytest.raises(CloudStreamingError, match="outputs"):
+        await client.stream("camera", workflow="detect").run_async()
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")
+
+
+@pytest.mark.asyncio
+async def test_close_before_buffered_prediction(client):
+    session = client.stream("camera", workflow="detect")
+    callback = Mock()
+    session.on_data()(callback)
+
+    async def buffered(*args, **kwargs):
+        session.close()
+        yield {"type": "result", "result": {"outputs": {}}}
+
+    client.iter_live_results_async = buffered
+    await session.run_async()
+    callback.assert_not_called()
+    client._cancel_cloud_video_job_async.assert_awaited_once_with("preview")
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_during_release(client):
+    started = asyncio.Event()
+    released = []
+
+    async def release(job_id):
+        started.set()
+        await asyncio.sleep(0.05)
+        released.append(job_id)
+
+    client._cancel_cloud_video_job_async = release
+    session = client.stream("camera", workflow="detect")
+    session.on_data()(lambda *_: session.close())
+    task = asyncio.create_task(session.run_async())
+    await asyncio.wait_for(started.wait(), 2)
+    for _ in range(3):
+        task.cancel()
+        await asyncio.sleep(0)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert released == ["preview"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["whipUrl", "held", "state", "whepUrl"])
+async def test_incomplete_preview_response(client, missing):
+    pytest.importorskip("aiortc")
+    from inference_sdk.webrtc import WebcamSource
+
+    session = client.stream(WebcamSource(), workflow="detect")
+    client._create_cloud_temporary_source_async.return_value = {"sourceId": "owned"}
+    client._hold_cloud_preview_job_async = AsyncMock(return_value={})
+    client._get_cloud_video_job_async = AsyncMock(
+        return_value={"job": {} if missing == "state" else {"state": "running"}}
+    )
+    client._watch_cloud_video_job_async = AsyncMock(return_value={})
+    with pytest.raises(CloudStreamingError, match=missing):
+        if missing == "whipUrl":
+            await session.run_async()
+        elif missing == "held":
+            with patch("asyncio.sleep"):
+                await session._hold("preview")
+        else:
+            await session._video("preview")
+    if missing == "whipUrl":
+        client._stop_cloud_temporary_source_async.assert_awaited_once_with("owned")
