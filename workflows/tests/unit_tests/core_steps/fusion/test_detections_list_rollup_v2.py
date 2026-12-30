@@ -1,0 +1,733 @@
+"""Detections List Roll-Up v2: upright input as v1, oriented boxes rolled up as oriented."""
+
+import numpy as np
+import pytest
+import supervision as sv
+from pydantic import ValidationError
+from roboflow_workflows.core_steps.common.oriented import (
+    assert_native_invariants,
+    native_corners,
+)
+from roboflow_workflows.errors import RuntimeInputError
+
+from tests.unit_tests.core_steps._oriented_geometry_writers import (
+    CLASS_HEADING,
+    COS_30,
+    HEIGHT,
+    ORIENTED_KIND,
+    SIN_30,
+    TENSOR,
+    TILTED_CORNERS,
+    WIDTH,
+    FixtureModelManager,
+    assert_identical,
+    block_module,
+    both_manifests,
+    box,
+    carrier,
+    crop_of,
+    fixed_uuids,
+    header_of,
+    input_kinds,
+    numbers,
+    oriented,
+    output_kinds,
+    quadrilateral,
+    reference_image,
+    run_workflow,
+    serialized_boxes,
+    serialized_rows,
+    stored,
+    upright,
+)
+
+V1 = block_module("fusion.detections_list_rollup.v1")
+V2 = block_module("fusion.detections_list_rollup.v2")
+
+REFERENCE = reference_image()
+# Two 200 x 200 px crops of the 400 x 300 px image, 50 px apart.
+LEFT = crop_of(REFERENCE, 100, 50, 200, 200)
+RIGHT = crop_of(REFERENCE, 150, 50, 200, 200)
+# The detections the crops were made from. The first box has fractional
+# coordinates: the block truncates them to the crop origin (100, 50).
+PARENT_BOXES = [[100.4, 50.7, 300.0, 250.0], [150.0, 50.0, 350.0, 250.0]]
+
+# The box of the plan, as the model sees it in the left crop: (200, 150) of the
+# image is (100, 100) of a crop that starts at (100, 50).
+IN_LEFT = box(100.0, 100.0, 120.0, 40.0, 30.0, detection_id="a")
+# The same box found again in the right crop, 2 px off: (202, 150) of the image.
+AGAIN_IN_RIGHT = box(52.0, 100.0, 120.0, 40.0, 30.0, confidence=0.8, detection_id="b")
+
+
+def _parent(boxes=None):
+    boxes = PARENT_BOXES if boxes is None else boxes
+    detections = sv.Detections(
+        xyxy=np.array(boxes, dtype=np.float32).reshape(-1, 4),
+        confidence=np.array([0.9] * len(boxes), dtype=np.float32),
+        class_id=np.array([0] * len(boxes), dtype=int),
+    )
+    detections.data["root_parent_dimensions"] = [(HEIGHT, WIDTH)] * len(boxes)
+    return carrier(detections)
+
+
+def _run(children, parent=None, block=None, **arguments):
+    block = V2.DetectionsListRollUpBlockV2() if block is None else block
+    return block.run(
+        parent_detection=_parent() if parent is None else parent,
+        child_detections=children,
+        **arguments,
+    )
+
+
+def _rolled_up(children, **arguments):
+    return _run(children, **arguments)["rolled_up_detections"]
+
+
+def _child_boxes(image, boxes, confidence, class_id=None, with_masks=False):
+    mask = None
+    if with_masks:
+        mask = np.zeros((len(boxes), 200, 200), dtype=bool)
+        for index, (x1, y1, x2, y2) in enumerate(boxes):
+            mask[index, int(y1) : int(y2), int(x1) : int(x2)] = True
+    return carrier(
+        upright(
+            boxes,
+            confidence=confidence,
+            class_id=class_id,
+            class_names=None if class_id is None else [f"c{i}" for i in class_id],
+            image=image,
+            mask=mask,
+            prediction_type=(
+                "instance-segmentation" if with_masks else "object-detection"
+            ),
+        )
+    )
+
+
+def _upright_children(with_masks=False):
+    # (60, 40)-(140, 120) of the left crop and (12, 41)-(92, 121) of the right
+    # crop overlap in the image; the other two boxes stand alone.
+    return [
+        _child_boxes(
+            LEFT,
+            [[60, 40, 140, 120], [10, 150, 40, 190]],
+            [0.9, 0.5],
+            [0, 1],
+            with_masks,
+        ),
+        _child_boxes(
+            RIGHT,
+            [[12, 41, 92, 121], [150, 10, 190, 60]],
+            [0.8, 0.7],
+            [0, 0],
+            with_masks,
+        ),
+    ]
+
+
+def _bare_children():
+    # Detections without any data column, as in the tests of v1.
+    def bare(boxes, confidence):
+        return carrier(
+            sv.Detections(
+                xyxy=np.array(boxes, dtype=np.float32).reshape(-1, 4),
+                confidence=np.array(confidence, dtype=np.float32),
+                class_id=np.array([0] * len(boxes), dtype=int),
+            )
+        )
+
+    return [bare([[60, 40, 140, 120]], [0.9]), bare([[12, 41, 92, 121]], [0.8])]
+
+
+def _keypoint_children():
+    def child(shift: float):
+        detections = sv.Detections(
+            xyxy=np.array([[10 + shift, 10, 50 + shift, 50]], dtype=np.float32),
+            confidence=np.array([0.85], dtype=np.float32),
+            class_id=np.array([0], dtype=int),
+            data={
+                "keypoints_xy": np.array(
+                    [[[20.0 + shift, 25.0], [15.0 + shift, 35.0]]], dtype=np.float32
+                ),
+                "keypoints_confidence": np.array([[0.9, 0.8]], dtype=np.float32),
+                "keypoints_class_name": np.array([["nose", "eye"]], dtype=object),
+                "keypoints_class_id": np.array([[0, 1]], dtype=int),
+                "prediction_type": np.array(["keypoint-detection"]),
+            },
+        )
+        if not TENSOR:
+            return detections
+        from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
+            sv_detections_to_native_key_point_prediction,
+        )
+
+        return sv_detections_to_native_key_point_prediction(detections)
+
+    # The same pose in both crops: 3 px apart in the image.
+    return [child(53.0), child(0.0)]
+
+
+UPRIGHT_INPUTS = {
+    "boxes": lambda: _upright_children(),
+    "boxes with masks": lambda: _upright_children(with_masks=True),
+    "boxes without columns": _bare_children,
+    "key points": _keypoint_children,
+    "one empty child": lambda: [_upright_children()[0], _child_boxes(RIGHT, [], [])],
+    "empty children": lambda: [
+        _child_boxes(LEFT, [], []),
+        _child_boxes(RIGHT, [], []),
+    ],
+}
+
+
+# T2: upright input gives the output of v1.
+
+
+@pytest.mark.parametrize("fixture", sorted(UPRIGHT_INPUTS))
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"confidence_strategy": "mean", "overlap_threshold": 0.5},
+        {"confidence_strategy": "min", "keypoint_merge_threshold": 1.0},
+    ],
+    ids=["defaults", "mean above half", "min, close key points"],
+)
+def test_upright_input_gives_the_output_of_v1(fixture: str, arguments: dict) -> None:
+    # when
+    with fixed_uuids():
+        expected = _run(
+            UPRIGHT_INPUTS[fixture](),
+            block=V1.DetectionsListRollUpBlockV1(),
+            **arguments,
+        )
+    with fixed_uuids():
+        result = _run(UPRIGHT_INPUTS[fixture](), **arguments)
+
+    # then
+    assert_identical(result, expected)
+
+
+def test_upright_parity_cases_exercise_merging() -> None:
+    # then: the two overlapping boxes of class 0 become one row
+    assert len(_rolled_up(_upright_children())) == 3
+    assert len(_rolled_up(_upright_children(), overlap_threshold=0.99)) == 4
+
+
+# T3: oriented input.
+
+
+def test_tilted_box_moves_into_the_parent_image() -> None:
+    # given: 120 x 40 px at 30 degrees around (100, 100) of the left crop
+    children = [oriented(IN_LEFT, image=LEFT), oriented(image=RIGHT)]
+
+    # when
+    result = _run(children)
+    rolled_up = result["rolled_up_detections"]
+
+    # then: around (200, 150) of the image, the corners of the plan's box
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(native_corners(rolled_up), [TILTED_CORNERS], atol=1e-4)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[200.0, 150.0, 120.0, 40.0, 30.0]], atol=1e-9
+    )
+    (row,) = serialized_rows(rolled_up)
+    assert (row["class"], row["class_id"], row["heading"]) == ("forklift", 0, True)
+    assert row["confidence"] == pytest.approx(0.9)
+    assert row["detection_id"] != "a" and len(row["detection_id"]) == 36
+    # the crop rectangles are those of the parent boxes, as for upright children
+    assert result["crop_zones"] == [
+        [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        for x1, y1, x2, y2 in np.array(PARENT_BOXES, dtype=np.float32).tolist()
+    ]
+
+
+def test_output_describes_the_parent_image() -> None:
+    # given
+    child = oriented(IN_LEFT, image=LEFT)
+    assert header_of(child)["image_dimensions"] == [200, 200]
+    assert header_of(child)["root_parent_coordinates"] == [100, 50]
+
+    # when
+    rolled_up = _rolled_up([child, oriented(image=RIGHT)])
+
+    # then
+    header = header_of(rolled_up)
+    assert header["image_dimensions"] == [HEIGHT, WIDTH]
+    assert header["root_parent_dimensions"] == [HEIGHT, WIDTH]
+    assert header["parent_dimensions"] == [HEIGHT, WIDTH]
+    assert header["root_parent_coordinates"] == [0, 0]
+    assert header["parent_coordinates"] == [0, 0]
+    assert (header["parent_id"], header["root_parent_id"]) == ("image", "image")
+    assert header["class_heading"] == CLASS_HEADING
+    assert [str(value) for value in stored(rolled_up, "prediction_type")] == [
+        "oriented-object-detection"
+    ]
+    assert stored(rolled_up, "inference_id") == stored(child, "inference_id")
+
+
+@pytest.mark.parametrize(
+    "strategy,expected_confidence", [("max", 0.9), ("mean", 0.85), ("min", 0.8)]
+)
+def test_box_found_in_two_crops_becomes_the_rotated_box_around_both(
+    strategy: str, expected_confidence: float
+) -> None:
+    # given: the same box in two crops, 2 px apart along x in the image
+    children = [oriented(IN_LEFT, image=LEFT), oriented(AGAIN_IN_RIGHT, image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children, confidence_strategy=strategy)
+
+    # then: the 2 px are 2 cos 30 along the front and 2 sin 30 across it, so the
+    # box around both is 121.73 x 41 px at 30 degrees around (201, 150)
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up),
+        [[201.0, 150.0, 120.0 + 2 * COS_30, 40.0 + 2 * SIN_30, 30.0]],
+        atol=1e-6,
+    )
+    (row,) = serialized_rows(rolled_up)
+    assert (row["class"], row["heading"]) == ("forklift", True)
+    assert row["confidence"] == pytest.approx(expected_confidence)
+
+
+def test_merged_box_differs_from_the_union_of_upright_bounds() -> None:
+    # given
+    children = lambda: [
+        oriented(IN_LEFT, image=LEFT),
+        oriented(AGAIN_IN_RIGHT, image=RIGHT),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children())
+    upright_result = _run(children(), block=V1.DetectionsListRollUpBlockV1())
+
+    # then: v1 merges the upright bounds, 125.9 x 94.6 px, and loses the corners
+    np.testing.assert_allclose(
+        numbers(upright_result["rolled_up_detections"].xyxy),
+        [[138.0385, 102.6795, 263.9615, 197.3205]],
+        atol=1e-3,
+    )
+    width, height = serialized_boxes(rolled_up)[0, 2:4]
+    assert width * height == pytest.approx((120 + 2 * COS_30) * 41)
+
+
+def test_boxes_below_the_overlap_threshold_stay_apart() -> None:
+    # given
+    children = [oriented(IN_LEFT, image=LEFT), oriented(AGAIN_IN_RIGHT, image=RIGHT)]
+
+    # when: the two boxes overlap by about 0.94
+    rolled_up = _rolled_up(children, overlap_threshold=0.99)
+
+    # then
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up),
+        [[200.0, 150.0, 120.0, 40.0, 30.0], [202.0, 150.0, 120.0, 40.0, 30.0]],
+        atol=1e-9,
+    )
+    assert [row["confidence"] for row in serialized_rows(rolled_up)] == [0.9, 0.8]
+
+
+def test_crossing_boxes_merge_when_any_overlap_counts() -> None:
+    # given: the same box at +30 and at -30 degrees around (200, 150)
+    crossing = box(50.0, 100.0, 120.0, 40.0, -30.0, confidence=0.8, detection_id="b")
+    children = lambda: [
+        oriented(IN_LEFT, image=LEFT),
+        oriented(crossing, image=RIGHT),
+    ]
+
+    # when: they overlap by 0.238 (see the Detections Stitch tests)
+    merged = _rolled_up(children())
+    apart = _rolled_up(children(), overlap_threshold=0.3)
+
+    # then: the smallest rectangle around both is upright, 123.9 x 94.6 px
+    assert_native_invariants(merged)
+    np.testing.assert_allclose(
+        serialized_boxes(merged)[0, :4],
+        [
+            200.0,
+            150.0,
+            2 * (60 * COS_30 + 20 * SIN_30),
+            2 * (60 * SIN_30 + 20 * COS_30),
+        ],
+        atol=1e-6,
+    )
+    assert len(apart) == 2
+
+
+def test_boxes_of_different_classes_are_not_merged() -> None:
+    # given
+    pallet = {**AGAIN_IN_RIGHT, "class": "pallet", "class_id": 1, "heading": False}
+    children = [oriented(IN_LEFT, image=LEFT), oriented(pallet, image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then
+    assert_native_invariants(rolled_up)
+    assert [(row["class"], row["heading"]) for row in serialized_rows(rolled_up)] == [
+        ("forklift", True),
+        ("pallet", False),
+    ]
+
+
+def test_merged_box_of_a_class_with_a_front_keeps_the_front_direction() -> None:
+    # given: the two boxes point the other way (210 degrees)
+    first = {**IN_LEFT, "obb": [100.0, 100.0, 120.0, 40.0, np.radians(210)]}
+    second = {**AGAIN_IN_RIGHT, "obb": [52.0, 100.0, 120.0, 40.0, np.radians(210)]}
+    children = [oriented(first, image=LEFT), oriented(second, image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: the same rectangle as for 30 degrees, pointing at 210 = -150 degrees
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up),
+        [[201.0, 150.0, 120.0 + 2 * COS_30, 40.0 + 2 * SIN_30, -150.0]],
+        atol=1e-6,
+    )
+
+
+def test_merged_box_of_a_class_without_a_front_has_the_canonical_order() -> None:
+    # given: pallets have no front; the boxes are stored at 210 degrees
+    first = {
+        **IN_LEFT,
+        "obb": [100.0, 100.0, 120.0, 40.0, np.radians(210)],
+        "class": "pallet",
+        "class_id": 1,
+        "heading": False,
+    }
+    second = {**first, "obb": [52.0, 100.0, 120.0, 40.0, np.radians(210)]}
+    children = [oriented(first, image=LEFT), oriented(second, image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: the long side points right, as `min_area_obb` orders it
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up),
+        [[201.0, 150.0, 120.0 + 2 * COS_30, 40.0 + 2 * SIN_30, 30.0]],
+        atol=1e-6,
+    )
+
+
+def test_chain_of_overlapping_boxes_becomes_one_box() -> None:
+    # given: three boxes in a row, 90 px apart along their front; the outer
+    # two do not touch each other
+    rows = [
+        box(40.0 + 90 * COS_30 * i, 60.0 + 90 * SIN_30 * i, 120.0, 40.0, 30.0)
+        for i in range(3)
+    ]
+    children = [oriented(*rows, image=LEFT), oriented(image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: 300 x 40 px around the middle box, moved by the crop origin
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up),
+        [[140.0 + 90 * COS_30, 110.0 + 90 * SIN_30, 300.0, 40.0, 30.0]],
+        atol=1e-6,
+    )
+
+
+def test_quadrilateral_is_moved_as_it_is() -> None:
+    # given: a trapezoid left by a perspective warp, in the right crop
+    corners = np.array([[10.0, 20.0], [110.0, 30.0], [110.0, 70.0], [10.0, 80.0]])
+    children = [
+        oriented(image=LEFT),
+        oriented(quadrilateral(corners.tolist()), image=RIGHT),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(native_corners(rolled_up), [corners + [150.0, 50.0]])
+    assert serialized_rows(rolled_up)[0]["geometry_type"] == "quadrilateral"
+
+
+def test_empty_children_give_an_empty_oriented_prediction() -> None:
+    # when
+    result = _run([oriented(image=LEFT), oriented(image=RIGHT)])
+    rolled_up = result["rolled_up_detections"]
+
+    # then
+    assert len(rolled_up) == 0
+    assert_native_invariants(rolled_up)
+    assert header_of(rolled_up)["image_dimensions"] == [HEIGHT, WIDTH]
+    assert header_of(rolled_up)["class_heading"] == CLASS_HEADING
+    assert len(result["crop_zones"]) == 2
+
+
+def test_bare_empty_child_is_skipped() -> None:
+    # given: an older block answered the empty left crop with a prediction
+    # that has no rows and no header
+    children = [carrier(sv.Detections.empty()), oriented(AGAIN_IN_RIGHT, image=RIGHT)]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then: the box of the right crop, moved by (150, 50)
+    assert_native_invariants(rolled_up)
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[202.0, 150.0, 120.0, 40.0, 30.0]], atol=1e-9
+    )
+    assert header_of(rolled_up)["image_dimensions"] == [HEIGHT, WIDTH]
+
+
+def test_oriented_and_ordinary_children_cannot_be_rolled_up_together() -> None:
+    # given
+    children = [oriented(IN_LEFT, image=LEFT), _upright_children()[1]]
+
+    # when
+    with pytest.raises(RuntimeInputError, match="another kind"):
+        _rolled_up(children)
+
+
+def test_class_tables_of_the_children_are_combined() -> None:
+    # given
+    children = [
+        oriented(IN_LEFT, image=LEFT, class_heading={"forklift": True}),
+        oriented(image=RIGHT, class_heading={"crate": False}),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children)
+
+    # then
+    assert_native_invariants(rolled_up)
+    assert header_of(rolled_up)["class_heading"] == {"forklift": True, "crate": False}
+
+
+def test_children_that_disagree_on_a_front_are_rejected() -> None:
+    # given
+    other = {**AGAIN_IN_RIGHT, "heading": False}
+    children = [
+        oriented(IN_LEFT, image=LEFT, class_heading={"forklift": True}),
+        oriented(other, image=RIGHT, class_heading={"forklift": False}),
+    ]
+
+    # when
+    with pytest.raises(RuntimeInputError, match="'forklift'"):
+        _rolled_up(children)
+
+
+def test_number_of_children_must_match_the_parent_boxes() -> None:
+    # when
+    with pytest.raises(ValueError, match="must match number of child predictions"):
+        _rolled_up([oriented(IN_LEFT, image=LEFT)])
+
+
+def test_parent_must_state_the_size_of_its_image() -> None:
+    # given
+    parent = carrier(
+        sv.Detections(
+            xyxy=np.array(PARENT_BOXES[:1], dtype=np.float32),
+            confidence=np.array([0.9], dtype=np.float32),
+            class_id=np.array([0]),
+        )
+    )
+
+    # when
+    with pytest.raises(ValueError, match="root_parent_dimensions"):
+        _run([oriented(IN_LEFT, image=LEFT)], parent=parent)
+
+
+def test_input_predictions_are_not_modified() -> None:
+    # given
+    child = oriented(IN_LEFT, image=LEFT)
+    before = native_corners(child)
+
+    # when
+    _rolled_up([child, oriented(AGAIN_IN_RIGHT, image=RIGHT)])
+
+    # then
+    np.testing.assert_array_equal(native_corners(child), before)
+    assert header_of(child)["image_dimensions"] == [200, 200]
+    assert_native_invariants(child)
+
+
+# T4: inside a workflow.
+
+
+PARENT_ORIGIN = {"offset_x": 0, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
+CROP_ZONES = {
+    "image": {"width": WIDTH, "height": HEIGHT},
+    "predictions": [
+        {
+            "x": 200.0 + shift,
+            "y": 150.0,
+            "width": 200.0,
+            "height": 200.0,
+            "confidence": 0.9,
+            "class": "zone",
+            "class_id": 0,
+            "detection_id": f"zone-{index}",
+            "parent_origin": PARENT_ORIGIN,
+            "root_parent_origin": PARENT_ORIGIN,
+        }
+        for index, shift in enumerate((0.0, 50.0))
+    ],
+}
+WORKFLOW = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowImage", "name": "image"},
+        {
+            "type": "WorkflowBatchInput",
+            "name": "zones",
+            "kind": ["object_detection_prediction"],
+        },
+    ],
+    "steps": [
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "crop",
+            "images": "$inputs.image",
+            "predictions": "$inputs.zones",
+        },
+        {
+            "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+            "name": "model",
+            "images": "$steps.crop.crops",
+            "model_id": "forklifts/1",
+        },
+        {
+            "type": "roboflow_core/dimension_collapse@v1",
+            "name": "collapse",
+            "data": "$steps.model.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_list_rollup@v2",
+            "name": "rollup",
+            "parent_detection": "$inputs.zones",
+            "child_detections": "$steps.collapse.output",
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "result",
+            "selector": "$steps.rollup.rolled_up_detections",
+        },
+        {
+            "type": "JsonField",
+            "name": "zones",
+            "selector": "$steps.rollup.crop_zones",
+        },
+    ],
+}
+
+
+def test_block_runs_in_a_workflow_behind_an_oriented_model_on_crops() -> None:
+    # given: the image is cropped at (100, 50) and (150, 50); the model finds
+    # the same forklift in both crops
+    model_manager = FixtureModelManager(
+        lambda width, height, index: [IN_LEFT] if index == 0 else [AGAIN_IN_RIGHT]
+    )
+
+    # when
+    (result,) = run_workflow(
+        WORKFLOW,
+        {
+            "image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)],
+            "zones": [CROP_ZONES],
+        },
+        model_manager,
+    )
+
+    # then
+    rolled_up = result["result"]
+    assert rolled_up["task_type"] == "oriented-object-detection"
+    assert rolled_up["image"] == {"width": WIDTH, "height": HEIGHT}
+    assert rolled_up["class_heading"] == CLASS_HEADING
+    (row,) = rolled_up["predictions"]
+    assert row["obb"] == pytest.approx(
+        [201.0, 150.0, 120.0 + 2 * COS_30, 40.0 + 2 * SIN_30, np.radians(30)]
+    )
+    assert (row["class"], row["heading"], row["confidence"]) == ("forklift", True, 0.9)
+    assert np.asarray(result["zones"]).tolist() == [
+        [[100.0, 50.0], [300.0, 50.0], [300.0, 250.0], [100.0, 250.0]],
+        [[150.0, 50.0], [350.0, 50.0], [350.0, 250.0], [150.0, 250.0]],
+    ]
+
+
+# T5: manifest.
+
+
+def test_manifest_parses_the_new_type_only() -> None:
+    # given
+    raw = {
+        "type": "roboflow_core/detections_list_rollup@v2",
+        "name": "rollup",
+        "parent_detection": "$steps.model.predictions",
+        "child_detections": "$steps.collapse.output",
+    }
+
+    # when
+    manifest = V2.BlockManifest.model_validate(raw)
+
+    # then
+    assert manifest.type == "roboflow_core/detections_list_rollup@v2"
+    assert manifest.confidence_strategy == "max"
+    assert manifest.overlap_threshold == 0.0
+    for other in ("roboflow_core/detections_list_rollup@v1", "DetectionsListRollUp"):
+        with pytest.raises(ValidationError):
+            V2.BlockManifest.model_validate({**raw, "type": other})
+
+
+def test_manifest_declares_oriented_detections_on_input_and_output() -> None:
+    # then: the kinds of v1 in their order, plus the oriented kind
+    assert input_kinds(V2.BlockManifest, "parent_detection") == [
+        "object_detection_prediction",
+        ORIENTED_KIND,
+        "instance_segmentation_prediction",
+        "keypoint_detection_prediction",
+    ]
+    assert input_kinds(V1.BlockManifest, "parent_detection") == [
+        "object_detection_prediction",
+        "instance_segmentation_prediction",
+        "keypoint_detection_prediction",
+    ]
+    assert output_kinds(V2.BlockManifest, "rolled_up_detections") == [
+        "instance_segmentation_prediction",
+        "object_detection_prediction",
+        ORIENTED_KIND,
+        "keypoint_detection_prediction",
+    ]
+    assert output_kinds(V1.BlockManifest, "rolled_up_detections") == [
+        "instance_segmentation_prediction",
+        "object_detection_prediction",
+        "keypoint_detection_prediction",
+    ]
+    assert [o.name for o in V2.BlockManifest.describe_outputs()] == [
+        "rolled_up_detections",
+        "crop_zones",
+    ]
+    assert input_kinds(V2.BlockManifest, "child_detections") == ["list_of_values"]
+    assert V2.BlockManifest.model_json_schema()["version"] == "v2"
+
+
+def test_manifest_differs_between_representations_only_as_v1_does() -> None:
+    # given
+    numpy_manifest, tensor_manifest = both_manifests("fusion.detections_list_rollup.v2")
+    numpy_v1, tensor_v1 = both_manifests("fusion.detections_list_rollup.v1")
+
+    # then: the tensor sibling of v1 has one more field, and so has v2
+    assert list(numpy_manifest.model_fields) == list(numpy_v1.model_fields)
+    assert list(tensor_manifest.model_fields) == list(tensor_v1.model_fields)
+    assert set(tensor_manifest.model_fields) - set(numpy_manifest.model_fields) == {
+        "raise_on_class_name_conflict"
+    }
+    assert input_kinds(numpy_manifest, "parent_detection") == input_kinds(
+        tensor_manifest, "parent_detection"
+    )
+    assert output_kinds(numpy_manifest, "rolled_up_detections") == output_kinds(
+        tensor_manifest, "rolled_up_detections"
+    )
