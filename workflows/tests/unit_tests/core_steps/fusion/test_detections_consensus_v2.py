@@ -1417,6 +1417,9 @@ def _same_box(confidence: float, *, as_oriented: bool):
 _MIXED_THRESHOLD_CASES = [
     ("average", 0.6, 0.9, 0.74, True),
     ("average", 0.6, 0.9, 0.75, True),
+    # The mean is compared as the tensor carrier holds it, 0.74999999, in both
+    # modes. A threshold of 0.7500001 is more than the tolerance of 1e-7 above.
+    ("average", 0.6, 0.9, 0.7500001, False),
     ("average", 0.6, 0.9, 0.7500003, False),
     ("average", 0.6, 0.9, 0.76, False),
     # float32(0.53999999) is one float32 step below float32(0.54): comparing
@@ -2018,6 +2021,37 @@ def test_workflow_confidence_threshold_equal_to_the_mean_of_mixed_inputs(
     assert result["presence_confidence"] == (
         {"forklift": pytest.approx(0.75)} if expected_present else {}
     )
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize(
+    "threshold, expected_present", [(0.75, True), (0.7500001, False)]
+)
+def test_workflow_confidence_threshold_next_to_the_mean_of_mixed_inputs(
+    threshold: float, expected_present: bool, oriented_first: bool
+) -> None:
+    # The same forklifts at 0.6 and 0.9. A threshold of 0.7500001 is above
+    # their mean: both modes drop the object, as they did without a tolerance.
+    kinds = {
+        "oriented": "oriented_object_detection_prediction",
+        "ordinary": "object_detection_prediction",
+    }
+    if not oriented_first:
+        kinds = dict(reversed(list(kinds.items())))
+    forklift = (200.0, 150.0, 120.0, 40.0, 0.0, 0.6, 0, True, "obb-0", "forklift")
+
+    result = _run_workflow(
+        _consensus_on_inputs("v2", kinds, confidence=threshold),
+        {
+            "oriented": [_oriented_payload(forklift)],
+            "ordinary": [
+                _upright_payload((140, 130, 260, 170, 0.9, 0, "upright-0", "forklift"))
+            ],
+        },
+    )
+
+    assert result["object_present"] is expected_present
+    assert len(result["predictions"]["predictions"]) == int(expected_present)
 
 
 def test_workflow_with_empty_oriented_inputs_to_consensus_v2() -> None:

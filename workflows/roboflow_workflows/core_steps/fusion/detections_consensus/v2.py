@@ -969,9 +969,11 @@ def get_footprints_of_detections(detections: sv.Detections) -> np.ndarray:
 # from the written number by at most 2**-25 (3e-8), and so does a mean, a
 # maximum or a minimum of such confidences. A group with an ordinary member
 # meets the confidence threshold when its merged confidence is not lower by
-# more than this tolerance: both blocks then decide the same for the same
-# written numbers, and a mean of 0.6 and 0.9 meets a threshold of 0.75, as it
-# does in v1 for two ordinary detections.
+# more than this tolerance: a mean of 0.6 and 0.9 meets a threshold of 0.75, as
+# it does in v1 for two ordinary detections. This block compares the merged
+# confidence of the float32 values of the ordinary members, the number the
+# tensor block compares: both then decide the same at every threshold. The
+# confidence of the result stays the one merged from the stored values.
 MIXED_GROUP_CONFIDENCE_TOLERANCE = 1e-7
 
 
@@ -1040,10 +1042,18 @@ def get_oriented_consensus_detections(
             merged_confidence = AGGREGATION_MODE2FIELD_AGGREGATOR[
                 detections_merge_confidence_aggregation
             ](confidences)
-            threshold = confidence
+            threshold, compared_confidence = confidence, merged_confidence
             if not all(oriented[member_source] for member_source, _ in group):
                 threshold -= MIXED_GROUP_CONFIDENCE_TOLERANCE
-            if merged_confidence < threshold:
+                compared_confidence = AGGREGATION_MODE2FIELD_AGGREGATOR[
+                    detections_merge_confidence_aggregation
+                ](
+                    [
+                        value if oriented[member_source] else float(np.float32(value))
+                        for value, (member_source, _) in zip(confidences, group)
+                    ]
+                )
+            if compared_confidence < threshold:
                 continue
             selected_member = select_oriented_member_of_group(
                 oriented=[oriented[member_source] for member_source, _ in group],
