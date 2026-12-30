@@ -1362,6 +1362,88 @@ def test_mixed_class_agnostic_group_takes_the_class_of_an_oriented_member(
     assert _header(result["predictions"])["class_heading"] == CLASS_HEADING
 
 
+def _same_box(confidence: float, *, as_oriented: bool):
+    """One 120x40 forklift at (200, 150), not turned, in either form."""
+    if as_oriented:
+        return _oriented(
+            (200.0, 150.0, 120.0, 40.0, 0.0, confidence, 0, True, "obb-0", "forklift")
+        )
+    return _upright((140, 130, 260, 170, confidence, 0, "upright-0", "forklift"))
+
+
+# The tensor carrier of ordinary detections stores confidences in float32:
+# 0.9 is 0.89999998 and 0.58 is 0.57999998 there. An oriented carrier and a
+# NumPy carrier hold 0.9 and 0.58.
+# (confidence aggregation, oriented confidence, ordinary confidence,
+#  threshold, kept)
+_MIXED_THRESHOLD_CASES = [
+    ("average", 0.6, 0.9, 0.74, True),
+    ("average", 0.6, 0.9, 0.75, True),
+    ("average", 0.6, 0.9, 0.7500003, False),
+    ("average", 0.6, 0.9, 0.76, False),
+    # float32(0.53999999) is one float32 step below float32(0.54): comparing
+    # both sides in float32 would drop this group in tensor mode only.
+    ("average", 0.5, 0.58, 0.54, True),
+    ("max", 0.6, 0.9, 0.9, True),
+    ("max", 0.6, 0.9, 0.91, False),
+    ("min", 0.9, 0.7, 0.7, True),
+    ("min", 0.9, 0.7, 0.71, False),
+]
+
+
+@pytest.mark.parametrize("oriented_first", [True, False])
+@pytest.mark.parametrize(
+    "confidence_mode, oriented_confidence, ordinary_confidence, threshold, kept",
+    _MIXED_THRESHOLD_CASES,
+)
+def test_mixed_group_meets_a_threshold_equal_to_its_merged_confidence(
+    confidence_mode: str,
+    oriented_confidence: float,
+    ordinary_confidence: float,
+    threshold: float,
+    kept: bool,
+    oriented_first: bool,
+) -> None:
+    sources = [
+        _same_box(oriented_confidence, as_oriented=True),
+        _same_box(ordinary_confidence, as_oriented=False),
+    ]
+    if not oriented_first:
+        sources.reverse()
+
+    result = _run(
+        v2,
+        sources,
+        confidence=threshold,
+        detections_merge_confidence_aggregation=v2.AggregationMode(confidence_mode),
+    )
+
+    assert len(_rows(result["predictions"])) == int(kept)
+    assert result["object_present"] is kept
+
+
+@pytest.mark.parametrize("threshold, kept", [(0.74, 1), (0.75, 1), (0.76, 0)])
+def test_mixed_group_at_the_threshold_decides_as_v1_for_ordinary_detections(
+    threshold: float, kept: int
+) -> None:
+    mixed = _run(
+        v2,
+        [_same_box(0.6, as_oriented=True), _same_box(0.9, as_oriented=False)],
+        confidence=threshold,
+    )
+    ordinary = _run(
+        v1,
+        [
+            _upright((140, 130, 260, 170, 0.6, 0, "a-0", "forklift")),
+            _upright((140, 130, 260, 170, 0.9, 0, "b-0", "forklift")),
+        ],
+        confidence=threshold,
+    )
+
+    assert len(ordinary["predictions"]) == kept
+    assert len(_rows(mixed["predictions"])) == kept
+
+
 def test_mixed_sources_ignore_masks_of_ordinary_members() -> None:
     masks = np.stack([_box_mask(TILTED_BOUNDS, (HEIGHT, WIDTH))])
     sources = [_upright(BOUNDS_ROW, masks=masks), _oriented(TILTED)]
@@ -1782,6 +1864,41 @@ def test_workflow_with_oriented_and_ordinary_inputs_to_consensus_v2(
     assert prediction["confidence"] == pytest.approx(expected_confidence)
     assert prediction["obb"] == pytest.approx([200, 150, 120, 40, math.radians(30)])
     assert result["predictions"]["task_type"] == "oriented-object-detection"
+
+
+@pytest.mark.parametrize(
+    "threshold, expected_present", [(0.74, True), (0.75, True), (0.76, False)]
+)
+def test_workflow_confidence_threshold_equal_to_the_mean_of_mixed_inputs(
+    threshold: float, expected_present: bool
+) -> None:
+    # An oriented forklift at 0.6 and the same box as an ordinary forklift at
+    # 0.9: a mean of 0.75.
+    workflow = _consensus_on_inputs(
+        "v2",
+        {
+            "oriented": "oriented_object_detection_prediction",
+            "ordinary": "object_detection_prediction",
+        },
+        confidence=threshold,
+    )
+    forklift = (200.0, 150.0, 120.0, 40.0, 0.0, 0.6, 0, True, "obb-0", "forklift")
+
+    result = _run_workflow(
+        workflow,
+        {
+            "oriented": [_oriented_payload(forklift)],
+            "ordinary": [
+                _upright_payload((140, 130, 260, 170, 0.9, 0, "upright-0", "forklift"))
+            ],
+        },
+    )
+
+    assert result["object_present"] is expected_present
+    assert len(result["predictions"]["predictions"]) == int(expected_present)
+    assert result["presence_confidence"] == (
+        {"forklift": pytest.approx(0.75)} if expected_present else {}
+    )
 
 
 def test_workflow_with_empty_oriented_inputs_to_consensus_v2() -> None:

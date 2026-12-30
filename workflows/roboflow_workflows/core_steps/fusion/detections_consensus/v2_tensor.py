@@ -1559,6 +1559,18 @@ def get_footprints_of_detections(detections: TensorNativeDetections) -> np.ndarr
     )
 
 
+# The confidence of an ordinary detection is stored in float32 by the tensor
+# carrier and in float64 by the NumPy carrier: 0.9 is 0.89999998 in the first.
+# An oriented detection holds float64 in both. A float32 confidence differs
+# from the written number by at most 2**-25 (3e-8), and so does a mean, a
+# maximum or a minimum of such confidences. A group with an ordinary member
+# meets the confidence threshold when its merged confidence is not lower by
+# more than this tolerance: both blocks then decide the same for the same
+# written numbers, and a mean of 0.6 and 0.9 meets a threshold of 0.75, as it
+# does in v1 for two ordinary detections.
+MIXED_GROUP_CONFIDENCE_TOLERANCE = 1e-7
+
+
 def get_oriented_consensus_detections(
     detections_from_sources: List[TensorNativeDetections],
     iou_threshold: float,
@@ -1629,7 +1641,10 @@ def get_oriented_consensus_detections(
             merged_confidence = AGGREGATION_MODE2FIELD_AGGREGATOR[
                 detections_merge_confidence_aggregation
             ](confidences)
-            if merged_confidence < confidence:
+            threshold = confidence
+            if not all(oriented[member_source] for member_source, _ in group):
+                threshold -= MIXED_GROUP_CONFIDENCE_TOLERANCE
+            if merged_confidence < threshold:
                 continue
             selected_member = select_oriented_member_of_group(
                 oriented=[oriented[member_source] for member_source, _ in group],
