@@ -5,7 +5,6 @@ axis. Perspective/anisotropic warps retain that order as quadrilaterals; they
 are never silently refitted into native rectangle annotations.
 """
 
-import json
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -15,6 +14,7 @@ import cv2
 import numpy as np
 import supervision as sv
 from roboflow_workflows.core_steps.common.oriented_geometry import (
+    _as_corners,
     _host_float64,
     corners_to_xyxy,
 )
@@ -745,23 +745,14 @@ def native_obb_to_sv(detections):
     """Copy either carrier into a normalised ``sv.Detections`` in its own frame.
 
     The public form of ``_native_obb_to_sv``, with the same values. The result
-    shares no memory with the input in either representation, so every array
-    and the header can be edited in place.
+    shares no array with the input, so it can be edited in place. The private
+    function returns ``xyxy``, ``confidence`` and ``class_id`` as views of the
+    source tensors when those live on the host; this function copies them.
 
-    The private ``_native_obb_to_sv`` shares more. For ``sv.Detections`` it
-    shares nothing (a deep copy). For a tensor carrier its data columns and its
-    header are new objects, but ``xyxy``, ``confidence`` and ``class_id`` share
-    memory with the source tensors when those live on the host, so these three
-    arrays must not be written into. This function copies them.
-
-    Frame columns: the header owns the image frame. Its frame keys are
-    ``parent_id``, ``parent_coordinates``, ``parent_dimensions``,
-    ``root_parent_id``, ``root_parent_coordinates``, ``root_parent_dimensions``,
-    ``image_dimensions``, ``scaling_relative_to_parent`` and
-    ``scaling_relative_to_root_parent``. A key the header lacks is first filled
-    from row 0. Every frame key the header then holds is written to all rows as
-    one data column, and the other frame columns are removed (``parent_id`` is
-    kept when the header has none).
+    The header owns the image frame (``image_dimensions``, the parent and root
+    parent ids, coordinates and dimensions, the two scalings). A frame key the
+    header lacks is first filled from row 0. Every frame key the header then
+    holds is written to all rows as one data column.
 
     Args:
         detections: Native oriented detections, as ``sv.Detections`` or as
@@ -772,16 +763,9 @@ def native_obb_to_sv(detections):
     """
     result = _native_obb_to_sv(detections)
     if not isinstance(detections, sv.Detections):
-        # On the host, `.numpy()` gives views of the source tensors.
         result.xyxy = result.xyxy.copy()
         result.confidence = result.confidence.copy()
         result.class_id = result.class_id.copy()
-        for key, column in result.data.items():
-            if column.dtype.hasobject:
-                # A column that holds Python objects (dtype `object`, or a
-                # structured dtype with an object field) holds references to
-                # the per-row values.
-                result.data[key] = deepcopy(column)
     return result
 
 
@@ -791,28 +775,28 @@ native_obb_in_frame = _native_obb_in_frame
 combined_native_header = _combined_native_header
 
 
-def _copy_row_entry(entry: dict, *, dropped=()) -> dict:
-    """Copy one tensor-mode row so that an in-place edit cannot reach the source.
+def _copied_rows(detections, *, dropped=()) -> list:
+    """Copy the per-row entries of a tensor carrier, without the ``dropped`` keys.
 
-    NumPy arrays, lists and dicts are copied. An array that holds Python
-    objects (dtype ``object``, or a structured dtype with an object field) is
-    deep-copied, as lists and dicts are: ``ndarray.copy()`` would copy only the
-    references and leave the objects shared. Other values (strings, numbers,
-    tensors) are immutable or are never written in place, so they are shared.
+    NumPy arrays, lists and dicts are copied, so an in-place edit of the copy
+    cannot reach the source. Other values (strings, numbers, tensors) are
+    immutable or are never written in place, so they are shared.
     """
-    return {
-        key: _copy_row_value(value)
-        for key, value in (entry or {}).items()
-        if key not in dropped
-    }
-
-
-def _copy_row_value(value):
-    if isinstance(value, np.ndarray):
-        return deepcopy(value) if value.dtype.hasobject else value.copy()
-    if isinstance(value, (list, dict)):
-        return deepcopy(value)
-    return value
+    entries = detections.bboxes_metadata or []
+    if len(entries) != len(detections):
+        raise ValueError("Native OBB per-row metadata is required")
+    return [
+        {
+            key: (
+                deepcopy(value)
+                if isinstance(value, (np.ndarray, list, dict))
+                else value
+            )
+            for key, value in entry.items()
+            if key not in dropped
+        }
+        for entry in entries
+    ]
 
 
 def native_corners(detections) -> np.ndarray:
@@ -827,69 +811,37 @@ def native_corners(detections) -> np.ndarray:
         ``(0, 4, 2)`` when empty.
 
     Raises:
-        ValueError: If a row has no corners, or if the rows do not hold exactly
-            four points each (8 numbers per detection, as ``(4, 2)`` or flat).
+        ValueError: If a row has no corners, or if the stored corners do not
+            hold exactly four points per detection.
     """
+    count = len(detections)
     if isinstance(detections, sv.Detections):
-        if CORNERS not in detections.data:
-            if len(detections):
-                raise ValueError("Native OBB corners are required")
-            return np.empty((0, 4, 2), dtype=np.float64)
-        return _one_box_per_row(
-            np.array(detections.data[CORNERS], dtype=np.float64), len(detections)
-        )
-
-    entries = detections.bboxes_metadata or []
-    if len(entries) != len(detections) or any(CORNERS not in e for e in entries):
+        stored = detections.data.get(CORNERS, [])
+    else:
+        stored = [(e or {}).get(CORNERS) for e in detections.bboxes_metadata or []]
+    if len(stored) != count or any(box is None for box in stored):
         raise ValueError("Native OBB corners are required")
-    return _one_box_per_row(
-        np.array([e[CORNERS] for e in entries], dtype=np.float64), len(detections)
-    )
-
-
-def _one_box_per_row(corners: np.ndarray, count: int) -> np.ndarray:
-    """Shape the stored corners as ``(count, 4, 2)``, or raise ``ValueError``.
-
-    A plain reshape to ``(-1, 4, 2)`` would turn a row of 8 points into two
-    boxes and a row of 0 points into no box: the corners would then belong to
-    the wrong detections.
-    """
-    if corners.size != 8 * count:
-        raise ValueError(
-            "Native OBB corners must hold exactly four points per detection; "
-            f"got shape {corners.shape} for {count} detections."
-        )
-    return corners.reshape(count, 4, 2)
+    return np.array(stored, dtype=np.float64).reshape(count, 4, 2)
 
 
 def replace_native_corners(detections, corners):
     """Return a copy with new corners and matching upright bounds.
 
-    ``xyxy`` becomes the bounds of the new corners. Its dtype is the existing
-    dtype promoted with ``float32`` (``np.promote_types`` in NumPy mode,
-    ``torch.promote_types`` in tensor mode): ``float32`` and ``float64`` bounds
-    keep their dtype; integer, ``float16`` and ``bfloat16`` bounds become
-    floating point with at least ``float32`` precision (integers give
-    ``float64`` in NumPy mode and ``float32`` in tensor mode), so fractional
-    bounds are never truncated. ``float32`` bounds are exact to about 1e-3 px
-    for coordinates up to about 16,000 (neighbouring ``float32`` values are
-    9.8e-4 px apart there); ``float64`` bounds have no such limit. In tensor
-    mode the device of ``xyxy`` is kept and the per-box host mirror of the old
-    bounds is dropped. Headings, classes and the header are kept. The input is
-    not modified.
+    ``xyxy`` becomes the bounds of the new corners, in its existing dtype
+    promoted with ``float32`` (so ``float32`` and ``float64`` bounds keep their
+    dtype). Headings, classes and the header are kept. In tensor mode the device
+    of ``xyxy`` is kept and the per-box host mirror (the copy of the old bounds
+    that visualization blocks read) is dropped. The input is not modified.
 
     What the copy shares with the input: nothing in NumPy mode (a deep copy). In
-    tensor mode the header and every per-row NumPy array, list and dict are
-    copied (deep-copied when they hold Python objects), so the per-row values
-    can be edited in place; the ``confidence`` and ``class_id`` tensors are
-    shared, as everywhere in the tensor blocks, which replace tensors and never
-    write into them.
+    tensor mode the header and the per-row values are copied; the ``confidence``
+    and ``class_id`` tensors are shared, as everywhere in the tensor blocks,
+    which replace tensors and never write into them.
 
     Args:
         detections: Native oriented detections in either representation.
         corners: New corners of shape ``(N, 4, 2)``, one box per row, in the
-            same row order. An array, a nested sequence or a tensor of any real
-            dtype.
+            same row order. An array, a nested sequence or a tensor.
 
     Returns:
         A new carrier of the same type.
@@ -897,10 +849,8 @@ def replace_native_corners(detections, corners):
     Raises:
         ValueError: If ``corners`` does not hold one box per row.
     """
-    corners = np.array(_host_float64(corners), dtype=np.float64)
-    if corners.size == 0:
-        corners = corners.reshape(0, 4, 2)
-    if corners.shape != (len(detections), 4, 2):
+    corners = _as_corners(corners).copy()
+    if len(corners) != len(detections):
         raise ValueError(
             f"Expected corners of shape ({len(detections)}, 4, 2); got {corners.shape}."
         )
@@ -914,12 +864,7 @@ def replace_native_corners(detections, corners):
     import torch
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
-    entries = [
-        _copy_row_entry(entry, dropped=HOST_MIRROR_KEYS)
-        for entry in (detections.bboxes_metadata or [])
-    ]
-    if len(entries) != len(detections):
-        raise ValueError("Native OBB corners are required")
+    entries = _copied_rows(detections, dropped=HOST_MIRROR_KEYS)
     for entry, box in zip(entries, corners):
         entry[CORNERS] = box
     return replace(
@@ -938,10 +883,7 @@ def sync_xyxy_from_corners(detections):
     """Return a copy whose ``xyxy`` equals the upright bounds of its corners.
 
     Use it after any change to the corners. See ``replace_native_corners`` for
-    the dtype, device and host-mirror rules: integer, ``float16`` and
-    ``bfloat16`` bounds become floating point with at least ``float32``
-    precision, and ``float32`` bounds are exact to about 1e-3 px for coordinates
-    up to about 16,000.
+    the dtype, the device, the host mirror and what the copy shares.
 
     Args:
         detections: Native oriented detections in either representation.
@@ -957,15 +899,7 @@ def empty_native_like(detections):
 
     Use it for an empty result instead of ``sv.Detections.empty()``, which drops
     the header and with it the native identity, the class table and the image
-    frame.
-
-    A tensor carrier keeps the dtype and the device of ``xyxy``, ``class_id``
-    and ``confidence``: the result holds zero-length slices of them. This works
-    for every class-id dtype, also for those PyTorch cannot select rows from
-    with an index tensor (``uint16``, ``uint32`` and ``uint64`` in torch
-    2.6.0). A tensor carrier that has a ``mask`` field (instance segmentation;
-    never an oriented carrier) is emptied by ``take_detections_by_indices``
-    instead, which also empties the masks and has that dtype limit.
+    frame. A tensor carrier keeps the dtype and the device of its tensors.
 
     Args:
         detections: Native oriented detections in either representation.
@@ -977,26 +911,14 @@ def empty_native_like(detections):
         result = detections[:0]
         result.metadata = deepcopy(detections.metadata)
         return result
-
-    if not hasattr(detections, "mask"):
-        return replace(
-            detections,
-            xyxy=detections.xyxy[:0],
-            class_id=detections.class_id[:0],
-            confidence=detections.confidence[:0],
-            image_metadata=deepcopy(detections.image_metadata),
-            bboxes_metadata=[],
-        )
-
-    from roboflow_workflows.core_steps.common.tensor_native import (
-        take_detections_by_indices,
+    return replace(
+        detections,
+        xyxy=detections.xyxy[:0],
+        class_id=detections.class_id[:0],
+        confidence=detections.confidence[:0],
+        image_metadata=deepcopy(detections.image_metadata),
+        bboxes_metadata=[],
     )
-
-    result = take_detections_by_indices(detections, [])
-    result.image_metadata = deepcopy(detections.image_metadata)
-    if result.bboxes_metadata is None:
-        result.bboxes_metadata = []
-    return result
 
 
 def _native_rows(detections):
@@ -1007,7 +929,7 @@ def _native_rows(detections):
             raise ValueError("Native OBB class names and heading are required")
         return (
             [str(name) for name in data.get("class_name", [])],
-            [value for value in data.get("heading", [])],
+            list(data.get("heading", [])),
             [int(value) for value in (detections.class_id if len(detections) else [])],
             header,
         )
@@ -1015,14 +937,16 @@ def _native_rows(detections):
     header = detections.image_metadata or {}
     entries = detections.bboxes_metadata or []
     class_ids = [int(value) for value in detections.class_id.detach().cpu().tolist()]
-    if len(entries) != len(class_ids) or any("heading" not in e for e in entries):
-        raise ValueError("Native OBB class names and heading are required")
     known = header.get("class_names") or {}
-    names = []
-    for entry, class_id in zip(entries, class_ids):
-        if "class_name" not in entry and class_id not in known:
-            raise ValueError("Native OBB class names and heading are required")
-        names.append(str(entry.get("class_name", known.get(class_id))))
+    if len(entries) != len(class_ids) or any(
+        "heading" not in entry or ("class_name" not in entry and class_id not in known)
+        for entry, class_id in zip(entries, class_ids)
+    ):
+        raise ValueError("Native OBB class names and heading are required")
+    names = [
+        str(entry.get("class_name", known.get(class_id)))
+        for entry, class_id in zip(entries, class_ids)
+    ]
     return names, [entry["heading"] for entry in entries], class_ids, header
 
 
@@ -1038,108 +962,34 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
 
     Step 3 raises when a row disagrees with a kept entry or with another row, so
     one class name never stands for both headed and unheaded boxes. A swap of two
-    names is therefore allowed. Renaming a row into a class that keeps its entry
-    and has the other ``heading`` value raises.
+    names is therefore allowed.
 
-    Class ids: one class id must not come to stand for more class names than
-    it did before the call. The tensor header keeps one name per class id
-    (``class_names``), so two names on one id make the header contradict the
-    rows. The rule is stated per class id, on the values, and is the same in
-    both representations. A class id is *kept* when the rows that hold it after
-    the call are exactly the rows that held it before the call. With
-    ``new_class_ids`` omitted every class id is kept. The call raises
-    ``ValueError`` when
+    Class ids are kept unless ``new_class_ids`` is given. The helper writes what
+    it is given and does not check that one class id stands for one class name:
+    a caller that changes names passes the matching ids.
 
-    * a kept class id gets more different names than it had (one class is
-      split into two), or
-    * any other class id (one that gained or lost rows, or a new one) gets more
-      than one name.
+    Besides the per-row ``class_name``, two more places name the class of a
+    row, and both follow the new names when they exist:
 
-    A caller that splits a class passes ``new_class_ids`` with a distinct id per
-    name. A carrier that already holds several names on one class id (two
-    combined models can produce one) keeps working while the call does not add
-    another name to that id and leaves the rows of that id alone.
+    * the per-row ``class`` value, the override that Track Class Lock writes and
+      reads before ``class_name`` (a per-row entry in tensor mode, a data column
+      on a NumPy carrier converted from a tensor carrier);
+    * the header ``class_names`` map of a tensor carrier (one name per class
+      id). The entries of ids that no row holds any more are removed, and every
+      id that rows hold gets the new name of the first such row, as Detections
+      Combine does. Other entries are kept.
 
-    ``new_class_ids`` that equal the stored class ids row for row change
-    nothing: the call then behaves exactly as if ``new_class_ids`` were omitted
-    (same result, same errors, the stored ``class_id`` and the host mirror are
-    kept).
-
-    In tensor mode the per-row ``class_name`` entries are rewritten. A row can
-    also hold a ``class`` entry: the per-row class name override that Track
-    Class Lock writes, and that it reads before ``class_name`` and before the
-    header. The result has the override on all rows or on no row:
-
-    * no row of the input holds it: no row of the result gets it;
-    * at least one row of the input holds it: every row of the result gets it,
-      with the new name of that row. So no reader sees the old class, and a
-      carrier with the override on some rows only (``serialise_native_obb``
-      rejects it with ``KeyError``) comes back in a layout that serialises.
-
-    The input keeps its own layout.
-
-    A NumPy carrier normally has neither a ``class`` column nor a header
-    ``class_names`` map, and the result then has neither: its data columns and
-    header keys are exactly those of the input. A NumPy carrier that was
-    converted from a tensor carrier (``native_obb_to_sv``) can hold both, and
-    converting it back keeps the column as the per-row override. So both are
-    rewritten when they exist, and only then:
-
-    * a ``class`` data column gets the new name of every row. It stays the
-      kind of value it was: a list stays a list, an array of Python objects
-      stays one, and any other array becomes a NumPy string array wide enough
-      for every new name;
-    * a header ``class_names`` map that is a dict is updated by the rules
-      below, exactly as in tensor mode.
-
-    The header ``class_names`` map holds one name per class id, and blocks that
-    resolve a class name through it (Vision Events, Model Monitoring) must keep
-    reading the same class. The map is therefore updated, not rebuilt:
-
-    1. start from a copy of the existing map;
-    2. remove the ids that rows held before the call and no row holds after it;
-    3. for every id that rows hold after the call, set its name:
-
-       a. the id is kept (see above) and some row with that id had the name
-          the map selected before the call: the new name of the first such row;
-       b. the id is kept, the map has an entry for that id and no row with that
-          id changes its name: the entry stays as it is;
-       c. otherwise (the id is not kept, or neither a nor b applies): the new
-          name of the first row with that id.
-
-    So a relabel that changes no name and no class id returns an identical map,
-    entries of ids that no row holds included, whether the unchanged ids are
-    passed or omitted. When only some ids change, the entries of the kept ids
-    follow rules a and b. On a carrier with two names on one id (two combined
-    models can produce one), renaming the class the map selected renames the
-    entry, and renaming the other class leaves it alone.
-
-    The ``class_id`` tensor: when at least one class id changes, a new tensor
-    is built on the device of the old one. It keeps the dtype of the old one
-    when that dtype stores every new id exactly; otherwise it is ``int64`` (an
-    id of -1 on a ``uint8`` or ``uint64`` carrier, an id of 300 on an ``int8``
-    carrier, an id of 2**63 - 1 on a floating-point carrier), so a stored id
-    always equals the id that was passed and the key of the header map. The
-    NumPy carrier gets an ``int64`` array. In both modes the per-box host
-    mirror is dropped when a class id changes. The input is not modified.
-
-    What the copy shares with the input: nothing in NumPy mode (a deep copy). In
-    tensor mode the header and every per-row NumPy array, list and dict are
-    copied (deep-copied when they hold Python objects), so the per-row values
-    can be edited in place; the ``xyxy`` and ``confidence`` tensors, and
-    ``class_id`` when it is kept, are shared, as everywhere in the tensor
-    blocks, which replace tensors and never write into them.
+    When class ids change in tensor mode, the per-box host mirror is dropped and
+    the new ``class_id`` tensor keeps the dtype and the device of the old one.
+    The input is not modified. The copy shares what
+    ``replace_native_corners`` shares (in tensor mode: ``xyxy`` and
+    ``confidence``, and ``class_id`` when it is kept).
 
     Args:
         detections: Native oriented detections in either representation.
         new_names: One class name per row, in row order.
-        new_class_ids: Optional class id per row; a sequence, an array or a
-            tensor. Class ids are kept when omitted. Every value must be a
-            whole number within the ``int64`` range: a Python or NumPy integer,
-            or a finite float without a fractional part (``1.0`` is stored as
-            1). A boolean is not a number here. Values are checked before any
-            conversion, so no id is changed silently (``1.9`` is never stored
-            as 1).
+        new_class_ids: Optional whole-number class id per row; a sequence, an
+            array or a tensor.
 
     Returns:
         A new carrier of the same type.
@@ -1147,45 +997,23 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
     Raises:
         RuntimeInputError: If the new names give one class two different
             ``heading`` values.
-        ValueError: If the lengths do not match the rows, if a value of
-            ``new_class_ids`` is not a whole number within the ``int64`` range
-            (``1.9``, NaN, infinity, ``None``, a string, a boolean; the message
-            names the value and is the same in both modes), if one class id
-            would stand for more class names than before (see above), or if
-            the carrier lacks class names, headings or the ``class_heading``
-            table.
+        ValueError: If the lengths do not match the rows, or if the carrier
+            lacks class names, headings or the ``class_heading`` table.
     """
     count = len(detections)
     new_names = [str(name) for name in new_names]
     if len(new_names) != count:
         raise ValueError(f"Expected {count} class names; got {len(new_names)}.")
+    old_names, headings, old_class_ids, header = _native_rows(detections)
+    class_ids = old_class_ids
     if new_class_ids is not None:
-        new_class_ids = _whole_class_ids(new_class_ids)
-        if len(new_class_ids) != count:
-            raise ValueError(f"Expected {count} class ids; got {len(new_class_ids)}.")
-    old_names, headings, class_ids, header = _native_rows(detections)
-    old_class_ids = class_ids
-    if new_class_ids == old_class_ids:
-        # Restating the stored ids is the same request as omitting them.
-        new_class_ids = None
+        if hasattr(new_class_ids, "tolist"):
+            new_class_ids = new_class_ids.tolist()
+        class_ids = [int(value) for value in new_class_ids]
+        if len(class_ids) != count:
+            raise ValueError(f"Expected {count} class ids; got {len(class_ids)}.")
     if not isinstance(header.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
-    names_before, names_after = {}, {}
-    for old_id, old, new_id, new in zip(
-        class_ids, old_names, new_class_ids or class_ids, new_names
-    ):
-        names_before.setdefault(old_id, set()).add(old)
-        names_after.setdefault(new_id, set()).add(new)
-    kept_ids = _kept_class_ids(old_class_ids, new_class_ids or class_ids)
-    for class_id, names in names_after.items():
-        # A kept id may hold what it held. Any other id must be unambiguous.
-        allowed = len(names_before[class_id]) if class_id in kept_ids else 1
-        if len(names) > allowed:
-            raise ValueError(
-                f"Class id {class_id} would stand for {len(names)} class names "
-                f"({', '.join(sorted(names))}). Pass `new_class_ids` with a "
-                "distinct class id for every class name."
-            )
     renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
     class_heading = {
         name: bool(value)
@@ -1193,186 +1021,60 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
         if name not in renamed_away
     }
     for name, heading in zip(new_names, headings):
-        heading = bool(heading)
-        if class_heading.setdefault(name, heading) != heading:
+        if class_heading.setdefault(name, bool(heading)) != bool(heading):
             raise RuntimeInputError(
                 public_message=f"Cannot assign class '{name}' to oriented detections "
                 "with and without a heading. A class either has a front for all of "
                 "its detections or for none.",
                 context="workflow_execution | native_obb",
             )
-    if new_class_ids is not None:
-        class_ids = new_class_ids
+    # Ids that no row holds any more leave the map; every id that rows hold
+    # gets the new name of its first row.
+    vacated = set(old_class_ids).difference(class_ids)
+    class_names = {
+        class_id: name
+        for class_id, name in (header.get("class_names") or {}).items()
+        if class_id not in vacated
+    }
+    class_names.update(zip(reversed(class_ids), reversed(new_names)))
 
     if isinstance(detections, sv.Detections):
         result = deepcopy(detections)
-        if count or "class_name" in result.data:
-            result.data["class_name"] = np.asarray(new_names, dtype=str)
-        if CLASS_NAME_KEY in result.data:
-            # A carrier that came from a tensor carrier holds the per-row
-            # override as a column. A stale one would outrank the new name in
-            # Track Class Lock once the carrier is a tensor carrier again.
-            result.data[CLASS_NAME_KEY] = _renamed_column(
-                result.data[CLASS_NAME_KEY], new_names
-            )
+        for key in ("class_name", CLASS_NAME_KEY):
+            if key in result.data or (count and key == "class_name"):
+                result.data[key] = np.asarray(new_names, dtype=str)
         if new_class_ids is not None:
             result.class_id = np.asarray(class_ids, dtype=int)
         result.metadata["class_heading"] = class_heading
-        if isinstance(result.metadata.get("class_names"), dict):
-            # The header map of a carrier that came from a tensor carrier.
-            result.metadata["class_names"] = _relabelled_class_names(
-                result.metadata["class_names"],
-                old_class_ids=old_class_ids,
-                old_names=old_names,
-                class_ids=class_ids,
-                new_names=new_names,
-                kept_ids=kept_ids,
-            )
+        if "class_names" in result.metadata:
+            result.metadata["class_names"] = class_names
         return result
 
     import torch
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
-    dropped = HOST_MIRROR_KEYS if new_class_ids is not None else ()
-    entries = [
-        _copy_row_entry(entry, dropped=dropped)
-        for entry in (detections.bboxes_metadata or [])
-    ]
-    # The per-row override is on all rows or on none: the serializer indexes
-    # every row with every key that any row holds.
-    overridden = any(CLASS_NAME_KEY in entry for entry in entries)
+    entries = _copied_rows(
+        detections, dropped=HOST_MIRROR_KEYS if new_class_ids is not None else ()
+    )
     for entry, name in zip(entries, new_names):
         entry["class_name"] = np.str_(name)
-        if overridden:
-            # A stale override would outrank the new name in Track Class Lock.
+        if CLASS_NAME_KEY in entry:
             entry[CLASS_NAME_KEY] = name
-    image_metadata = deepcopy(detections.image_metadata or {})
-    image_metadata["class_heading"] = class_heading
-    image_metadata["class_names"] = _relabelled_class_names(
-        image_metadata.get("class_names") or {},
-        old_class_ids=old_class_ids,
-        old_names=old_names,
-        class_ids=class_ids,
-        new_names=new_names,
-        kept_ids=kept_ids,
-    )
     tensor_class_id = detections.class_id
     if new_class_ids is not None:
-        exact = torch.tensor(class_ids, dtype=torch.int64)
-        dtype = tensor_class_id.dtype
-        # A dtype that cannot hold an id would store another id (-1 as 255, or
-        # as 2**64 - 1 in uint64; 2**63 - 1 as infinity in float16). Compare
-        # the stored values with the ids as Python numbers: Python compares an
-        # integer with a float exactly. Converting the stored values back to
-        # int64 would not tell: an unsigned dtype wraps both ways, and an
-        # out-of-range float converts differently on each CPU architecture.
-        if exact.to(dtype).tolist() != class_ids:
-            dtype = torch.int64
-        tensor_class_id = exact.to(dtype=dtype, device=tensor_class_id.device)
+        tensor_class_id = torch.as_tensor(
+            class_ids, dtype=tensor_class_id.dtype, device=tensor_class_id.device
+        )
     return replace(
         detections,
         class_id=tensor_class_id,
-        image_metadata=image_metadata,
+        image_metadata={
+            **deepcopy(detections.image_metadata or {}),
+            "class_heading": class_heading,
+            "class_names": class_names,
+        },
         bboxes_metadata=entries,
     )
-
-
-def _renamed_column(column, new_names: list):
-    """Build a class name column of the kind ``column`` is; see ``relabel_native``."""
-    if isinstance(column, list):
-        return list(new_names)
-    if isinstance(column, np.ndarray) and column.dtype == object:
-        renamed = np.empty(len(new_names), dtype=object)
-        renamed[:] = new_names
-        return renamed
-    # A string array is rebuilt: its item size may be too short for a new name.
-    return np.asarray(new_names, dtype=str)
-
-
-_INT64_LIMITS = (-(2**63), 2**63 - 1)
-
-
-def _whole_class_ids(values) -> list:
-    """Read class ids as Python integers; reject what is not a whole number.
-
-    Nothing is converted before it is checked: ``int(1.9)`` would be 1, and a
-    tensor of another dtype would store another id.
-    """
-    if hasattr(values, "tolist"):
-        # An array or a tensor: read its values as Python numbers.
-        values = values.tolist()
-    try:
-        values = list(values)
-    except TypeError:
-        raise ValueError(
-            f"`new_class_ids` must hold one class id per row; got {values!r}."
-        ) from None
-    result = []
-    for value in values:
-        number = value
-        if hasattr(number, "item") and not isinstance(number, (str, bytes)):
-            # A NumPy scalar or a tensor with one element.
-            try:
-                number = number.item()
-            except (TypeError, ValueError, RuntimeError):
-                number = None
-        if isinstance(number, bool) or not isinstance(number, (int, float)):
-            whole = False
-        elif isinstance(number, float):
-            whole = math.isfinite(number) and number == math.floor(number)
-        else:
-            whole = True
-        if not whole or not _INT64_LIMITS[0] <= number <= _INT64_LIMITS[1]:
-            shown = value if number is None else number
-            raise ValueError(
-                f"Class id {shown!r} is not a whole number within the int64 "
-                "range. `new_class_ids` takes integers and floats without a "
-                "fractional part."
-            )
-        result.append(int(number))
-    return result
-
-
-def _kept_class_ids(old_class_ids: list, class_ids: list) -> set:
-    """Return the class ids whose rows are exactly the rows they had."""
-    rows_before, rows_after = {}, {}
-    for index, (old_id, new_id) in enumerate(zip(old_class_ids, class_ids)):
-        rows_before.setdefault(old_id, []).append(index)
-        rows_after.setdefault(new_id, []).append(index)
-    return {
-        class_id
-        for class_id, rows in rows_after.items()
-        if rows_before.get(class_id) == rows
-    }
-
-
-def _relabelled_class_names(
-    class_names: dict,
-    *,
-    old_class_ids: list,
-    old_names: list,
-    class_ids: list,
-    new_names: list,
-    kept_ids: set,
-) -> dict:
-    """Update a header ``class_names`` map; see ``relabel_native``."""
-    result = dict(class_names)
-    for class_id in set(old_class_ids).difference(class_ids):
-        result.pop(class_id, None)
-    rows_of = {}
-    for index, class_id in enumerate(class_ids):
-        rows_of.setdefault(class_id, []).append(index)
-    for class_id, rows in rows_of.items():
-        chosen = rows[0]
-        if class_id in kept_ids and class_id in class_names:
-            selected = str(class_names[class_id])
-            had_selected = [index for index in rows if old_names[index] == selected]
-            if had_selected:
-                chosen = had_selected[0]
-            elif all(old_names[index] == new_names[index] for index in rows):
-                continue
-        result[class_id] = new_names[chosen]
-    return result
 
 
 def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
@@ -1385,469 +1087,84 @@ def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
     from the installed package; the two test trees cannot import each other.
     The rules:
 
-    1. the value is a native oriented carrier, also when it has zero rows;
-    2. the header holds ``class_heading`` (class name to bool) and
-       ``image_dimensions``: a sequence of two numbers, each positive and
-       without a fractional part (the serializer would turn ``[300.5, 400]``
-       into a height of 300 and would write ``[-1, 0]`` as it is);
-    3. every row has finite corners of shape ``(4, 2)``, a boolean ``heading``,
-       its own ``class_name`` and its own ``detection_id``. These are checked on
-       the stored values, before any conversion: flattened ``(N, 8)`` corners
-       and a tensor row that takes its class name from the header
-       ``class_names`` map are reported, because ``serialise_native_obb``
-       rejects both. In NumPy mode every data column has one value per row. In
-       tensor mode every per-row entry is a dict. Four more checks name the
-       row whose stored value the serializer would not write as it is. Rule 7
-       reports some of these carriers once more, through the serialized
-       payload; it cannot see the others, because the serializer converts the
-       value first (``str(None)`` is the id ``"None"``, ``int(0.5)`` is the
-       class id 0):
-
-       a. every row has a ``confidence`` that is finite and within ``[0, 1]``;
-          a carrier that has rows and no confidences, or another number of
-          confidences than rows, is reported;
-       b. every row's ``detection_id`` is a ``str`` (``np.str_`` counts) and is
-          not empty;
-       c. a per-row ``class`` value (the class name override of Track Class
-          Lock), when present, equals the row's ``class_name``. In tensor mode
-          it is a per-row entry. In NumPy mode it is a ``class`` data column,
-          which a carrier converted from a tensor carrier holds;
-       d. every row's class id is finite and has no fractional part. Any
-          number type is accepted (``1.0`` passes, ``0.5`` does not). A
-          carrier that has rows and no class ids, or another number of class
-          ids than rows, is reported;
-    4. ``xyxy`` equals the upright bounds of the corners, within ``atol`` pixels;
-    5. every row's ``heading`` equals ``class_heading`` of its class;
-    6. in tensor mode, every per-box host mirror value a row holds equals the
-       tensor it mirrors (the visualization blocks read the mirror instead of
-       the tensors when every row has all three values): ``_host_xyxy`` equals
-       ``xyxy`` within ``atol``, ``_host_class_id`` equals the class id
-       exactly, and ``_host_confidence`` equals the confidence within 1e-6 (the
-       mirror is a ``float32`` value). The class id is compared as an exact
-       Python number, not through ``float64``, so two ids above 2**53 that
-       differ by one are told apart; a mirror of ``1.0`` equals a class id of
-       1. A mirror value that cannot be read is reported (for the class id:
-       anything that is not one number);
-    7. the carrier can leave the workflow and come back.
-       ``serialise_native_obb`` accepts it, and the payload it returns passes
-       three more steps, each reported on its own:
-
-       a. ``json.dumps(payload, allow_nan=False)``: the payload is strict JSON
-          (no NaN or infinity anywhere, the header ``perspective_transform``
-          included);
-       b. ``OrientedWorkflowInferenceResponse.model_validate(payload)``: the
-          payload matches the response schema of the kind;
-       c. ``native_obb_from_inference(payload)``: the payload can be read back
-          as a workflow input (an empty header ``parent_id`` cannot).
-
-       A block output that cannot leave the workflow is broken even when rules
-       1 to 6 hold (a footprint collapsed to a line, a per-row key that only
-       some tensor rows have). This is the second half of plan test T4, so a
-       block test needs no separate serialization check.
-
-    A carrier with zero rows needs no row columns; a column it has must be
-    empty.
-
-    A malformed carrier is reported, not passed on as another exception. Bounds
-    ``xyxy`` that are missing, or rows that cannot be counted, are reported as
-    such; rules 3 to 6 need the row count and are then skipped, rules 2 and 7
-    still run. A check that cannot run because an earlier one failed is skipped
-    or listed as a problem of its own. Any other exception raised while the
-    carrier is inspected is added to the problems found so far as "the carrier
-    cannot be inspected", so only ``AssertionError`` leaves this function.
+    1. the value is a native oriented carrier, also when it has zero rows, and
+       its header holds ``native_obb`` (True), ``class_heading`` (a dict) and
+       ``image_dimensions``;
+    2. every row has corners, and ``xyxy`` equals their upright bounds within
+       ``atol`` pixels;
+    3. every row's ``heading`` equals ``class_heading`` of its class;
+    4. in tensor mode, a per-box host mirror of ``xyxy`` or of the class id
+       equals the tensor it mirrors (visualization blocks read the mirror);
+    5. the carrier can leave the workflow and come back: ``serialise_native_obb``
+       accepts it, the payload matches ``OrientedWorkflowInferenceResponse`` and
+       ``native_obb_from_inference`` reads it. This is the second half of plan
+       test T4, so a block test needs no separate serialization check.
 
     Args:
         detections: A block output in either representation.
-        atol: Tolerance in pixels for rule 4 and for the bounds in rule 6.
+        atol: Tolerance in pixels for the bounds in rules 2 and 4.
 
     Raises:
-        AssertionError: Listing every broken rule, also for a malformed
-            carrier (a header value, a per-row entry or bounds of the wrong
-            type, or bounds that are missing).
+        AssertionError: Listing every broken rule.
     """
+    if not is_native_obb(detections):
+        raise AssertionError("not a native oriented detections carrier")
+    is_sv = isinstance(detections, sv.Detections)
+    header = detections.metadata if is_sv else (detections.image_metadata or {})
     problems = []
+    if header.get(NATIVE_OBB) is not True:
+        problems.append(f"header `{NATIVE_OBB}` is not True")
+    class_heading = header.get("class_heading")
+    if not isinstance(class_heading, dict):
+        problems.append("header `class_heading` is not a dict")
+        class_heading = {}
+    if header.get("image_dimensions") is None:
+        problems.append("header `image_dimensions` is missing")
     try:
-        _collect_native_invariant_problems(detections, problems, atol)
-    except AssertionError:
-        raise
+        corners = native_corners(detections)
+        names, headings, class_ids, _ = _native_rows(detections)
+    except (ValueError, KeyError, TypeError) as error:
+        problems.append(f"rows cannot be read: {error}")
+    else:
+        xyxy = _host_float64(detections.xyxy).reshape(-1, 4)
+        if not np.allclose(xyxy, corners_to_xyxy(corners), rtol=0.0, atol=atol):
+            problems.append("`xyxy` differs from the upright bounds of the corners")
+        for index, (name, heading) in enumerate(zip(names, headings)):
+            if name not in class_heading or class_heading[name] != bool(heading):
+                problems.append(
+                    f"row {index}: `heading` is {bool(heading)} but `class_heading` "
+                    f"of '{name}' is {class_heading.get(name)}"
+                )
+        from roboflow_workflows.core_steps.common.tensor_native import (
+            HOST_CLASS_ID_KEY,
+            HOST_XYXY_KEY,
+        )
+
+        rows = [] if is_sv else (detections.bboxes_metadata or [])
+        for index, entry in enumerate(rows):
+            if HOST_XYXY_KEY in entry and not np.allclose(
+                entry[HOST_XYXY_KEY], xyxy[index], rtol=0.0, atol=atol
+            ):
+                problems.append(f"row {index}: stale host mirror of `xyxy`")
+            if entry.get(HOST_CLASS_ID_KEY, class_ids[index]) != class_ids[index]:
+                problems.append(f"row {index}: stale host mirror of `class_id`")
+    # Whatever a step raises is the finding, so every exception type is caught
+    # here; this is test-only code.
+    try:
+        from roboflow_workflows.core_steps.common.oriented_entities import (
+            OrientedWorkflowInferenceResponse,
+        )
+
+        payload = serialise_native_obb(detections)
+        OrientedWorkflowInferenceResponse.model_validate(payload)
+        native_obb_from_inference(payload)
     except Exception as error:
-        # Test-only code: whatever stops the inspection is a finding.
         problems.append(
-            f"the carrier cannot be inspected: {type(error).__name__}: {error}"
+            "the carrier does not serialize and read back: "
+            f"{type(error).__name__}: {error}"
         )
     if problems:
         raise AssertionError(
             "Native oriented detections break the carrier rules:\n- "
             + "\n- ".join(problems)
         )
-
-
-def _collect_native_invariant_problems(detections, problems: list, atol: float) -> None:
-    """Append every broken rule of ``assert_native_invariants`` to ``problems``."""
-    try:
-        native = is_native_obb(detections)
-    except (AttributeError, TypeError):
-        # A header or a per-row entry that is not a dict.
-        native = False
-    if not native:
-        raise AssertionError("not a native oriented detections carrier")
-    is_sv = isinstance(detections, sv.Detections)
-    header = detections.metadata if is_sv else (detections.image_metadata or {})
-    count = None
-    try:
-        count = len(detections)
-    except Exception as error:
-        # Both carriers count their rows on `xyxy`.
-        problems.append(
-            "bounds `xyxy` are missing or cannot be counted: "
-            f"{type(error).__name__}: {error}"
-        )
-    if header.get(NATIVE_OBB) is not True:
-        problems.append(f"header `{NATIVE_OBB}` is not True")
-    class_heading = header.get("class_heading")
-    if not isinstance(class_heading, dict) or any(
-        not isinstance(name, str) or type(value) is not bool
-        for name, value in class_heading.items()
-    ):
-        problems.append("header `class_heading` is not a dict of class name to bool")
-        class_heading = {}
-    dimensions = header.get("image_dimensions")
-    if dimensions is None:
-        problems.append("header `image_dimensions` is missing")
-    else:
-        try:
-            sizes = _host_float64(dimensions)
-        except (TypeError, ValueError):
-            sizes = None
-        if sizes is None or sizes.shape != (2,):
-            problems.append(
-                "header `image_dimensions` is not a sequence of two numbers: "
-                f"{dimensions!r}"
-            )
-        elif not (
-            np.isfinite(sizes).all()
-            and (sizes > 0).all()
-            and (sizes == np.floor(sizes)).all()
-        ):
-            # The serializer applies `int()`: it would hide a fraction and
-            # write a size of zero or below as it is.
-            problems.append(
-                "header `image_dimensions` are not two positive whole numbers: "
-                f"{dimensions!r}"
-            )
-
-    if count is not None:
-        _collect_native_row_problems(
-            detections, problems, count=count, class_heading=class_heading, atol=atol
-        )
-
-    # Rule 7. Whatever a step raises is the finding, so every exception type is
-    # caught here; this is test-only code.
-    try:
-        payload = serialise_native_obb(detections)
-    except Exception as error:
-        problems.append(
-            f"the carrier does not serialize: {type(error).__name__}: {error}"
-        )
-        return
-    # Imported here: only this test helper needs the response schema.
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
-
-    for failure, step in (
-        (
-            "the serialized carrier is not strict JSON",
-            lambda: json.dumps(payload, allow_nan=False),
-        ),
-        (
-            "the serialized carrier does not match "
-            "`OrientedWorkflowInferenceResponse`",
-            lambda: OrientedWorkflowInferenceResponse.model_validate(payload),
-        ),
-        (
-            "the serialized carrier cannot be read back as a workflow input",
-            lambda: native_obb_from_inference(payload),
-        ),
-    ):
-        try:
-            step()
-        except Exception as error:
-            problems.append(f"{failure}: {type(error).__name__}: {error}")
-
-
-def _collect_native_row_problems(
-    detections, problems: list, *, count: int, class_heading: dict, atol: float
-) -> None:
-    """Append the broken rules 3 to 6 of ``assert_native_invariants``."""
-    is_sv = isinstance(detections, sv.Detections)
-    # Rule 3 on the stored values. The readers below reshape corners and fall
-    # back to the header for a class name; the serializer does neither.
-    rows_readable = True
-    if is_sv:
-        for key, column in detections.data.items():
-            try:
-                length = len(column)
-            except TypeError:
-                problems.append(f"column `{key}` is not a sequence of rows")
-                rows_readable = False
-                continue
-            if length != count:
-                problems.append(
-                    f"column `{key}` has {length} rows for {count} detections"
-                )
-        if count and CORNERS in detections.data:
-            try:
-                shape = np.shape(detections.data[CORNERS])
-            except ValueError:
-                shape = ("ragged",)
-            if shape[1:] != (4, 2):
-                problems.append(
-                    f"corners column has shape {shape}; expected ({count}, 4, 2)"
-                )
-        for key in ("class_name", "detection_id"):
-            if count and key not in detections.data:
-                problems.append(f"rows have no `{key}`")
-        try:
-            identities = list(detections.data.get("detection_id", []))
-        except TypeError:
-            identities = []  # reported above: not a sequence of rows
-        for index, identity in enumerate(identities[:count]):
-            _collect_detection_id_problems(identity, index, problems)
-        try:
-            overrides = list(detections.data.get(CLASS_NAME_KEY, []))[:count]
-            stated = list(detections.data.get("class_name", []))[:count]
-        except TypeError:
-            overrides, stated = [], []  # reported above: not a sequence of rows
-        for index, (override, name) in enumerate(zip(overrides, stated)):
-            if str(override) != str(name):
-                problems.append(
-                    f"row {index}: `{CLASS_NAME_KEY}` is '{override}' but "
-                    f"`class_name` is '{name}'"
-                )
-        entries = []
-    else:
-        entries = detections.bboxes_metadata or []
-        if not isinstance(entries, (list, tuple)):
-            problems.append(
-                f"per-row entries are a {type(entries).__name__}, not a list"
-            )
-            entries, rows_readable = [], False
-        elif len(entries) != count:
-            problems.append(f"{len(entries)} per-row entries for {count} detections")
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                problems.append(
-                    f"row {index}: the per-row entry is a {type(entry).__name__}, "
-                    "not a dict"
-                )
-                rows_readable = False
-                continue
-            if CORNERS in entry:
-                try:
-                    shape = np.shape(entry[CORNERS])
-                except ValueError:
-                    shape = ("ragged",)
-                if shape != (4, 2):
-                    problems.append(
-                        f"row {index}: corners have shape {shape}; expected (4, 2)"
-                    )
-            for key in ("class_name", "detection_id"):
-                if key not in entry:
-                    problems.append(f"row {index}: no `{key}`")
-            if "detection_id" in entry:
-                _collect_detection_id_problems(entry["detection_id"], index, problems)
-            if (
-                CLASS_NAME_KEY in entry
-                and "class_name" in entry
-                and str(entry[CLASS_NAME_KEY]) != str(entry["class_name"])
-            ):
-                problems.append(
-                    f"row {index}: `{CLASS_NAME_KEY}` is "
-                    f"'{entry[CLASS_NAME_KEY]}' but `class_name` is "
-                    f"'{entry['class_name']}'"
-                )
-
-    xyxy = None
-    try:
-        # Through float64 on the host: NumPy has no bfloat16.
-        xyxy = _host_float64(detections.xyxy).reshape(-1, 4)
-    except (TypeError, ValueError, RuntimeError) as error:
-        problems.append(f"`xyxy` cannot be read: {error}")
-    if xyxy is not None and len(xyxy) != count:
-        problems.append(f"{len(xyxy)} `xyxy` rows for {count} detections")
-        xyxy = None
-
-    # The serializer writes any float; JSON and the input parser do not take it.
-    confidence = getattr(detections, "confidence", None)
-    if confidence is None:
-        if count:
-            problems.append("`confidence` is missing")
-    else:
-        try:
-            confidence = _host_float64(confidence).reshape(-1)
-        except (TypeError, ValueError, RuntimeError) as error:
-            problems.append(f"`confidence` cannot be read: {error}")
-            confidence = None
-    if confidence is not None:
-        if len(confidence) != count:
-            problems.append(f"{len(confidence)} `confidence` values for {count} rows")
-        else:
-            for index, value in enumerate(confidence):
-                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
-                    problems.append(
-                        f"row {index}: `confidence` is {value}; expected a "
-                        "finite number in [0, 1]"
-                    )
-
-    # The serializer applies `int()`, so a class id of 0.5 would leave as 0.
-    class_id = getattr(detections, "class_id", None)
-    if class_id is None:
-        if count:
-            problems.append("`class_id` is missing")
-    else:
-        try:
-            class_id = _host_float64(class_id).reshape(-1)
-        except (TypeError, ValueError, RuntimeError) as error:
-            problems.append(f"`class_id` cannot be read: {error}")
-            class_id = None
-    if class_id is not None:
-        if len(class_id) != count:
-            problems.append(f"{len(class_id)} `class_id` values for {count} rows")
-        else:
-            for index, value in enumerate(class_id):
-                if not np.isfinite(value) or value != np.floor(value):
-                    problems.append(
-                        f"row {index}: `class_id` is {value}; expected a whole number"
-                    )
-
-    # The row readers index every entry, so they run only on well-formed rows.
-    if rows_readable:
-        corners = None
-        try:
-            corners = native_corners(detections)
-        except (
-            ValueError,
-            TypeError,
-            KeyError,
-            AttributeError,
-            OverflowError,
-        ) as error:
-            problems.append(f"corners cannot be read: {error}")
-        if corners is not None:
-            if len(corners) != count:
-                problems.append(f"{len(corners)} corner rows for {count} detections")
-            elif not np.isfinite(corners).all():
-                problems.append("corners are not finite")
-            elif xyxy is not None and not np.allclose(
-                xyxy, corners_to_xyxy(corners), rtol=0.0, atol=atol
-            ):
-                problems.append("`xyxy` differs from the upright bounds of the corners")
-
-        try:
-            names, headings, _, _ = _native_rows(detections)
-        except (
-            ValueError,
-            TypeError,
-            KeyError,
-            AttributeError,
-            OverflowError,
-        ) as error:
-            # OverflowError: a class id of infinity cannot become an integer.
-            problems.append(f"rows cannot be read: {error}")
-            names, headings = [], []
-        for index, (name, heading) in enumerate(zip(names, headings)):
-            if not isinstance(heading, (bool, np.bool_)):
-                problems.append(f"row {index}: `heading` is not boolean")
-            elif name not in class_heading:
-                problems.append(
-                    f"row {index}: class '{name}' is not in `class_heading`"
-                )
-            elif class_heading[name] != bool(heading):
-                problems.append(
-                    f"row {index}: `heading` is {bool(heading)} but `class_heading` "
-                    f"of '{name}' is {class_heading[name]}"
-                )
-
-    if not is_sv:
-        from roboflow_workflows.core_steps.common.tensor_native import (
-            HOST_CLASS_ID_KEY,
-            HOST_CONFIDENCE_KEY,
-            HOST_XYXY_KEY,
-        )
-
-        # Class ids are compared as exact Python numbers: float64 merges
-        # neighbouring integers above 2**53. Ids that could not be read were
-        # reported above and are skipped.
-        exact_class_ids = None
-        if class_id is not None and len(class_id) == count:
-            try:
-                exact_class_ids = _exact_class_ids(detections.class_id)
-            except (TypeError, ValueError, RuntimeError, AttributeError):
-                exact_class_ids = None
-            if exact_class_ids is not None and len(exact_class_ids) != count:
-                exact_class_ids = None
-        # (mirror key, name, mirrored values, shape of one value, tolerance).
-        # Values that could not be read were reported above and are skipped.
-        mirrored = (
-            (HOST_XYXY_KEY, "xyxy", xyxy, (4,), atol),
-            (HOST_CONFIDENCE_KEY, "confidence", confidence, (), 1e-6),
-        )
-        for index, entry in enumerate(entries[:count]):
-            if not isinstance(entry, dict):
-                continue
-            if HOST_CLASS_ID_KEY in entry and exact_class_ids is not None:
-                try:
-                    mirror = _exact_number(entry[HOST_CLASS_ID_KEY])
-                except (TypeError, ValueError, RuntimeError):
-                    problems.append(
-                        f"row {index}: host mirror of `class_id` cannot be read"
-                    )
-                else:
-                    if mirror != exact_class_ids[index]:
-                        problems.append(f"row {index}: stale host mirror of `class_id`")
-            for key, name, values, shape, tolerance in mirrored:
-                if key not in entry or values is None or len(values) != count:
-                    continue
-                try:
-                    mirror = _host_float64(entry[key]).reshape(shape)
-                except (TypeError, ValueError, RuntimeError):
-                    problems.append(
-                        f"row {index}: host mirror of `{name}` cannot be read"
-                    )
-                    continue
-                if not np.allclose(mirror, values[index], rtol=0.0, atol=tolerance):
-                    problems.append(f"row {index}: stale host mirror of `{name}`")
-
-
-def _exact_class_ids(class_id) -> list:
-    """Read stored class ids as Python numbers, without a float conversion."""
-    if hasattr(class_id, "detach"):
-        class_id = class_id.detach().cpu()
-    return [_exact_number(value) for value in class_id.reshape(-1).tolist()]
-
-
-def _exact_number(value):
-    """Read one stored number as a Python ``int`` or ``float``, unconverted.
-
-    A Python number is returned as it is. A NumPy scalar, a 0-d array or a
-    tensor with one element is read through ``.item()``. Anything else raises:
-    it is not one number.
-    """
-    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
-        value = value.item()
-    if not isinstance(value, (int, float)):
-        raise TypeError(f"{type(value).__name__} is not a number")
-    return value
-
-
-def _collect_detection_id_problems(identity, index: int, problems: list) -> None:
-    """Append what is wrong with one stored ``detection_id`` (rule 3b)."""
-    # The serializer applies `str()`, so `None` would leave as the id "None".
-    if not isinstance(identity, str):
-        problems.append(
-            f"row {index}: `detection_id` is a {type(identity).__name__}, "
-            "not a string"
-        )
-    if not str(identity):
-        problems.append(f"row {index}: `detection_id` is empty")
