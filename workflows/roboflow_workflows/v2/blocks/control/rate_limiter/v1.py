@@ -155,16 +155,40 @@ class RateLimiterBlock(Block):
             clock_id, now = self._time_of(video_reference_image, field=reference)
             if scope == "global" and clock_id.startswith("video-time:"):
                 clock_id = "video-time:global"
-            last_pass = self._last_passes.get(lane)
-            if last_pass is not None:
-                _check_clock(last_pass[0], clock_id=clock_id, lane=lane)
-                if _within_cooldown(now - last_pass[1], cooldown_seconds):
-                    return Stop()
-            else:
-                _check_capacity(
-                    self, records=self._last_passes, lane=lane, limit=max_sources
-                )
-            self._last_passes[lane] = (clock_id, now)
+            decision = self._admit(
+                lane,
+                clock_id=clock_id,
+                now=now,
+                cooldown_seconds=cooldown_seconds,
+                max_sources=max_sources,
+                next_steps=next_steps,
+            )
+
+        return decision
+
+    def _admit(
+        self,
+        lane: Lane,
+        *,
+        clock_id: str,
+        now: Fraction,
+        cooldown_seconds: float,
+        max_sources: int,
+        next_steps: List[str],
+    ) -> Select:
+        # Called under the same lock as timestamp selection.
+        last_pass = self._last_passes.get(lane)
+        if last_pass is not None:
+            _check_clock(
+                last_pass[0], block_type=self.type, clock_id=clock_id, lane=lane
+            )
+            if _within_cooldown(now - last_pass[1], cooldown_seconds):
+                return Stop()
+        else:
+            _check_capacity(
+                self, records=self._last_passes, lane=lane, limit=max_sources
+            )
+        self._last_passes[lane] = (clock_id, now)
 
         return Select(next_steps)
 

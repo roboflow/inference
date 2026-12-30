@@ -49,6 +49,7 @@ from roboflow_workflows.v2.blocks.control import (
     HoldCapacityError,
     ObservationOrderError,
     RateLimiterBlock,
+    RateLimiterV2Block,
     SwitchCaseBlock,
 )
 from roboflow_workflows.v2.blocks.formatters import BLOCKS as FORMATTER_BLOCKS
@@ -425,6 +426,7 @@ def create_catalogue() -> Catalogue:
             ContrastEqualizationBlock,
             DeltaFilterBlock,
             RateLimiterBlock,
+            RateLimiterV2Block,
             SwitchCaseBlock,
             ContinueIfBlock,
             ContinueIfQueryBlock,
@@ -601,6 +603,7 @@ __all__ = [
     "QR_CODE_DETECTION_KIND",
     "RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND",
     "RateLimiterBlock",
+    "RateLimiterV2Block",
     "RelativeStaticCropBlock",
     "ResizeBlock",
     "RoboflowCustomMetadataBlock",

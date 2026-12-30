@@ -29,6 +29,7 @@
   "roboflow_core/contrast_equalization@v1": "v1:sha256:87121921cd75ab15489b60dd35e1cb525f0df89a0fa12c8f5f40ac0543c83c3a",
   "roboflow_core/delta_filter@v1": "v1:sha256:0b34e85584a074a5c60c2e37a6435deccb404a14160a9c7941e8e51163b31952",
   "roboflow_core/rate_limiter@v1": "v1:sha256:0eeb125ee791dbf0798ebdaea17f64df3f0e1c9be23d7f0d52b449b3a3113607",
+  "roboflow_core/rate_limiter@v2": "v1:sha256:98f413e88775ca6329d96a3bce57aaa3074e63c1399c9a42220d234329417b76",
   "roboflow_core/switch_case@v1": "v1:sha256:4e466273a31983e3c45f4415ee2174dd702d434928a3cb6ba392262ca8197bae",
   "roboflow_core/continue_if_boolean@v1": "v1:sha256:a97e9e171c8e5f1eb072145542c958dcdf162efc767d1ba3a180e9030e894f1c",
   "roboflow_core/continue_if@v1": "v1:sha256:ffa657bd244073714f231dde9ba996be9a69f92227869dd4cb4254aea52f68bf",

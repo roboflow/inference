@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Add `roboflow_core/rate_limiter@v2` to Workflows V2. Choose automatic,
+  observation, media or capture timing for shared or per-source cooldowns.
+  Existing `@v1` workflows retain their timing behavior.
 - Remove the retired V2 Llama Vision and Qwen 3.5 and 3.6 OpenRouter
   implementations. The default catalogue is unchanged. For direct imports,
   migrate to `roboflow_core/openrouter@v3` with the provider's `model_id`.

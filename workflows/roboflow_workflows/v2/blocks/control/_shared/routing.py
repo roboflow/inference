@@ -160,13 +160,12 @@ def _video_time_of(image: Optional[ImageData]) -> Optional[Tuple[str, Fraction]]
 
     return clock_id, seconds
 
-def _check_clock(last_clock_id: str, *, clock_id: str, lane: Lane) -> None:
+def _check_clock(last_clock_id: str, *, block_type: str, clock_id: str, lane: Lane) -> None:
     if clock_id != last_clock_id:
         raise ClockMismatchError(
-            f"roboflow_core/rate_limiter@v1: lane {lane!r} last passed on clock "
+            f"{block_type}: lane {lane!r} last passed on clock "
             f"{last_clock_id!r} and is now timed on {clock_id!r}; times of two "
-            "clocks cannot be compared. Give every call of a lane the same "
-            "video_reference_image (with a finite positive fps) or none."
+            "clocks cannot be compared. Use a consistent timeline for each lane."
         )
 
 def _check_capacity(

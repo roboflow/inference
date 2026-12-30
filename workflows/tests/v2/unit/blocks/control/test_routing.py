@@ -17,6 +17,7 @@ from roboflow_workflows.execution_engine.entities.base import VideoMetadata
 from roboflow_workflows.v2.blocks.control._shared.routing import ClockMismatchError, SourceCapacityError
 from roboflow_workflows.v2.blocks.control.delta_filter.v1 import DeltaFilterBlock
 from roboflow_workflows.v2.blocks.control.rate_limiter.v1 import RateLimiterBlock
+from roboflow_workflows.v2.blocks.control.rate_limiter.v2 import RateLimiterV2Block
 from roboflow_workflows.v2.blocks.control.switch_case.v1 import SwitchCaseBlock
 from roboflow_workflows.v2.data.batch import (
     SampleContext,
@@ -628,3 +629,87 @@ def test_concurrent_sources_each_get_exactly_one_pass_per_moment() -> None:
 
     assert sorted(results) == [False] * 4 + [True] * 4
     assert len(block._last_passes) == 4
+
+
+def _timed_pass(
+    block, *, observed, frame=0, recording=False, media=None, capture=None, clock="auto"
+):
+    image = _frame("cam", frame=frame)
+    image.video_metadata.comes_from_video_file = recording
+    temporal = TemporalContext(
+        observed_coverage=Timestamp(observed, Fraction(1, 1000), "engine"),
+        media_coverage=media,
+        capture_coverage=capture,
+    )
+    context = ExecutionContext(
+        step_path=("limit",),
+        block_type=block.type,
+        session_id="session",
+        indices=((0,),),
+        call_scope=_Scope(None, temporal, only_field="video_reference_image"),
+    )
+    with use_execution_context(context):
+        decision = block.run(
+            cooldown_seconds=1.0,
+            depends_on=None,
+            next_steps=NEXT,
+            video_reference_image=image,
+            scope="global",
+            max_sources=1,
+            clock=clock,
+        )
+
+    return not isinstance(decision, Stop)
+
+
+def test_auto_live_ignores_fps_and_restarted_frame_counter():
+    block = RateLimiterV2Block()
+    assert _timed_pass(block, observed=0, frame=100)
+    assert not _timed_pass(block, observed=999, frame=200)
+    assert _timed_pass(block, observed=1000, frame=0)
+
+
+def test_auto_recording_estimates_time_only_without_media_timestamps():
+    block = RateLimiterV2Block()
+    assert _timed_pass(block, observed=0, recording=True)
+    assert _timed_pass(block, observed=10, frame=10, recording=True)
+    with pytest.raises(ClockMismatchError, match="rate_limiter@v2"):
+        _timed_pass(
+            block, observed=20, recording=True, media=Timestamp(2, Fraction(1), "pts")
+        )
+
+
+@pytest.mark.parametrize(
+    "clock,expected",
+    [("auto", True), ("media", True), ("observation", False), ("capture", False)],
+)
+def test_selected_clock_uses_end_of_interval(clock, expected):
+    block = RateLimiterV2Block()
+    start = Timestamp(0, Fraction(1), "pts")
+    end = Timestamp(1, Fraction(1), "pts")
+    args = dict(recording=True, clock=clock, capture=Timestamp(4, Fraction(1), "utc"))
+    assert _timed_pass(block, observed=0, media=start, **args)
+    assert _timed_pass(block, observed=10, media=TimeSpan(start, end), **args) is expected
+
+
+@pytest.mark.parametrize("clock", ["media", "capture"])
+def test_missing_explicit_clock_does_not_consume_a_pass(clock):
+    block = RateLimiterV2Block()
+    with pytest.raises(ValueError, match=f"no {clock} timestamp"):
+        _timed_pass(block, observed=0, recording=True, clock=clock)
+    assert not block._last_passes
+
+
+def test_capture_respects_clock_identity_and_cooldown_after_rewind():
+    block = RateLimiterV2Block()
+
+    def allowed(seconds, clock_id="utc"):
+        capture = Timestamp(seconds, Fraction(1), clock_id)
+
+        return _timed_pass(block, observed=0, clock="capture", capture=capture)
+
+    assert allowed(10)
+    assert not allowed(9)
+    with pytest.raises(ClockMismatchError, match="capture:utc"):
+        allowed(11, clock_id="other")
+    assert allowed(11)

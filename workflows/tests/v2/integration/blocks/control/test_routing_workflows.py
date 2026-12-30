@@ -23,6 +23,7 @@ import torch
 from roboflow_workflows.execution_engine.entities.base import VideoMetadata
 from roboflow_workflows.v2.blocks.control.delta_filter.v1 import DeltaFilterBlock
 from roboflow_workflows.v2.blocks.control.rate_limiter.v1 import RateLimiterBlock
+from roboflow_workflows.v2.blocks.control.rate_limiter.v2 import RateLimiterV2Block
 from roboflow_workflows.v2.blocks.control.switch_case.v1 import SwitchCaseBlock
 from roboflow_workflows.v2.blocks.formatters import BLOCKS as FORMATTER_BLOCKS
 from roboflow_workflows.v2.blocks.image import DynamicCropBlock
@@ -98,6 +99,7 @@ def _compile(definition: Dict[str, Any], *, mode: str = "run"):
             SwitchCaseBlock,
             DeltaFilterBlock,
             RateLimiterBlock,
+            RateLimiterV2Block,
             _Echo,
         ],
         kinds=NATIVE_KINDS,
@@ -469,8 +471,14 @@ def _stamped(seconds: Sequence[Tuple[str, float]]) -> InputValue:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_each_camera_has_its_own_cooldown_on_observed_time(mode: str) -> None:
-    plan = _compile(_throttled(scope="source"), mode=mode)
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_each_camera_has_its_own_cooldown_on_observed_time(
+    mode: str, version: str
+) -> None:
+    plan = _compile(
+        _throttled(type=f"roboflow_core/rate_limiter@{version}", scope="source"),
+        mode=mode,
+    )
     session = plan.create_session(
         {"models": {"cls": Classifier(), "detector": NmsDetector()}}
     )

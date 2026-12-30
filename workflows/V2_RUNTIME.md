@@ -190,6 +190,47 @@ Observers receive `on_alignment_lifecycle`. Inspect the operator, generation,
 leader, timestamp source, clock and reason to distinguish a camera returning
 from a clock change.
 
+## Limit how often downstream steps run
+
+Use `roboflow_core/rate_limiter@v2` to let the first item through and then
+wait for a cooldown. This example allows a notification once per minute
+per camera, including at the exact 60-second boundary.
+
+```json
+{
+  "type": "roboflow_core/rate_limiter@v2",
+  "name": "limit_notifications",
+  "depends_on": "$steps.model.predictions",
+  "video_reference_image": "$inputs.image",
+  "next_steps": ["$steps.notification"],
+  "scope": "source",
+  "cooldown_seconds": 60,
+  "clock": "auto"
+}
+```
+
+The reference frame supplies the source and timing context. If omitted,
+the limiter uses `depends_on`. When that value is a prediction, pass the
+original frame as the reference so auto can identify a recording.
+
+| Clock | Time used |
+|---|---|
+| `auto` (default) | For a frame marked as a video file, prefer media time, then frame number divided by positive FPS. Otherwise use observation time. |
+| `observation` | When the engine observed the input. Without timing context, the first call in the run sets the time for that run. |
+| `media` | Source timestamp on the media timeline. |
+| `capture` | Source timestamp of physical capture. |
+
+For an interval, the limiter uses its end. Explicit media and capture clocks
+require actual timestamps. Streamvision currently supplies observation time
+and frame metadata, so use `auto` for its files and live streams.
+
+The default `global` scope shares one cooldown. Each lane needs a consistent
+clock ID and timing method. Different files with estimated times have separate
+timelines. Use `source` for those files or `observation` for a shared limit.
+Missing required timestamps and incompatible clocks fail before consuming
+a pass. A backward timestamp stays blocked until the last pass plus the
+cooldown. A live frame counter restarting does not affect observation time.
+
 ## Choose failure handling
 
 By default a block exception ends execution. To keep independent work running

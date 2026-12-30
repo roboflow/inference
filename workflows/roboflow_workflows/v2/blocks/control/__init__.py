@@ -11,6 +11,7 @@ from roboflow_workflows.v2.blocks.control.continue_if_boolean.v1 import Continue
 from roboflow_workflows.v2.blocks.control.continue_if.v1 import ContinueIfQueryBlock, HoldCapacityError, ObservationOrderError
 from roboflow_workflows.v2.blocks.control.delta_filter.v1 import DeltaFilterBlock
 from roboflow_workflows.v2.blocks.control.rate_limiter.v1 import RateLimiterBlock
+from roboflow_workflows.v2.blocks.control.rate_limiter.v2 import RateLimiterV2Block
 from roboflow_workflows.v2.blocks.control.switch_case.v1 import SwitchCaseBlock
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "ContinueIfQueryBlock",
     "DeltaFilterBlock",
     "RateLimiterBlock",
+    "RateLimiterV2Block",
     "SwitchCaseBlock",
     "HoldCapacityError",
     "ObservationOrderError",
