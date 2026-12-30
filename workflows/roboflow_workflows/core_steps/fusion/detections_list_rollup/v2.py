@@ -28,6 +28,7 @@ from roboflow_workflows.execution_engine.constants import (
     PARENT_DIMENSIONS_KEY,
     PARENT_ID_KEY,
     PREDICTION_TYPE_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
     ROOT_PARENT_DIMENSIONS_KEY,
     ROOT_PARENT_ID_KEY,
 )
@@ -1125,9 +1126,14 @@ def roll_up_oriented_predictions(
     and inference id of a group are those of its first member; other columns
     of the child rows are not carried over.
 
-    The header of the result describes the parent image: the frame of the
-    first child moved to its root image, with the dimensions of the parent
-    image and the union of the class tables of the children.
+    The header of the result describes the image the parent prediction was
+    made on, because the moved boxes are stated in that image. It holds the
+    union of the class tables of the children. Its frame is that of the first
+    child moved to its root image, with the dimensions of the parent image.
+    When the parent prediction was made on a crop (``_frame_of_parent_on_crop``),
+    the frame of the first child is moved into that crop instead and gets the
+    frame values the parent prediction states (``_header_on_parent_crop``). The
+    result then keeps the place of the crop in the image and its source mapping.
 
     Args:
         parent_prediction: Detections whose boxes are the crops.
@@ -1167,6 +1173,7 @@ def roll_up_oriented_predictions(
             [(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)]
         )
 
+    parent_frame = _frame_of_parent_on_crop(parent_prediction)
     first_header = None
     class_heading = {}
     class_rows = {}
@@ -1183,10 +1190,16 @@ def roll_up_oriented_predictions(
             )
         # A normalised copy: every row states its type and inference id.
         child = native_obb_to_sv(child)
-        if first_header is None:
+        if first_header is None and parent_frame is None:
             # The frame of the first child, moved to its root image by the
             # shared helper (parent ids, source mapping).
             first_header = sv_detections_to_root_coordinates(child[:0]).metadata
+        elif first_header is None:
+            # The parent prediction was made on a crop. The boxes are moved
+            # into that crop, and so is the frame of the first child.
+            first_header = _header_on_parent_crop(
+                child, _crop_origin(child, crop_bbox), parent_frame
+            )
         for name, heading in child.metadata["class_heading"].items():
             if class_heading.setdefault(name, heading) != heading:
                 raise RuntimeInputError(
@@ -1253,14 +1266,15 @@ def roll_up_oriented_predictions(
             ),
         },
     )
-    # The frame of the first child on the canvas of the parent image.
     header = {**first_header, "class_heading": class_heading}
-    for key in (
-        IMAGE_DIMENSIONS_KEY,
-        PARENT_DIMENSIONS_KEY,
-        ROOT_PARENT_DIMENSIONS_KEY,
-    ):
-        header[key] = [int(value) for value in parent_image_shape]
+    if parent_frame is None:
+        # The frame of the first child on the canvas of the parent image.
+        for key in (
+            IMAGE_DIMENSIONS_KEY,
+            PARENT_DIMENSIONS_KEY,
+            ROOT_PARENT_DIMENSIONS_KEY,
+        ):
+            header[key] = [int(value) for value in parent_image_shape]
     # The header owns the image frame: its values become the frame columns.
     result = native_obb_in_frame(result, header)
     return result, crop_zones
@@ -1278,7 +1292,7 @@ def _crop_origin(child: sv.Detections, crop_bbox: np.ndarray) -> Tuple[float, fl
     A child that records no position gets the one Dynamic Crop cuts for its
     parent box: the top-left corner rounded to whole pixels, and not left of
     or above the image. A header whose parent is its root image (for example
-    a Roll-Up output, which is moved to the root) records no crop origin, so
+    a Roll-Up output for crops of the root image) records no crop origin, so
     the parent box gives it.
 
     Args:
@@ -1294,6 +1308,87 @@ def _crop_origin(child: sv.Detections, crop_bbox: np.ndarray) -> Tuple[float, fl
     ):
         recorded = np.clip(np.round(crop_bbox[:2]), 0, None)
     return float(recorded[0]), float(recorded[1])
+
+
+# The values that state the image frame of a prediction.
+_PARENT_FRAME_KEYS = (
+    IMAGE_DIMENSIONS_KEY,
+    PARENT_ID_KEY,
+    PARENT_COORDINATES_KEY,
+    PARENT_DIMENSIONS_KEY,
+    ROOT_PARENT_ID_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
+)
+
+
+def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]:
+    """Read the image frame of the parent prediction when its image is a crop.
+
+    The parent boxes, and so the boxes Roll-Up moves into them, are stated in
+    the image the parent prediction was made on. When that image is a crop of
+    another image, the result must describe the crop: its size, its parents
+    and its offset in the root image. A crop is recognised by a non-zero
+    ``root_parent_coordinates``.
+
+    A value is read from the header, or from the first row when the header
+    lacks it: oriented detections keep the frame in the header, other
+    detections in their rows.
+
+    Args:
+        parent_prediction: Detections whose boxes are the crops.
+
+    Returns:
+        The values of ``_PARENT_FRAME_KEYS``, or ``None`` when the prediction
+        does not state all of them or its image has no offset in its root
+        image. For ``None`` the header is built as for crops of the root image.
+    """
+    frame = {}
+    for key in _PARENT_FRAME_KEYS:
+        value = parent_prediction.metadata.get(key)
+        if value is None:
+            column = parent_prediction.data.get(key)
+            if column is None or len(column) == 0:
+                return None
+            value = column[0]
+        frame[key] = (
+            str(value)
+            if key in (PARENT_ID_KEY, ROOT_PARENT_ID_KEY)
+            else np.asarray(value).tolist()
+        )
+    if not any(frame[ROOT_PARENT_COORDINATES_KEY]):
+        return None
+    return frame
+
+
+def _header_on_parent_crop(
+    child: sv.Detections, origin: Tuple[float, float], parent_frame: dict
+) -> dict:
+    """Give the header of a child moved into the crop of the parent prediction.
+
+    The boxes of the child move by ``origin``, the place of its crop in the
+    crop of the parent, so its source mapping (``perspective_transform``) must
+    move by the same offset. ``sv_detections_to_root_coordinates`` moves a
+    header by the offset it records to its root image; here it gets the crop of
+    the parent as that image. The frame values are then the ones the parent
+    prediction states.
+
+    Args:
+        child: Oriented detections of one crop, normalised by ``native_obb_to_sv``.
+        origin: ``(x, y)`` of that crop in the crop of the parent (``_crop_origin``).
+        parent_frame: Frame of the crop of the parent, from
+            ``_frame_of_parent_on_crop``.
+
+    Returns:
+        A new header; ``child`` is not modified.
+    """
+    local = child[:0]
+    local.metadata = {
+        **child.metadata,
+        ROOT_PARENT_COORDINATES_KEY: list(origin),
+        ROOT_PARENT_DIMENSIONS_KEY: parent_frame[IMAGE_DIMENSIONS_KEY],
+    }
+    return {**sv_detections_to_root_coordinates(local).metadata, **parent_frame}
 
 
 def _group_overlapping_oriented_boxes(

@@ -1,12 +1,18 @@
 """Detections List Roll-Up v2: upright input as v1, oriented boxes rolled up as oriented."""
 
+import json
+
 import numpy as np
 import pytest
 import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.oriented import (
+    deserialize_native_obb,
     native_corners,
+    native_obb_to_sv,
+    serialise_native_obb,
 )
+from roboflow_workflows.core_steps.common.utils import sv_detections_to_root_coordinates
 from roboflow_workflows.errors import RuntimeInputError
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (
@@ -36,6 +42,7 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     output_kinds,
     quadrilateral,
     reference_image,
+    response,
     run_workflow,
     serialized_boxes,
     serialized_rows,
@@ -378,6 +385,221 @@ def test_output_carries_the_source_mapping_of_the_parent_image() -> None:
         "original_image": {"height": 2 * HEIGHT, "width": 2 * WIDTH},
         "perspective_transform": [0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0],
     }
+
+
+# Finding R19: crops inside a crop. The parent prediction was made on a crop of
+# the image and its boxes were cropped again. The rolled-up boxes are stated in
+# that first crop, so the output must describe that crop: its size, its parents
+# and its place in the image. Before, the header described the whole image, and
+# (80, 80) of the crop was read as (80, 80) of the image.
+
+# A 200 x 200 px crop at (100, 50) of the image and a 100 x 100 px crop at
+# (30, 30) of that crop. A 20 x 10 px box at (50, 50) of the inner crop is at
+# (80, 80) of the outer crop and at (180, 130) of the image.
+INNER_ZONE = box(80.0, 80.0, 100.0, 100.0, 0.0, detection_id="inner")
+IN_INNER_CROP = box(50.0, 50.0, 20.0, 10.0, 30.0, detection_id="found")
+PARENT_KINDS = pytest.mark.parametrize("parent_kind", ["oriented", "upright"])
+
+
+def _outer_crop(reference=REFERENCE):
+    return crop_of(reference, 100, 50, 200, 200)
+
+
+def _inner_crop(reference=REFERENCE):
+    return crop_of(_outer_crop(reference), 30, 30, 100, 100)
+
+
+def _parent_on(image, parent_kind: str):
+    """Build the prediction whose box at (30, 30)-(130, 130) is the inner crop."""
+    if parent_kind == "oriented":
+        return oriented(INNER_ZONE, image=image)
+    return carrier(upright([[30, 30, 130, 130]], image=image))
+
+
+def _in_root_image(detections):
+    """Move an oriented prediction to its root image, as the JSON output does."""
+    return sv_detections_to_root_coordinates(native_obb_to_sv(detections))
+
+
+@PARENT_KINDS
+def test_box_of_a_crop_inside_a_crop_is_stated_in_the_crop_of_the_parent(
+    parent_kind,
+) -> None:
+    # given
+    parent = _parent_on(_outer_crop(), parent_kind)
+    child = oriented(IN_INNER_CROP, image=_inner_crop())
+
+    # when
+    rolled_up = _rolled_up([child], parent=parent)
+
+    # then: the box is at (80, 80) of the outer crop
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[80.0, 80.0, 20.0, 10.0, 30.0]], atol=1e-9
+    )
+    # and the header is the frame of the parent prediction: the outer crop,
+    # 200 x 200 px at (100, 50) of the 400 x 300 px image
+    header = header_of(rolled_up)
+    assert header["image_dimensions"] == [200, 200]
+    assert (header["parent_id"], header["root_parent_id"]) == ("crop-100-50", "image")
+    assert header["parent_coordinates"] == [100, 50]
+    assert header["parent_dimensions"] == [HEIGHT, WIDTH]
+    assert header["root_parent_coordinates"] == [100, 50]
+    assert header["root_parent_dimensions"] == [HEIGHT, WIDTH]
+    assert header["class_heading"] == CLASS_HEADING
+    assert source_mapping(rolled_up) == source_mapping(oriented(image=_outer_crop()))
+    assert source_mapping(rolled_up) == {
+        "image": {"height": 200, "width": 200},
+        "original_image": {"height": HEIGHT, "width": WIDTH},
+        "perspective_transform": [1.0, 0.0, -100.0, 0.0, 1.0, -50.0, 0.0, 0.0, 1.0],
+    }
+
+
+@PARENT_KINDS
+def test_box_of_a_crop_inside_a_crop_is_at_its_place_in_the_image(parent_kind) -> None:
+    # given
+    parent = _parent_on(_outer_crop(), parent_kind)
+    child = oriented(IN_INNER_CROP, image=_inner_crop())
+
+    # when: the output is moved to the image, as a JSON output in parent
+    # coordinates is
+    in_image = _in_root_image(_rolled_up([child], parent=parent))
+
+    # then: (180, 130) of the image, not (80, 80)
+    np.testing.assert_allclose(
+        serialized_boxes(in_image), [[180.0, 130.0, 20.0, 10.0, 30.0]], atol=1e-9
+    )
+    assert source_mapping(in_image) == source_mapping(oriented(image=REFERENCE))
+    assert in_image.metadata["image_dimensions"] == [HEIGHT, WIDTH]
+    assert in_image.metadata["parent_id"] == "image"
+
+
+@PARENT_KINDS
+def test_crop_inside_a_crop_keeps_the_source_mapping_of_the_parent_crop(
+    parent_kind,
+) -> None:
+    # given: the image is a half-size copy of an 800 x 600 px source
+    reference = downscaled_reference_image()
+    parent = _parent_on(_outer_crop(reference), parent_kind)
+    child = oriented(IN_INNER_CROP, image=_inner_crop(reference))
+    assert source_mapping(child)["perspective_transform"] == pytest.approx(
+        [0.5, 0.0, -130.0, 0.0, 0.5, -80.0, 0.0, 0.0, 1.0]
+    )
+
+    # when
+    rolled_up = _rolled_up([child], parent=parent)
+
+    # then: the mapping of a prediction made on the outer crop itself
+    expected = source_mapping(oriented(image=_outer_crop(reference)))
+    assert source_mapping(rolled_up)["perspective_transform"] == pytest.approx(
+        [0.5, 0.0, -100.0, 0.0, 0.5, -50.0, 0.0, 0.0, 1.0]
+    )
+    assert source_mapping(rolled_up)["perspective_transform"] == pytest.approx(
+        expected["perspective_transform"]
+    )
+    assert source_mapping(rolled_up)["image"] == {"height": 200, "width": 200}
+    assert source_mapping(rolled_up)["original_image"] == expected["original_image"]
+    assert expected["original_image"] == {"height": 2 * HEIGHT, "width": 2 * WIDTH}
+
+
+def test_crops_inside_a_crop_take_the_header_from_a_crop_without_boxes() -> None:
+    # given: two inner crops of the outer crop, at (30, 30) and at (40, 30).
+    # The first holds nothing; the second sees the box 10 px further left.
+    outer = _outer_crop()
+    parent = carrier(upright([[30, 30, 130, 130], [40, 30, 140, 130]], image=outer))
+    children = [
+        oriented(image=crop_of(outer, 30, 30, 100, 100)),
+        oriented(
+            box(40.0, 50.0, 20.0, 10.0, 30.0), image=crop_of(outer, 40, 30, 100, 100)
+        ),
+    ]
+
+    # when
+    rolled_up = _rolled_up(children, parent=parent)
+
+    # then: the header comes from the first crop, which holds no box
+    np.testing.assert_allclose(
+        serialized_boxes(rolled_up), [[80.0, 80.0, 20.0, 10.0, 30.0]], atol=1e-9
+    )
+    assert source_mapping(rolled_up) == source_mapping(oriented(image=outer))
+    np.testing.assert_allclose(
+        serialized_boxes(_in_root_image(rolled_up)),
+        [[180.0, 130.0, 20.0, 10.0, 30.0]],
+        atol=1e-9,
+    )
+
+
+@PARENT_KINDS
+def test_rolled_up_box_of_a_crop_inside_a_crop_survives_workflow_json(
+    parent_kind,
+) -> None:
+    # given
+    parent = _parent_on(_outer_crop(), parent_kind)
+    child = oriented(IN_INNER_CROP, image=_inner_crop())
+    rolled_up = _rolled_up([child], parent=parent)
+
+    # when: the output is written as Workflow JSON and read back
+    saved = json.loads(json.dumps(serialise_native_obb(rolled_up)))
+    replayed = deserialize_native_obb("predictions", saved)
+
+    # then: the box and the mapping of its crop to the image come back
+    assert_native_invariants(replayed)
+    np.testing.assert_allclose(
+        serialized_boxes(replayed), [[80.0, 80.0, 20.0, 10.0, 30.0]], atol=1e-9
+    )
+    assert source_mapping(replayed) == source_mapping(rolled_up)
+    # and that mapping puts (80, 80) of the crop at (180, 130) of the image
+    to_crop = np.asarray(saved["perspective_transform"]).reshape(3, 3)
+    centre = np.linalg.solve(to_crop, [80.0, 80.0, 1.0])
+    np.testing.assert_allclose(centre[:2] / centre[2], [180.0, 130.0], atol=1e-9)
+    assert saved["original_image"] == {"height": HEIGHT, "width": WIDTH}
+
+
+@PARENT_KINDS
+def test_parent_prediction_of_the_whole_image_gives_the_header_of_before(
+    parent_kind,
+) -> None:
+    # given: one crop of the image. The parent prediction was made on the
+    # image itself and states its frame; `_parent` states the image size only.
+    def children():
+        return [oriented(IN_LEFT, image=LEFT)]
+
+    if parent_kind == "oriented":
+        parent = oriented(box(200.0, 150.0, 200.0, 200.0, 0.0), image=REFERENCE)
+    else:
+        parent = carrier(upright([[100, 50, 300, 250]], image=REFERENCE))
+
+    size_only = _parent([[100, 50, 300, 250]])
+
+    # when
+    with fixed_uuids():
+        expected = _rolled_up(children(), parent=size_only)
+    with fixed_uuids():
+        rolled_up = _rolled_up(children(), parent=parent)
+
+    # then: nothing changes for crops of the image itself
+    assert_identical(rolled_up, expected)
+    assert header_of(rolled_up)["image_dimensions"] == [HEIGHT, WIDTH]
+    assert header_of(rolled_up)["parent_id"] == "image"
+
+
+def test_parent_crop_at_the_image_origin_gives_the_header_of_before() -> None:
+    # given: the parent prediction was made on a crop that starts at (0, 0) of
+    # the image. Coordinates of that crop are coordinates of the image.
+    at_origin = crop_of(REFERENCE, 0, 0, 200, 200)
+    parent = _parent_on(at_origin, "oriented")
+    child = oriented(IN_INNER_CROP, image=crop_of(at_origin, 30, 30, 100, 100))
+
+    # when
+    rolled_up = _rolled_up([child], parent=parent)
+
+    # then: the box is at (80, 80) of the image, and the header describes the
+    # image, as for crops of the image itself
+    for detections in (rolled_up, _in_root_image(rolled_up)):
+        np.testing.assert_allclose(
+            serialized_boxes(detections), [[80.0, 80.0, 20.0, 10.0, 30.0]], atol=1e-9
+        )
+        assert source_mapping(detections) == source_mapping(oriented(image=REFERENCE))
+    assert header_of(rolled_up)["parent_id"] == "image"
 
 
 @pytest.mark.parametrize(
@@ -999,6 +1221,270 @@ def test_object_in_a_crop_of_a_crop_is_rolled_up_twice_into_the_image() -> None:
     # then
     (row,) = result["result"]["predictions"]
     assert row["obb"] == pytest.approx([160.0, 130.0, 20.0, 10.0, np.radians(30)])
+
+
+# Finding R19 through the Execution Engine: one Roll-Up on crops of a crop.
+
+
+def _model_step(name: str, images: str) -> dict:
+    return {
+        "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+        "name": name,
+        "images": images,
+        "model_id": f"{name}/1",
+    }
+
+
+CROP_INSIDE_A_CROP_WORKFLOW = {
+    "version": "1.0",
+    "inputs": [{"type": "WorkflowImage", "name": "image"}],
+    "steps": [
+        _model_step("outer", "$inputs.image"),
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "outer_crop",
+            "images": "$inputs.image",
+            "predictions": "$steps.outer.predictions",
+        },
+        _model_step("inner", "$steps.outer_crop.crops"),
+        {
+            "type": "roboflow_core/dynamic_crop@v1",
+            "name": "inner_crop",
+            "images": "$steps.outer_crop.crops",
+            "predictions": "$steps.inner.predictions",
+        },
+        _model_step("model", "$steps.inner_crop.crops"),
+        {
+            "type": "roboflow_core/dimension_collapse@v1",
+            "name": "collapse",
+            "data": "$steps.model.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_list_rollup@v2",
+            "name": "rollup",
+            "parent_detection": "$steps.inner.predictions",
+            "child_detections": "$steps.collapse.output",
+        },
+        # The rolled-up boxes and the parent boxes are boxes of one image.
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combine",
+            "prediction_one": "$steps.rollup.rolled_up_detections",
+            "prediction_two": "$steps.inner.predictions",
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": f"{name}_{coordinates_system}",
+            "selector": selector,
+            "coordinates_system": coordinates_system,
+        }
+        for name, selector in (
+            ("rolled_up", "$steps.rollup.rolled_up_detections"),
+            ("inner", "$steps.inner.predictions"),
+            ("combined", "$steps.combine.predictions"),
+        )
+        for coordinates_system in ("own", "parent")
+    ],
+}
+
+
+def _run_crop_inside_a_crop_workflow() -> dict:
+    """Run a Roll-Up on the crops of a crop.
+
+    The first model finds a 200 x 200 px box, cut at (100, 50) of the image.
+    The second model finds a 100 x 100 px box, cut at (30, 30) of that crop.
+    The third model finds a 20 x 10 px box at (50, 50) of the inner crop: that
+    is (80, 80) of the outer crop and (180, 130) of the image.
+
+    Returns:
+        The outputs of the one outer crop, by output name.
+    """
+    answers = {
+        (WIDTH, HEIGHT): box(200.0, 150.0, 200.0, 200.0, 0.0, detection_id="outer"),
+        (200, 200): INNER_ZONE,
+        (100, 100): IN_INNER_CROP,
+    }
+    (result,) = run_workflow(
+        CROP_INSIDE_A_CROP_WORKFLOW,
+        {"image": [np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)]},
+        FixtureModelManager(lambda width, height, index: [answers[(width, height)]]),
+    )
+    assert all(len(per_outer_crop) == 1 for per_outer_crop in result.values())
+    return {name: per_outer_crop[0] for name, per_outer_crop in result.items()}
+
+
+def _frame_in_json(payload: dict) -> dict:
+    return {
+        key: payload.get(key)
+        for key in ("image", "original_image", "perspective_transform")
+    }
+
+
+def test_workflow_states_a_box_of_a_crop_inside_a_crop_in_the_outer_crop() -> None:
+    # when
+    result = _run_crop_inside_a_crop_workflow()
+
+    # then: in its own coordinates the box is at (80, 80) of the outer crop,
+    # and the JSON describes that crop, as the JSON of the parent boxes does
+    own = result["rolled_up_own"]
+    (row,) = own["predictions"]
+    assert row["obb"] == pytest.approx([80.0, 80.0, 20.0, 10.0, np.radians(30)])
+    assert _frame_in_json(own) == _frame_in_json(result["inner_own"])
+    assert _frame_in_json(own) == {
+        "image": {"height": 200, "width": 200},
+        "original_image": {"height": HEIGHT, "width": WIDTH},
+        "perspective_transform": [1.0, 0.0, -100.0, 0.0, 1.0, -50.0, 0.0, 0.0, 1.0],
+    }
+    assert row["parent_id"] == result["inner_own"]["predictions"][0]["parent_id"]
+
+
+def test_workflow_states_a_box_of_a_crop_inside_a_crop_in_the_image() -> None:
+    # when
+    result = _run_crop_inside_a_crop_workflow()
+
+    # then: in parent coordinates the box is at (180, 130) of the image
+    in_image = result["rolled_up_parent"]
+    (row,) = in_image["predictions"]
+    assert row["obb"] == pytest.approx([180.0, 130.0, 20.0, 10.0, np.radians(30)])
+    assert _frame_in_json(in_image) == _frame_in_json(result["inner_parent"])
+    assert _frame_in_json(in_image) == {
+        "image": {"height": HEIGHT, "width": WIDTH},
+        "original_image": None,
+        "perspective_transform": None,
+    }
+    assert row["parent_id"] == result["inner_parent"]["predictions"][0]["parent_id"]
+
+
+def test_workflow_combines_rolled_up_boxes_with_the_boxes_of_their_parent() -> None:
+    # when: Detections Combine v1 joins the rolled-up box and the parent box.
+    # It refuses predictions of two different image frames.
+    result = _run_crop_inside_a_crop_workflow()
+
+    # then: both are boxes of the outer crop ...
+    own, in_image = result["combined_own"], result["combined_parent"]
+    assert _frame_in_json(own) == _frame_in_json(result["inner_own"])
+    assert [row["obb"][:4] for row in own["predictions"]] == [
+        pytest.approx([80.0, 80.0, 20.0, 10.0]),
+        pytest.approx([80.0, 80.0, 100.0, 100.0]),
+    ]
+    # ... and both move to the image by the offset of that crop
+    assert _frame_in_json(in_image) == _frame_in_json(result["inner_parent"])
+    assert [row["obb"][:4] for row in in_image["predictions"]] == [
+        pytest.approx([180.0, 130.0, 20.0, 10.0]),
+        pytest.approx([180.0, 130.0, 100.0, 100.0]),
+    ]
+
+
+KEEP_ALL = [
+    {
+        "type": "DetectionsFilter",
+        "filter_operation": {
+            "type": "StatementGroup",
+            "statements": [
+                {
+                    "type": "BinaryStatement",
+                    "left_operand": {
+                        "type": "DynamicOperand",
+                        "operations": [
+                            {
+                                "type": "ExtractDetectionProperty",
+                                "property_name": "confidence",
+                            }
+                        ],
+                    },
+                    "comparator": {"type": "(Number) >="},
+                    "right_operand": {"type": "StaticOperand", "value": 0.0},
+                }
+            ],
+        },
+    }
+]
+# Two Workflow inputs of oriented detections of one image, each behind a
+# Detections Filter that keeps every row (Detections Consensus v1 takes
+# oriented detections from a step), and a vote that needs both.
+TWO_DETECTORS_WORKFLOW = {
+    "version": "1.0",
+    "inputs": [
+        {"type": "WorkflowBatchInput", "name": name, "kind": [ORIENTED_KIND]}
+        for name in ("a", "b")
+    ],
+    "steps": [
+        *(
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": f"keep_{name}",
+                "predictions": f"$inputs.{name}",
+                "operations": KEEP_ALL,
+            }
+            for name in ("a", "b")
+        ),
+        {
+            "type": "roboflow_core/detections_consensus@v1",
+            "name": "vote",
+            "predictions_batches": [
+                "$steps.keep_a.predictions",
+                "$steps.keep_b.predictions",
+            ],
+            "required_votes": 2,
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "object_present",
+            "selector": "$steps.vote.object_present",
+        }
+    ],
+}
+
+
+def _as_input_of_the_whole_image(payload: dict) -> dict:
+    """State the lineage of the whole image in every row of Workflow JSON.
+
+    Workflow JSON of oriented detections holds no parent coordinates, and
+    Detections Consensus v1 builds its output rows from them.
+    """
+    whole_image = {"offset_x": 0, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
+    lineage = {
+        "parent_id": "image",
+        "parent_origin": whole_image,
+        "root_parent_id": "image",
+        "root_parent_origin": whole_image,
+    }
+    return {
+        **payload,
+        "predictions": [{**row, **lineage} for row in payload["predictions"]],
+    }
+
+
+@pytest.mark.parametrize(
+    "position,expected", [((180.0, 130.0), True), ((80.0, 80.0), False)]
+)
+def test_replayed_box_of_a_crop_inside_a_crop_matches_a_detector_at_its_place_only(
+    position, expected
+) -> None:
+    # given: the rolled-up box in image coordinates, saved as Workflow JSON,
+    # and a second detector that finds a 20 x 10 px box at `position`
+    saved = json.loads(
+        json.dumps(_run_crop_inside_a_crop_workflow()["rolled_up_parent"])
+    )
+    second = response([box(*position, 20.0, 10.0, 30.0, detection_id="second")])
+
+    # when: both go into a second workflow, and Detections Consensus v1 asks
+    # for two votes
+    (result,) = run_workflow(
+        TWO_DETECTORS_WORKFLOW,
+        {
+            "a": [_as_input_of_the_whole_image(saved)],
+            "b": [_as_input_of_the_whole_image(second)],
+        },
+    )
+
+    # then: the object is confirmed at (180, 130) of the image, where it is.
+    # Before, it was confirmed at (80, 80) and rejected at (180, 130).
+    assert result["object_present"] is expected
 
 
 # T5: manifest.
