@@ -2,7 +2,8 @@ import datetime
 import os
 import sqlite3
 from threading import Lock
-from typing import Dict, Optional, Union
+from typing import Dict, NamedTuple, Optional, Union
+from weakref import WeakValueDictionary
 
 import requests
 from cachetools import LRUCache
@@ -23,6 +24,12 @@ class WebRTCPlan(BaseModel):
     gpu: Optional[str] = None
     cpu_cores: Optional[int] = None
     ram_mb: Optional[int] = None
+
+
+class _GrantPlan(NamedTuple):
+    fetched_at: datetime.datetime
+    valid_until: datetime.datetime
+    flags: Dict[str, Union[str, bool]]
 
 
 class PlanDetails(SQLiteWrapper):
@@ -93,6 +100,10 @@ class PlanDetails(SQLiteWrapper):
         # plan snapshots by full grant digest, separate from persisted API keys.
         self._grant_plans = LRUCache(maxsize=64)
         self._grant_plans_lock = Lock()
+        self._grant_refresh_locks = WeakValueDictionary()
+        self._grant_ttl = datetime.timedelta(
+            seconds=min(api_plan_cache_ttl_seconds, 60)
+        )
         self._sqlite_cache_enabled = sqlite_cache_enabled
         if sqlite_cache_enabled:
             super().__init__(
@@ -144,9 +155,28 @@ class PlanDetails(SQLiteWrapper):
         Returns:
             The fetched plan, a previous plan on failure, or the initial defaults.
         """
+        if is_workflow_grant(api_key):
+            return self._grant_plan(api_key, date_time_now, force=True)
+        return self._refresh_plan(api_key, sqlite_connection)
+
+    def _grant_plan(self, api_key, now, *, force):
+        digest = sha256_hash(api_key, length=64)
+        # The watchdog and usage sender can refresh the same grant. Serialize
+        # only these callers. The lock disappears when its last waiter exits.
+        with self._grant_plans_lock:
+            lock = self._grant_refresh_locks.setdefault(digest, Lock())
+        with lock:
+            checked_at = now or datetime.datetime.now(tz=datetime.timezone.utc)
+            with self._grant_plans_lock:
+                cached = self._grant_plans.get(digest)
+            if not force and cached and checked_at <= cached.valid_until:
+                return cached.flags.copy()
+            return self._refresh_plan(api_key, None, checked_at=checked_at)
+
+    def _refresh_plan(self, api_key, sqlite_connection, *, checked_at=None):
         ssl_verify = ssl_verify_for_endpoint(self._api_plan_endpoint_url)
 
-        grant = is_workflow_grant(api_key)
+        grant = checked_at is not None
         api_key_hash = sha256_hash(api_key, length=64 if grant else -1)
         if not grant and api_key_hash in self.api_keys_plans:
             api_key_plan = self.api_keys_plans[api_key_hash]
@@ -223,23 +253,26 @@ class PlanDetails(SQLiteWrapper):
             )
 
         if grant:
-            checked_at = date_time_now or datetime.datetime.now(
-                tz=datetime.timezone.utc
-            )
             with self._grant_plans_lock:
+                if api_key_plan[self._ts_col_name] != self._ts_default:
+                    self._grant_plans[api_key_hash] = _GrantPlan(
+                        checked_at, checked_at + self._grant_ttl, api_key_plan.copy()
+                    )
+                    return api_key_plan
+
                 cached = self._grant_plans.get(api_key_hash)
-                if cached is not None and cached[0] > checked_at:
-                    return cached[1].copy()
-                if api_key_plan[self._ts_col_name] == self._ts_default:
-                    if cached is None:
-                        return api_key_plan
-                    # A 429 limits plan lookups. Reuse the last quota decision
-                    # for one TTL without changing the plan's original timestamp.
-                    api_key_plan = cached[1].copy()
-                    if not rate_limited:
-                        return api_key_plan
-                self._grant_plans[api_key_hash] = (checked_at, api_key_plan.copy())
-            return api_key_plan
+                # At most one extra interval from the successful lookup, even
+                # if every subsequent refresh is rate limited.
+                if cached and checked_at <= cached.fetched_at + 2 * self._grant_ttl:
+                    if rate_limited:
+                        self._grant_plans[api_key_hash] = cached._replace(
+                            valid_until=cached.fetched_at + 2 * self._grant_ttl
+                        )
+                    return cached.flags.copy()
+
+                self._grant_plans.pop(api_key_hash, None)
+                api_key_plan[self._over_quota_col_name] = True
+                return api_key_plan
 
         api_key_hash = api_key_plan[self._api_key_hash_col_name]
         self.api_keys_plans[api_key_hash] = api_key_plan
@@ -283,19 +316,10 @@ class PlanDetails(SQLiteWrapper):
                 self._over_quota_col_name: self._over_quota_default,
             }
 
+        if is_workflow_grant(api_key):
+            return self._grant_plan(api_key, date_time_now, force=False)
         if date_time_now is None:
             date_time_now = datetime.datetime.now(tz=datetime.timezone.utc)
-        if is_workflow_grant(api_key):
-            api_key_hash = sha256_hash(api_key, length=64)
-            with self._grant_plans_lock:
-                cached = self._grant_plans.get(api_key_hash)
-            if cached is not None:
-                checked_at, plan = cached
-                age = (date_time_now - checked_at).total_seconds()
-                if age <= self._cache_ttl_seconds:
-                    return plan.copy()
-            return self.refresh_api_key_plan_cache(api_key, date_time_now=date_time_now)
-
         api_key_hash = sha256_hash(api_key, length=-1)
         if api_key_hash not in self.api_keys_plans:
             api_key_plan = self.refresh_api_key_plan_cache(

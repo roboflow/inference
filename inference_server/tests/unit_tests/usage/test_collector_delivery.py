@@ -216,9 +216,9 @@ def test_workflow_grants_keep_retry_rows_separate_until_accepted(
             return mock.Mock(status_code=500)
         return mock.Mock(status_code=200)
 
+    record(collector, api_key="ordinary-key", frames=1)
     record(collector, api_key="wfgr_pending", frames=2)
     record(collector, api_key="wfgr_retry", frames=7, execution_duration=0.875)
-    record(collector, api_key="ordinary-key", frames=1)
     with mock.patch(POST, side_effect=post):
         collector.flush()
         if capacity is None:
@@ -229,6 +229,8 @@ def test_workflow_grants_keep_retry_rows_separate_until_accepted(
         record(collector, api_key="ordinary-key", frames=5)
         collector.flush()
 
+    # A backlog of grant retries must not jump ahead of the ordinary report.
+    assert attempts[0][0] == "Bearer ordinary-key"
     assert sorted(attempts) == [
         ("Bearer ordinary-key", 1),
         ("Bearer ordinary-key", 6),

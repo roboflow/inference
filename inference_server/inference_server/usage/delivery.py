@@ -361,7 +361,8 @@ def _zip_queued_payloads(
             delegated.extend(zip_usage_payloads([grants]))
         if keys:
             ordinary.append(keys)
-    return delegated + zip_usage_payloads(ordinary)
+    # Drain the coalesced ordinary batch before the individually retried windows.
+    return zip_usage_payloads(ordinary) + delegated
 
 
 class Delivery:

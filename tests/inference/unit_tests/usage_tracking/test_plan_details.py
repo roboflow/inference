@@ -82,6 +82,115 @@ def test_grant_plans_are_bounded_by_digest_and_never_reach_sqlite():
         conn.close()
 
 
+def test_grant_quota_cannot_be_extended_by_consecutive_rate_limits():
+    # The ordinary plan TTL may be a day. A stream needs a current decision.
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    key = "wfgr_session"
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    with requests_mock.Mocker() as api:
+        api.get(
+            PLAN_URL,
+            [
+                {"json": {"over_quota": False}},
+                {"status_code": 429},
+                {"status_code": 429},
+                {"json": {"over_quota": False}},
+            ],
+        )
+        for second, expected in [(0, False), (61, False), (122, True), (123, False)]:
+            plan = plans.get_api_key_plan(
+                key, date_time_now=now + datetime.timedelta(seconds=second)
+            )
+            assert plan["over_quota"] is expected
+        assert api.call_count == 4
+
+
+def test_concurrent_check_cannot_restore_an_old_grant_decision():
+    plans = PlanDetails(
+        PLAN_URL, "", sqlite_cache_enabled=False, api_plan_cache_ttl_seconds=60
+    )
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    first = Event()
+    second = Event()
+    release = Event()
+    key = "wfgr_stream"
+
+    def lookup(url, **kwargs):
+        if not first.is_set():
+            first.set()
+            release.wait(timeout=5)
+            response = mock.Mock(status_code=200)
+            response.json.return_value = {"over_quota": False}
+            return response
+        second.set()
+        return mock.Mock(status_code=403)
+
+    with mock.patch("requests.get", side_effect=lookup), ThreadPoolExecutor(2) as pool:
+        initial = pool.submit(plans.get_api_key_plan, key, date_time_now=now)
+        try:
+            assert first.wait(timeout=5)
+            newer = pool.submit(
+                plans.refresh_api_key_plan_cache,
+                key,
+                date_time_now=now + datetime.timedelta(seconds=1),
+            )
+            second.wait(timeout=0.25)
+        finally:
+            release.set()
+        initial.result(timeout=2)
+        assert newer.result(timeout=2)["over_quota"] is True
+        assert (
+            plans.get_api_key_plan(
+                key, date_time_now=now + datetime.timedelta(seconds=2)
+            )["over_quota"]
+            is True
+        )
+
+
+def test_a_sender_poll_cannot_mask_a_quota_denial_with_a_rate_limit():
+    plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
+    key = "wfgr_stream"
+    now = datetime.datetime.now(tz=datetime.timezone.utc)
+    with requests_mock.Mocker() as api:
+        api.get(PLAN_URL, json={"over_quota": False})
+        plans.get_api_key_plan(key, date_time_now=now)
+
+    started = Event()
+    release = Event()
+    sender_started = Event()
+
+    def lookup(url, **kwargs):
+        if started.is_set():
+            return mock.Mock(status_code=429)
+        started.set()
+        release.wait(timeout=5)
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"over_quota": True}
+        return response
+
+    def poll(second):
+        if second == 62:
+            sender_started.set()
+        return plans.get_api_key_plan(
+            key, date_time_now=now + datetime.timedelta(seconds=second)
+        )
+
+    with mock.patch("requests.get", side_effect=lookup) as get, ThreadPoolExecutor(
+        2
+    ) as pool:
+        watchdog = pool.submit(poll, 61)
+        try:
+            assert started.wait(timeout=5)
+            sender = pool.submit(poll, 62)
+            assert sender_started.wait(timeout=5)
+        finally:
+            release.set()
+        assert watchdog.result(timeout=2)["over_quota"] is True
+        assert sender.result(timeout=2)["over_quota"] is True
+        assert get.call_count == 1
+        assert poll(63)["over_quota"] is True
+
+
 def test_one_grant_lookup_does_not_block_another_or_mix_plans():
     plans = PlanDetails(PLAN_URL, "", sqlite_cache_enabled=False)
     started = Event()
