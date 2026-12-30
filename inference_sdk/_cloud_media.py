@@ -8,7 +8,11 @@ from aiortc import RTCConfiguration, RTCRtpSender
 from yarl import URL
 
 from inference_sdk._cloud_ice import _MediaPeer
-from inference_sdk.cloud_streaming import CloudStreamingError, _proxy_options
+from inference_sdk.cloud_streaming import (
+    CloudStreamingError,
+    _Disconnected,
+    _proxy_options,
+)
 
 
 async def _negotiate(peer: _MediaPeer, url: str) -> None:
@@ -21,7 +25,10 @@ async def _negotiate(peer: _MediaPeer, url: str) -> None:
             or target.username is not None
         ):
             raise ValueError
+    except (ValueError, TypeError):
+        raise CloudStreamingError("Invalid media grant URL") from None
 
+    try:
         async with asyncio.timeout(20):
             await peer.setLocalDescription(await peer.createOffer())
             async with aiohttp.request(
@@ -43,8 +50,10 @@ async def _negotiate(peer: _MediaPeer, url: str) -> None:
             await peer._answer(answer)
     except CloudStreamingError:
         raise
+    except (aiohttp.ClientError, OSError):
+        # Transport exceptions can contain the signed grant URL.
+        raise _Disconnected("Media negotiation interrupted") from None
     except Exception:
-        # Transport exceptions may include the signed publishing or playback URL.
         raise CloudStreamingError("Media negotiation failed") from None
 
 

@@ -1075,10 +1075,13 @@ class CloudStreamingSession:
                     try:
                         track = await media._play(peer, url)
                     except CloudStreamingError as exc:
-                        if exc.status_code not in (404, 409, 503) or attempt == 5:
+                        if exc.status_code in (404, 409, 503):
+                            if attempt == 5:
+                                raise
+                        elif not _transient(exc) or attempt >= 2:
                             raise
 
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(5 if exc.status_code == 429 else 2)
                         continue
 
                     await self._deliver_frames(track)

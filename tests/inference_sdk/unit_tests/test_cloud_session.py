@@ -670,3 +670,53 @@ async def test_incomplete_preview_response(client, missing):
             await session._video("preview")
     if missing == "whipUrl":
         client._stop_cloud_temporary_source_async.assert_awaited_once_with("owned")
+
+
+@pytest.mark.asyncio
+async def test_interrupted_playback_uses_fresh_peer_and_grant(client):
+    pytest.importorskip("aiortc")
+    import aiohttp
+    from aiortc.mediastreams import MediaStreamError
+
+    from inference_sdk import _cloud_media as media
+
+    session = client.stream("camera", workflow="detect")
+    client._get_cloud_video_job_async = AsyncMock(
+        return_value={"job": {"state": "running"}}
+    )
+    client._watch_cloud_video_job_async = AsyncMock(
+        side_effect=[{"whepUrl": f"https://relay.invalid/{n}"} for n in (1, 2)]
+    )
+    peers = [
+        Mock(
+            createOffer=AsyncMock(),
+            setLocalDescription=AsyncMock(),
+            close=AsyncMock(),
+            _answer=AsyncMock(),
+        )
+        for _ in range(2)
+    ]
+    peers[1].addTransceiver.return_value.receiver.track.recv = AsyncMock(
+        side_effect=MediaStreamError
+    )
+    response = AsyncMock()
+    response.__aenter__.return_value.status = 201
+    response.__aenter__.return_value.text.return_value = "answer"
+    sleep = asyncio.sleep
+
+    async def tick(seconds):
+        if seconds == 30:
+            await asyncio.Future()
+        await sleep(0)
+
+    with patch.object(media, "_peer", side_effect=peers), patch(
+        "aiohttp.request", side_effect=[aiohttp.ServerDisconnectedError(), response]
+    ) as send, patch("asyncio.sleep", tick):
+        await asyncio.wait_for(session._video("preview"), 2)
+    assert [str(c.args[1]) for c in send.call_args_list] == [
+        "https://relay.invalid/1",
+        "https://relay.invalid/2",
+    ]
+    peers[1]._answer.assert_awaited_once_with("answer")
+    for peer in peers:
+        peer.close.assert_awaited_once()
