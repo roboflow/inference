@@ -1089,10 +1089,10 @@ def test_dispatch_invalid_issuer_json_is_unavailable(client, dispatcher, monkeyp
     assert not serverless_auth._cache
 
 
-def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform):
+@pytest.mark.parametrize("included", [False, True])
+def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform, included):
     app = FastAPI()
-
-    router = APIRouter()
+    router = APIRouter() if included else app
 
     @router.post("/workflows/run")
     async def workflow():
@@ -1102,7 +1102,8 @@ def test_raw_image_route_does_not_decode_sdk_bytes(monkeypatch, platform):
     async def image(request: Request):
         return {"size": len(await request.body())}
 
-    app.include_router(router)
+    if included:
+        app.include_router(router)
     app.add_middleware(ServerlessAuthMiddleware)
     platform.answer = (200, _ok_payload())
 

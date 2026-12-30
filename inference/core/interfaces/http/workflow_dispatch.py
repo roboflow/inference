@@ -9,7 +9,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
-from fastapi import routing
 from starlette.datastructures import Headers, QueryParams
 from starlette.routing import Match
 
@@ -52,16 +51,15 @@ def inspect_dispatch_body(scope: Mapping[str, Any]) -> bool:
     # The SDK labels raw image bytes as JSON. Check the first matching route
     # so a more specific endpoint with the same number of segments still wins.
     if scope["path"].count("/") == 2:
-        routes = getattr(scope.get("app"), "routes", ())
-        # Newer FastAPI keeps included routers wrapped. Their effective route
-        # contexts expose the matched path, including any router prefix.
-        iter_routes = getattr(routing, "iter_route_contexts", iter)
-        for route in iter_routes(routes):
-            match, _ = route.matches(scope)
-            if match == Match.FULL:
-                return (
-                    getattr(route, "path_format", None) != "/{dataset_id}/{version_id}"
-                )
+        for route in getattr(scope.get("app"), "routes", ()):
+            # FastAPI 0.137+ keeps included routers wrapped. Match the effective
+            # paths, including router prefixes, in registration order.
+            contexts = getattr(route, "effective_route_contexts", None)
+            for candidate in contexts() if contexts else (route,):
+                match, _ = candidate.matches(scope)
+                if match == Match.FULL:
+                    path = getattr(candidate, "path_format", None)
+                    return path != "/{dataset_id}/{version_id}"
 
     return True
 
