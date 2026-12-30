@@ -22,7 +22,7 @@ import requests
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
-from inference.core.env import USE_INFERENCE_MODELS, WORKFLOWS_MAX_CONCURRENT_STEPS
+from inference.core.env import USE_INFERENCE_MODELS
 from inference.core.interfaces.workflows_models_provider import (
     ModelManagerModelsProvider,
 )
@@ -297,7 +297,9 @@ def _run_measurements(
             "workflows_core.api_key": OBB_API_KEY,
             "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
         },
-        max_concurrent_steps=WORKFLOWS_MAX_CONCURRENT_STEPS,
+        # Mask Area Measurement v2 writes into the shared model prediction
+        # (v2.py:208-210); the Detections Filter steps race with it above 1.
+        max_concurrent_steps=1,
     )
     try:
         # Serialized results: the assertions do not depend on the carrier type
@@ -357,6 +359,9 @@ def test_area_and_size_of_real_oriented_boxes_follow_their_own_sides(
     assert areas["task_type"] == "oriented-object-detection", "area: task type"
     model_rows = _by_class(result["predictions"])
     area_rows = _by_class(areas)
+    assert len(areas["predictions"]) == len(result["predictions"]["predictions"]), (
+        "area: one row per model detection"
+    )
     assert set(area_rows) == set(model_rows), "area: one row per model detection"
     for class_name, row in area_rows.items():
         assert row["obb"] == pytest.approx(model_rows[class_name]["obb"], abs=EXACT), (
