@@ -3083,3 +3083,73 @@ def test_model_monitoring_receives_model_type_and_inference_id(tensor):
             "model_id": "workspace/project/1",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "comparator, compared_with, kept",
+    [
+        ("==", ORIENTED, 2),
+        ("!=", ORIENTED, 0),
+        ("==", "object-detection", 0),
+    ],
+)
+def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
+    comparator, compared_with, kept
+):
+    # A known effect of decision D3b (2026-12-30), named in the CHANGELOG: the
+    # query language reads the `prediction_type` an oriented prediction now
+    # states. Before, the property had no value for an oriented prediction, so
+    # `== "oriented-object-detection"` kept no row and `!=` kept every row.
+    # The block follows the data representation of the test run: it reads the
+    # row column in NumPy mode and the header in tensor mode.
+    from roboflow_workflows.core_steps.transformations.detections_filter import v1
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+    predictions = _model_prediction()
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        predictions = native_obb_to_tensor(predictions)
+    before = serialise_native_obb(predictions)
+    manifest = v1.BlockManifest.model_validate(
+        {
+            "type": "roboflow_core/detections_filter@v1",
+            "name": "filter",
+            "predictions": "$steps.model.predictions",
+            "operations": [
+                {
+                    "type": "DetectionsFilter",
+                    "filter_operation": {
+                        "type": "StatementGroup",
+                        "statements": [
+                            {
+                                "type": "BinaryStatement",
+                                "left_operand": {
+                                    "type": "DynamicOperand",
+                                    "operations": [
+                                        {
+                                            "type": "ExtractDetectionProperty",
+                                            "property_name": "prediction_type",
+                                        }
+                                    ],
+                                },
+                                "comparator": {"type": comparator},
+                                "right_operand": {
+                                    "type": "StaticOperand",
+                                    "value": compared_with,
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+
+    [result] = v1.DetectionsFilterBlockV1().run(
+        predictions=[predictions],
+        operations=manifest.operations,
+        operations_parameters={},
+    )
+
+    assert len(result["predictions"]) == kept
+    assert len(serialise_native_obb(result["predictions"])["predictions"]) == kept
+    assert serialise_native_obb(predictions) == before

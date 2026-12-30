@@ -890,6 +890,9 @@ def _detections_list_rollup() -> dict:
         "rolled_up_detections"
     ]
     moved = np.round(native_corners(output) - native_corners(child), 3)
+    # Where blocks read the type: the row column in NumPy mode, the header in
+    # tensor mode.
+    stated = _stated_prediction_types(output)
     return {
         "xyxy": (
             "moved by the crop origin"
@@ -899,6 +902,7 @@ def _detections_list_rollup() -> dict:
         "corners": (
             "not moved" if not moved.any() else f"moved by {moved[0, 0].tolist()}"
         ),
+        "stated prediction type": stated["header"] if TENSOR else stated["rows"],
         "output": _classify(output, child),
     }
 
@@ -1320,6 +1324,14 @@ CASES = {
         {
             "xyxy": "moved by the crop origin",
             "corners": "not moved",
+            # A known effect of decision D3b (2026-12-30), named in the
+            # CHANGELOG. The oriented child now states a prediction type, and
+            # Roll-Up v1 writes `instance-segmentation` for every child that
+            # states one (an `object-detection` child as well). Before, the
+            # output stated no type. Its one row, or its header in tensor mode:
+            "stated prediction type": (
+                "instance-segmentation" if TENSOR else ["instance-segmentation"]
+            ),
             "output": f"{NOT_SERIALIZABLE}: Native OBB frozen class_heading "
             "metadata is required",
         },

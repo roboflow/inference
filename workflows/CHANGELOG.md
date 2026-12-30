@@ -75,6 +75,15 @@ for contributor and maintainer responsibilities.
   when they register the image (URL parameter `inference_id`): the id of the
   prediction, or the new one when it had none, as they do for other
   detections. Before, they registered the image without an inference id.
+  Existing blocks that read these two values now get them for oriented
+  detections. Known effects: a block that uses the query language (for example
+  Detections Filter) and reads the `prediction_type` property gets
+  `oriented-object-detection` where it got no value. Detections List Roll-Up v1
+  labels its output `instance-segmentation`, as it does for every input that
+  states a type. With `ENABLE_TENSOR_DATA_REPRESENTATION`, after Detections
+  Combine the Custom Metadata and Model Monitoring Inference Aggregator blocks
+  report the inference id of the first input for all rows, as they do for
+  other detections.
   Workflow JSON for oriented detections is unchanged.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the
