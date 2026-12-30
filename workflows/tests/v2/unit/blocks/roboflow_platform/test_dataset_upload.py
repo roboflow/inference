@@ -110,7 +110,14 @@ def test_sampling_skip_before_port_or_image_copy(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "policy,step,key", [(True, False, None), (False, True, "invented")]
+    "policy,step,key",
+    [
+        (True, False, None),
+        (True, True, None),
+        (False, True, "invented"),
+        (False, True, None),
+        (False, True, Secret.unavailable("RF_KEY")),
+    ],
 )
 def test_disabled_writes_nothing(policy, step, key):
     port = Port()
@@ -118,13 +125,13 @@ def test_disabled_writes_nothing(policy, step, key):
         dataset_upload_port=port, api_key=key, disable_sinks=policy
     ).run(**arguments(disable_sink=step))
     assert result[0]["error_status"] is False
-    assert "disabled" in result[0]["message"]
+    assert ("execution policy" if policy else "disable_sink") in result[0]["message"]
     assert not port.calls
 
 
 def test_key_validation_and_empty_batch():
     with pytest.raises(ValueError, match="API key"):
-        DatasetUploadBlock().run(**arguments(disable_sink=True))
+        DatasetUploadBlock().run(**arguments(disable_sink=False))
     with pytest.raises(SecretUnavailableError):
         DatasetUploadBlock(api_key=Secret.unavailable("RF_KEY")).run(**arguments())
     assert (

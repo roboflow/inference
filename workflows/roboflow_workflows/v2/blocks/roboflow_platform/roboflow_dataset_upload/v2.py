@@ -316,25 +316,16 @@ class DatasetUploadBlock(Block):
             PlatformUnavailableError: No host adapter was supplied and the batch
                 is not empty, with or without sink_effects.
         """
-        if self._disable_sinks:
+        if self._disable_sinks or disable_sink:
             return [
                 {
                     "error_status": False,
-                    "message": disabled_sink_message(by_policy=True),
+                    "message": disabled_sink_message(by_policy=self._disable_sinks),
                 }
                 for _ in images
             ]
 
         key = api_key_for_dispatch(self._api_key, block_name="RoboflowDataCollector")
-        if disable_sink:
-            return [
-                {
-                    "error_status": False,
-                    "message": disabled_sink_message(by_policy=False),
-                }
-                for _ in images
-            ]
-
         count = len(images)
         prediction_rows = _per_row(predictions, count)
         names = _per_row(image_name, count)

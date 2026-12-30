@@ -95,6 +95,8 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Skip API key validation for V2 Dataset Upload and Asset Library Attributes
+  when the step sets `disable_sink=true`. Enabled calls still require a key.
 - Reduce worst-case comparisons in V2 OCR stitching's `collimate` mode
   from cubic to quadratic by skipping completed lines. Preserve reading
   order, including ties.

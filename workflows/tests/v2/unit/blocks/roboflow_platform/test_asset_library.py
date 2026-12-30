@@ -75,6 +75,9 @@ def test_empty_duplicate_rows_stay_skipped():
     [
         (True, False, None, "execution policy"),
         (False, True, "invented", "disable_sink"),
+        (False, True, None, "disable_sink"),
+        (False, True, Secret.unavailable("RF_KEY"), "disable_sink"),
+        (True, True, None, "execution policy"),
     ],
 )
 def test_disabled_calls_nothing(by_policy, disable, key, expected):
@@ -87,10 +90,10 @@ def test_disabled_calls_nothing(by_policy, disable, key, expected):
     assert not port.calls
 
 
-def test_missing_key_precedes_parameter_disable_and_replay_reveals_nothing():
+def test_enabled_requires_available_key():
     with pytest.raises(ValueError, match="API key"):
         AssetLibraryAttributesBlock().run(
-            source_id="a", metadata={}, tags=None, disable_sink=True
+            source_id="a", metadata={}, tags=None, disable_sink=False
         )
     with pytest.raises(SecretUnavailableError):
         AssetLibraryAttributesBlock(api_key=Secret.unavailable("RF_KEY")).run(

@@ -147,7 +147,7 @@ class AssetLibraryAttributesBlock(Block):
             source_id: Scalar ID or engine batch.
             metadata: Shared dict, per-row Batch, or dict with Batch values.
             tags: Shared tags, per-row Batch, or list with Batch values.
-            disable_sink: Step policy; API-key validation precedes this check as in V1.
+            disable_sink: Skip credential checks and updates when true.
 
         Returns:
             One outcome dict for a scalar ID, otherwise a list of outcome dicts.
@@ -159,11 +159,11 @@ class AssetLibraryAttributesBlock(Block):
         batched = isinstance(source_id, Batch)
         sources = list(source_id) if batched else [source_id]
         count = len(sources)
-        if self._disable_sinks:
+        if self._disable_sinks or disable_sink:
             results = [
                 {
                     "error_status": False,
-                    "message": disabled_sink_message(by_policy=True),
+                    "message": disabled_sink_message(by_policy=self._disable_sinks),
                 }
                 for _ in sources
             ]
@@ -171,24 +171,15 @@ class AssetLibraryAttributesBlock(Block):
             key = api_key_for_dispatch(
                 self._api_key, block_name="Roboflow Asset Library Attributes"
             )
-            if disable_sink:
-                results = [
-                    {
-                        "error_status": False,
-                        "message": disabled_sink_message(by_policy=False),
-                    }
-                    for _ in sources
-                ]
-            else:
-                if count > MAX_BATCH_UPDATES:
-                    raise ValueError(
-                        f"Roboflow Asset Library Attributes supports at most {MAX_BATCH_UPDATES} updates per run(). Reduce the workflow batch size."
-                    )
-
-                workspace = self._port.get_workspace(api_key=key)
-                results = self._submit(
-                    sources, metadata=metadata, tags=tags, key=key, workspace=workspace
+            if count > MAX_BATCH_UPDATES:
+                raise ValueError(
+                    f"Roboflow Asset Library Attributes supports at most {MAX_BATCH_UPDATES} updates per run(). Reduce the workflow batch size."
                 )
+
+            workspace = self._port.get_workspace(api_key=key)
+            results = self._submit(
+                sources, metadata=metadata, tags=tags, key=key, workspace=workspace
+            )
 
         return results if batched else results[0]
 
