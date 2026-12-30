@@ -12,6 +12,8 @@ from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
     native_corners,
     native_obb_from_inference,
+    replace_native_corners,
+    serialise_native_obb,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     corners_to_masks,
@@ -207,6 +209,55 @@ def test_quad_area_of_a_tilted_box_far_from_the_origin() -> None:
         moved = translate_obb(TILTED, origin, origin)
 
         assert quad_area(moved) == pytest.approx([4800.0], rel=1e-9)
+
+
+@pytest.mark.parametrize("n", [67110012, 67110011])
+def test_quad_area_of_the_reported_sliver_is_the_same_in_every_listing(n: int) -> None:
+    """One outline whose area came out as 0.0 or 9.3e-10, by start corner.
+
+    The two diagonals are ``(2n + 1, 2n - 1) / 32768`` and ``(1, 1) / 32768``,
+    so the area is exactly ``1 / 32768**2``. Every corner is an exact float.
+    """
+    whole = np.array([[0, 0], [n, n - 1], [2 * n + 1, 2 * n - 1], [n + 1, n]])
+    listed = all_listings(whole.astype(np.float64) / 32768)
+    assert len(listed) == 8
+
+    assert quad_area(listed).tolist() == [1 / 32768**2] * 8
+
+
+def test_quad_area_does_not_depend_on_how_a_box_is_listed() -> None:
+    rng = np.random.default_rng(151)
+    rectangles = random_boxes(5_000, seed=157)
+    # Thin, large and far away: where rounding differs most between listings.
+    rectangles[:2_000] = [
+        box(
+            rng.uniform(-1, 1) * 10 ** rng.uniform(0, 7),
+            rng.uniform(-1, 1) * 10 ** rng.uniform(0, 7),
+            10 ** rng.uniform(-3, 4),
+            10 ** rng.uniform(-6, 2),
+            rng.uniform(-180, 180),
+        )
+        for _ in range(2_000)
+    ]
+    # Any four points: convex, concave and self-crossing outlines.
+    quadrilaterals = rng.uniform(-500, 500, (5_000, 4, 2)) * 10 ** rng.uniform(
+        -3, 4, (5_000, 1, 1)
+    )
+
+    for boxes in (rectangles, quadrilaterals):
+        areas = quad_area(boxes)
+        assert (areas > 0).all() and np.isfinite(areas).all()
+        for listing in LISTINGS:
+            assert same_bits(quad_area(boxes[:, listing]), areas)
+    # The value is the area: the shoelace formula in exact arithmetic.
+    for corners, area in zip(rectangles[:300], quad_area(rectangles[:300])):
+        exact = [(Fraction(float(x)), Fraction(float(y))) for x, y in corners]
+        following = exact[1:] + exact[:1]
+        doubled = sum(
+            (x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(exact, following)),
+            Fraction(0),
+        )
+        assert area == pytest.approx(float(abs(doubled) / 2), rel=1e-6)
 
 
 def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
@@ -935,38 +986,66 @@ def test_oriented_iou_is_measured_up_to_the_documented_limits(scale: float) -> N
     assert 0.5 < against_tilted < 1.0
 
 
+def both_scores(first, second, monkeypatch: pytest.MonkeyPatch) -> tuple:
+    """Row ``i`` against row ``i``: the plain scores and the grid scores.
+
+    ``oriented_iou`` returns the plain score of a pair when its grid score is
+    within the tolerance, and the grid score otherwise. An infinite tolerance
+    gives every plain score and a negative one every grid score.
+    """
+    with monkeypatch.context() as patch:
+        patch.setattr(oriented_geometry, "_PLAIN_SCORE_TOLERANCE", np.inf)
+        plain = pairwise_iou(np.asarray(first), np.asarray(second))
+        patch.setattr(oriented_geometry, "_PLAIN_SCORE_TOLERANCE", -1.0)
+        on_the_grid = pairwise_iou(np.asarray(first), np.asarray(second))
+    return plain, on_the_grid
+
+
+def record_intersections(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Record every ``shapely.intersection`` call: ``(pairs, grid size)``.
+
+    The grid size is ``None`` for a plain call, without a precision grid.
+    """
+    calls = []
+    real_intersection = shapely.intersection
+
+    def recording_intersection(first, second, grid_size=None, **kwargs):
+        calls.append((int(np.size(first)), grid_size))
+        return real_intersection(first, second, grid_size=grid_size, **kwargs)
+
+    monkeypatch.setattr(shapely, "intersection", recording_intersection)
+    return calls
+
+
 def test_oriented_iou_skips_pairs_whose_upright_bounds_do_not_overlap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    intersected = []
-    real_intersection = shapely.intersection
-
-    def counting_intersection(first, second, *args, **kwargs):
-        intersected.append(len(first))
-        return real_intersection(first, second, *args, **kwargs)
-
-    monkeypatch.setattr(shapely, "intersection", counting_intersection)
+    calls = record_intersections(monkeypatch)
     near = random_boxes(50, seed=83, span=200)
     far = random_boxes(40, seed=89, span=200) + 10_000.0
 
     assert not oriented_iou(near, far).any()
-    assert intersected == []
+    assert calls == []
 
     # One box of the far set is put on top of one box of the near set.
     far[3] = near[7] + 0.01
     matrix = oriented_iou(near, far)
     bounds_a, bounds_b = corners_to_xyxy(near), corners_to_xyxy(far[3:4])
-    expected_pairs = int(
-        (
-            (bounds_a[:, 0] < bounds_b[:, 2])
-            & (bounds_b[:, 0] < bounds_a[:, 2])
-            & (bounds_a[:, 1] < bounds_b[:, 3])
-            & (bounds_b[:, 1] < bounds_a[:, 3])
-        ).sum()
+    bounds_overlap = (
+        (bounds_a[:, 0] < bounds_b[:, 2])
+        & (bounds_b[:, 0] < bounds_a[:, 2])
+        & (bounds_a[:, 1] < bounds_b[:, 3])
+        & (bounds_b[:, 1] < bounds_a[:, 3])
     )
+    plain = sum(pairs for pairs, grid_size in calls if grid_size is None)
+    on_the_grid = sum(pairs for pairs, grid_size in calls if grid_size is not None)
 
-    assert sum(intersected) == expected_pairs < 50
+    # Only the pairs with overlapping bounds are intersected: once plain and
+    # once on the grid.
+    assert plain == on_the_grid == int(bounds_overlap.sum())
+    assert 10 < plain < 50
     assert matrix[7, 3] > 0.9
+    assert not matrix[~bounds_overlap, 3].any()
     assert not np.delete(matrix, 3, axis=1).any()
 
 
@@ -1066,6 +1145,8 @@ LISTINGS = [np.roll(np.arange(4), -start) for start in range(4)] + [
     np.roll(np.arange(4)[::-1], -start) for start in range(4)
 ]
 FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
+# The thin-box limit of `oriented_iou`, as a part of the largest coordinate.
+THIN_LIMIT = 2.0**25 * FLOAT64_EPSILON
 
 
 def all_listings(corners) -> np.ndarray:
@@ -1140,28 +1221,164 @@ def test_exact_iou_reference_on_hand_computed_cases() -> None:
 def thin_limit_thickness(length: float, cx: float, cy: float, degrees: float) -> float:
     """The thickness at which a box of this length reaches the thin-box limit.
 
-    The limit is on the area: ``5e8 * eps * m * e``, with ``m`` the largest
+    The limit is on the area: ``2**25 * eps * m * e``, with ``m`` the largest
     absolute coordinate and ``e`` the longest edge. For a thin box ``e`` is its
-    length, so the limit on the thickness is ``5e8 * eps * m``.
+    length, so the limit on the thickness is ``2**25 * eps * m``.
     """
     thickness = 1e-6 * length
     for _ in range(4):
         largest = np.abs(np.array(box(cx, cy, length, thickness, degrees))).max()
-        thickness = 5e8 * FLOAT64_EPSILON * largest
+        thickness = THIN_LIMIT * largest
     return thickness
 
 
 def test_the_thin_box_limit_is_the_documented_one() -> None:
-    assert oriented_geometry._THIN_BOX_EPSILONS == 5e8
+    assert oriented_geometry._THIN_BOX_EPSILONS == 2.0**25
     assert oriented_geometry._OVERLAP_GRID_BITS == 46
-    # A long box that reaches 4,000 px: thinner than 4.4e-4 px has no footprint.
-    limit = 5e8 * FLOAT64_EPSILON * 4000.0
-    assert limit == pytest.approx(4.44e-4, rel=1e-3)
+    # 7.5e-9 of the largest coordinate: one eighth of the smallest float32
+    # step, which is 2**-24 (6.0e-8) of the coordinate.
+    assert THIN_LIMIT == 2.0**-27 == pytest.approx(7.45e-9, rel=1e-3)
+    assert THIN_LIMIT == 2.0**-24 / 8
+    # A long box that reaches 4,000 px: thinner than 3.0e-5 px has no footprint.
+    limit = THIN_LIMIT * 4000.0
+    assert limit == pytest.approx(2.98e-5, rel=1e-3)
     for factor, expected in ((0.99, 0.0), (1.01, 1.0)):
         thickness = factor * limit
         thin = np.array([[[0, 0], [4000, 0], [4000, thickness], [0, thickness]]])
         assert oriented_iou(thin, thin.copy())[0, 0] == expected
         assert oriented_iou(thin, thin)[0, 0] == expected
+
+
+UNIT_SQUARE = np.array([[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]])
+
+
+@pytest.mark.parametrize("offset", [0.0, 1e3, 1e6, 1e7, 1e8, -1e7, -1e8])
+def test_oriented_iou_of_a_unit_square_far_from_the_origin(offset: float) -> None:
+    """A 1 px square at coordinate 1e7 scored 0.0 against itself.
+
+    The thin-box limit was 1.1e-7 of the largest coordinate then: more than one
+    ``float32`` step. Every coordinate here is an exact float.
+    """
+    square = UNIT_SQUARE + offset
+    shifted = square + [0.5, 0.0]
+
+    assert oriented_iou(square, square.copy())[0, 0] == 1.0
+    assert oriented_iou(square, square)[0, 0] == 1.0
+    # Shifted by half of its width: exactly one third of the covered area.
+    assert oriented_iou(square, shifted)[0, 0] == 1 / 3
+    assert oriented_iou(shifted, square)[0, 0] == 1 / 3
+    assert (
+        oriented_iou(all_listings(square[0]), all_listings(shifted[0])).tolist()
+        == [[1 / 3] * 8] * 8
+    )
+
+
+def test_a_unit_square_has_a_footprint_up_to_the_documented_coordinate() -> None:
+    # The limit on the area of a 1 px square is `2**-27 * m`: 1 at `m = 2**27`.
+    last = UNIT_SQUARE + (2.0**27 - 1)
+    beyond = UNIT_SQUARE + 2.0**27
+    assert np.abs(last).max() == 2.0**27 == pytest.approx(1.3e8, rel=0.04)
+    assert np.abs(beyond).max() == 2.0**27 + 1
+
+    assert oriented_iou(last, last.copy())[0, 0] == 1.0
+    assert oriented_iou(beyond, beyond.copy())[0, 0] == 0.0
+
+
+def upright(x1, y1, x2, y2) -> np.ndarray:
+    """Upright rectangles as corners, from one value or one array per bound."""
+    return np.stack(
+        [
+            np.stack([x1, y1], axis=-1),
+            np.stack([x2, y1], axis=-1),
+            np.stack([x2, y2], axis=-1),
+            np.stack([x1, y2], axis=-1),
+        ],
+        axis=-2,
+    ).astype(np.float64)
+
+
+def test_oriented_iou_of_whole_number_rectangles_does_not_depend_on_the_origin() -> (
+    None
+):
+    """Whole-number corners moved by a whole number stay exact floats.
+
+    So the moved pair is the same pair, and its score must have the same bits.
+    """
+    rng = np.random.default_rng(167)
+    count = 800
+    x1, y1 = rng.integers(0, 300, (2, count))
+    first = upright(
+        x1, y1, x1 + rng.integers(1, 200, count), y1 + rng.integers(1, 200, count)
+    )
+    x1, y1 = x1 + rng.integers(-40, 40, count), y1 + rng.integers(-40, 40, count)
+    second = upright(
+        x1, y1, x1 + rng.integers(1, 200, count), y1 + rng.integers(1, 200, count)
+    )
+
+    unmoved = pairwise_iou(first, second)
+
+    assert (unmoved > 0).sum() > 600 and len(set(unmoved.tolist())) > 400
+    for reach in (1_000, 1_000_000, 10_000_000, 100_000_000):
+        shift = rng.integers(-reach, reach + 1, (count, 1, 2)).astype(np.float64)
+        shift[: count // 4] = rng.choice([-reach, reach], (count // 4, 1, 2))
+        moved = pairwise_iou(first + shift, second + shift)
+        assert same_bits(moved, unmoved), reach
+        assert same_bits(pairwise_iou(second + shift, first + shift), unmoved), reach
+
+
+def test_oriented_iou_measures_boxes_that_float32_corners_resolve() -> None:
+    """Corners stored as ``float32``, as thin as that dtype can state.
+
+    The thin-box limit is one eighth of the smallest ``float32`` step of the
+    largest coordinate, so a box that is one such step thick has a footprint.
+    """
+    rng = np.random.default_rng(173)
+    boxes, thickness_in_steps = [], []
+    for _ in range(1_500):
+        # Upright, exactly one float32 step thick, at coordinates 1 to 1e7. The
+        # thin axis holds the largest coordinate of the box.
+        near = np.float32(10 ** rng.uniform(0, 7))
+        far = np.nextafter(near, np.float32(np.inf))
+        low = np.float32(-rng.uniform(0.05, 1) * near)
+        high = np.float32(rng.uniform(0.05, 1) * near)
+        corners = upright(low, near, high, far)
+        boxes.append(corners if rng.integers(0, 2) else corners[:, ::-1])
+        thickness_in_steps.append(float(far - near) / np.spacing(near))
+    assert set(thickness_in_steps) == {1.0}
+    for _ in range(1_500):
+        # Tilted, 16 float32 steps of its largest coordinate thick.
+        reach = 10 ** rng.uniform(0, 7)
+        cx, cy = rng.uniform(-1, 1, 2) * reach
+        length, degrees = rng.uniform(0.05, 1) * reach, rng.uniform(0, 180)
+        largest = np.abs(np.array(box(cx, cy, length, 0.0, degrees))).max()
+        thickness = 16 * float(np.spacing(np.float32(largest)))
+        stored = np.array(box(cx, cy, length, thickness, degrees), dtype=np.float32)
+        boxes.append(stored.astype(np.float64))
+    boxes = np.array(boxes)
+    assert np.array_equal(boxes, boxes.astype(np.float32).astype(np.float64))
+    longest_edge = np.linalg.norm(np.roll(boxes, -1, axis=1) - boxes, axis=2).max(
+        axis=1
+    )
+    relative = quad_area(boxes) / (np.abs(boxes).max(axis=(1, 2)) * longest_edge)
+    # Thin boxes: at most 2e-6 of the largest coordinate, above the limit.
+    assert THIN_LIMIT < relative.min() and relative.max() < 2e-6
+
+    for listing in (LISTINGS[0], LISTINGS[6]):
+        assert pairwise_iou(boxes, boxes[:, listing]).tolist() == [1.0] * 3_000
+    # The footprint is measured, not only recognised as the same box: a copy
+    # shifted by a quarter of the length shares about 3 parts of 5.
+    first_edge, second_edge = boxes[:, 1] - boxes[:, 0], boxes[:, 2] - boxes[:, 1]
+    first_is_longer = np.linalg.norm(first_edge, axis=1) > np.linalg.norm(
+        second_edge, axis=1
+    )
+    along = np.where(first_is_longer[:, None], first_edge, second_edge)
+    shifted = boxes + along[:, None, :] / 4
+    scores = pairwise_iou(boxes, shifted)
+    assert 0.55 < scores.min() and scores.max() < 0.65
+    for row in list(range(150)) + list(range(1_500, 1_650)):
+        assert scores[row] == pytest.approx(
+            exact_iou(boxes[row], shifted[row]), abs=1e-6
+        )
 
 
 def test_oriented_iou_of_the_reported_sliver_is_zero_in_every_listing() -> None:
@@ -1188,7 +1405,7 @@ def test_oriented_iou_of_the_reported_sliver_is_zero_in_every_listing() -> None:
 
 def box_just_above_the_thin_limit() -> np.ndarray:
     thickness = 1.02 * thin_limit_thickness(4000.0, 2100.0, 1900.0, 33.0)
-    assert 4e-4 < thickness < 5e-4
+    assert 2.5e-5 < thickness < 3.5e-5
     return np.array(box(2100.0, 1900.0, 4000.0, thickness, 33.0))
 
 
@@ -1201,7 +1418,7 @@ def box_just_above_the_thin_limit() -> np.ndarray:
         (box(0, 0, 3.3, 0.04, 43.7), box(0.01, 0, 3.3, 0.04, 44.0)),
         (
             box_just_above_the_thin_limit(),
-            box(2100.0, 1900.0 + 1e-4, 4000.0, 6e-4, 33.0 + 1e-9),
+            box(2100.0, 1900.0 + 5e-6, 4000.0, 4e-5, 33.0 + 1e-10),
         ),
     ],
     ids=["tilted", "trapezoid", "concave", "at_the_origin", "just_above_the_limit"],
@@ -1284,10 +1501,14 @@ def near_duplicates_just_above_the_thin_limit(seed: int) -> list:
     return pairs
 
 
-def test_oriented_iou_just_above_the_thin_limit_stays_within_1e_6_of_exact() -> None:
+def test_oriented_iou_just_above_the_thin_limit_stays_within_1e_6_of_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The documented bound, where the error is largest.
 
-    Largest error measured on 51,200 such pairs (40 seeds): 4.5e-7.
+    Largest error measured on 48,000 such pairs (seeds 0 to 99): 9.2e-8 for
+    the 47,996 pairs that got their plain score, 2.7e-6 for the 4 pairs that
+    got their grid score.
     """
     pairs = near_duplicates_just_above_the_thin_limit(seed=103)
     assert len(pairs) == 480
@@ -1312,14 +1533,27 @@ def test_oriented_iou_just_above_the_thin_limit_stays_within_1e_6_of_exact() -> 
         scores.append(score)
         errors.append(abs(score - exact_iou(first, second)))
 
-    assert max(errors) <= 1e-6
+    errors, scores = np.array(errors), np.array(scores)
+    plain, on_the_grid = both_scores(
+        [first for first, _, _ in pairs],
+        [second for _, second, _ in pairs],
+        monkeypatch,
+    )
+    confirmed = np.abs(plain - on_the_grid) <= 1e-5
+    assert same_bits(scores, np.where(confirmed, plain, on_the_grid))
+    # A plain score that the grid confirms: within 1e-6. A grid score: within
+    # 1e-5.
+    assert confirmed.sum() >= 470
+    assert errors[confirmed].max() <= 1e-6
+    assert errors.max() <= 1e-5
     # The pairs are near-duplicates, and they are not all the same case.
     assert min(scores) > 0.1 and (np.array(scores) > 0.99).sum() > 90
     assert len(set(scores)) > 300
 
 
-# Ordinary boxes that scored 0.0 against a copy of themselves moved by one
-# float64 step per coordinate, before pairs were intersected on a grid.
+# Ordinary boxes whose plain intersection with a copy of themselves, moved by
+# one float64 step per coordinate, is empty with shapely 2.0.7 (GEOS 3.11.4).
+# The grid score of such a pair contradicts the plain score and replaces it.
 ONE_STEP_COPIES = [
     (
         [
@@ -1397,8 +1631,10 @@ def one_step_copies(count: int, seed: int) -> tuple:
     return np.array(first), np.array(second)
 
 
-def test_oriented_iou_of_one_step_copies_never_collapses() -> None:
-    """Without a precision grid 20 of these 30,000 pairs score 0.0."""
+def test_oriented_iou_of_one_step_copies_never_collapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With shapely 2.0.7 the plain score of 20 of these 30,000 pairs is 0.0."""
     first, second = one_step_copies(30_000, seed=107)
 
     forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
@@ -1406,6 +1642,445 @@ def test_oriented_iou_of_one_step_copies_never_collapses() -> None:
     # A copy one float64 step away shares all but a 1e-9 part of the box.
     assert forward.min() > 1 - 1e-6
     assert np.array_equal(forward, backward)
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    confirmed = np.abs(plain - on_the_grid) <= 1e-5
+    assert on_the_grid.min() > 1 - 1e-6
+    # A confirmed plain score is returned bit for bit; the others are grid
+    # scores.
+    assert same_bits(forward, np.where(confirmed, plain, on_the_grid))
+    assert confirmed.sum() > 29_000
+
+
+@pytest.mark.parametrize("height", [10.1, 10.2, 10.3, 7.7])
+def test_oriented_iou_of_upright_rectangles_at_a_threshold_is_exact(
+    height: float,
+) -> None:
+    """Two 30 px wide rectangles, one moved by 10 px: 20 of 40 px are shared.
+
+    When every pair was intersected on a precision grid these four scored
+    0.500000000000027, 0.4999999999999866, 0.5000000000000132 and
+    0.4999999999999823: a comparison with a threshold of 0.5 went either way.
+    """
+    first = np.array([[[0, 0], [30, 0], [30, height], [0, height]]])
+    second = first + [10.0, 0.0]
+
+    assert oriented_iou(first, second)[0, 0] == 0.5
+    assert oriented_iou(second, first)[0, 0] == 0.5
+    assert (
+        oriented_iou(all_listings(first[0]), all_listings(second[0])).tolist()
+        == [[0.5] * 8] * 8
+    )
+    # Plain shapely and the upright formula of supervision say the same.
+    polygon_a, polygon_b = Polygon(first[0]), Polygon(second[0])
+    shared = polygon_a.intersection(polygon_b).area
+    assert shared / (polygon_a.area + polygon_b.area - shared) == 0.5
+    assert (
+        sv.box_iou_batch(corners_to_xyxy(first), corners_to_xyxy(second))[0, 0] == 0.5
+    )
+
+
+def grid_of(*boxes) -> float:
+    """The precision grid of a pair: 2**-46 to 2**-45 of its largest coordinate."""
+    largest = max(np.abs(np.asarray(corners)).max() for corners in boxes)
+    return float(2.0 ** (math.frexp(largest)[1] - 46))
+
+
+# Boxes that share an edge up to one float64 step: the second is the first
+# moved by its own thickness or length. They share nothing, or a sliver of
+# 1e-17 of their area. With shapely 2.0.7 (GEOS 3.11.4) the plain intersection
+# of the first two pairs is one whole box (a score of 1.0), and that of the
+# third pair is 89 % of a box (a score of 0.79).
+ABUTTING = [
+    (
+        [
+            [-6.492598645241321e-07, -0.19297731705222929],
+            [0.009726158550178707, -0.016231284484980086],
+            [-0.13341632727183478, -0.008353769901942375],
+            [-0.14314313508187804, -0.18509980246919158],
+        ],
+        [
+            [-0.28628562090389154, -0.17722228788615388],
+            [-0.2765588130938483, -0.0004762553189046632],
+            [-0.13341632727183478, -0.008353769901942374],
+            [-0.14314313508187804, -0.18509980246919158],
+        ],
+    ),
+    (
+        [
+            [1083.2066429554397, -9800.725607866169],
+            [9093.288722866917, 3813.0905148721336],
+            [-1083.2066429554397, 9800.725607866169],
+            [-9093.288722866917, -3813.0905148721336],
+        ],
+        [
+            [-1083.2066429554397, 9800.725607866169],
+            [-9093.288722866917, -3813.090514872133],
+            [-19269.784088689274, 2174.544578121902],
+            [-11259.702008777796, 15788.360700860205],
+        ],
+    ),
+    (
+        [
+            [-570.5052039965609, -170.9723697213908],
+            [-324.42220195302104, 592.2821474440711],
+            [-800.6782819649046, 745.833188774372],
+            [-1046.7612840084446, -17.421328391090015],
+        ],
+        [
+            [-1639.1724617536304, -224.13857987466133],
+            [-1162.9163817417468, -377.6896212049621],
+            [-916.8333796982071, 385.5648959604998],
+            [-1393.0894597100905, 539.1159372908007],
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("first,second", ABUTTING, ids=["0.2px", "1e4px", "partial"])
+def test_oriented_iou_of_boxes_that_abut_up_to_rounding_is_zero(
+    monkeypatch: pytest.MonkeyPatch, first, second
+) -> None:
+    """A plain intersection can be wrong without being empty.
+
+    These pairs are why a plain score counts only when the grid confirms it.
+    """
+    first, second = np.array([first]), np.array([second])
+    exact = exact_iou(first[0], second[0])
+    assert exact < 1e-16
+
+    score = oriented_iou(first, second)[0, 0]
+
+    assert score == pytest.approx(exact, abs=1e-9)
+    assert oriented_iou(second, first)[0, 0] == score
+    forward = oriented_iou(all_listings(first[0]), all_listings(second[0]))
+    assert np.unique(forward).tolist() == [score]
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    assert on_the_grid[0] == score
+    if shapely.geos_version == (3, 11, 4):
+        # The version these pairs were found with.
+        assert plain[0] > 0.75
+
+
+def abutting_pairs(count: int, seed: int) -> tuple:
+    """Boxes and a copy moved by the thickness, by the length or by both."""
+    rng = np.random.default_rng(seed)
+    first, second = [], []
+    for index in range(count):
+        length = 10 ** rng.uniform(0, 3.5)
+        thickness = length * 10 ** rng.uniform(-2, 0)
+        cx, cy = rng.uniform(-1, 1, 2) * length * rng.choice([0.0, 0.3, 1.0, 5.0])
+        degrees = rng.uniform(0, 180)
+        angle = math.radians(degrees)
+        front = np.array([math.cos(angle), math.sin(angle)])
+        side = np.array([-math.sin(angle), math.cos(angle)])
+        corners = np.array(box(cx, cy, length, thickness, degrees))
+        moved = (
+            side * thickness,  # the long edges meet
+            front * length,  # the short edges meet
+            side * thickness + front * length * rng.uniform(-0.9, 0.9),
+        )[index % 3]
+        first.append(corners)
+        second.append((corners + moved)[LISTINGS[rng.integers(0, 8)]])
+    return np.array(first), np.array(second)
+
+
+def test_oriented_iou_of_seeded_boxes_that_abut_up_to_rounding_is_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With shapely 2.0.7 the plain score of 37 of these 6,000 pairs is 1.0.
+
+    The exact overlap of every pair is below 3.3e-14: nothing, or a sliver
+    left by rounding. Every returned score is within 1.6e-14 of it.
+    """
+    first, second = abutting_pairs(6_000, seed=197)
+    assert max(exact_iou(a, b) for a, b in zip(first[:300], second[:300])) < 1e-12
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+
+    assert forward.max() < 1e-12
+    assert np.array_equal(forward, backward)
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    confirmed = np.abs(plain - on_the_grid) <= 1e-5
+    assert same_bits(forward, np.where(confirmed, plain, on_the_grid))
+    assert confirmed.sum() > 5_000
+
+
+def test_oriented_iou_intersects_every_pair_plain_and_on_its_grid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ordinary = TILTED, np.array([box(210, 155, 100, 50, 50)])
+    plain, on_the_grid = both_scores(*ordinary, monkeypatch)
+    calls = record_intersections(monkeypatch)
+
+    # An ordinary pair: the grid confirms the plain score, which is returned
+    # bit for bit.
+    score = oriented_iou(*ordinary)[0, 0]
+    assert calls == [(1, None), (1, grid_of(*ordinary))]
+    assert 0.0 < score < 1.0
+    assert score == plain[0] and abs(plain[0] - on_the_grid[0]) < 1e-9
+
+    for first, second in ONE_STEP_COPIES + ABUTTING:
+        first, second = np.array([first]), np.array([second])
+        calls.clear()
+        oriented_iou(first, second)
+        assert calls == [(1, None), (1, grid_of(first, second))]
+        assert 2.0**-46 <= calls[1][1] / np.abs([first, second]).max() <= 2.0**-45
+
+    # Pairs of different sizes in one call: every pair on the grid of its own.
+    small_first, small_second = (np.array([side]) for side in ONE_STEP_COPIES[0])
+    first = np.concatenate((small_first, ordinary[0]))
+    second = np.concatenate((small_second, ordinary[1]))
+    calls.clear()
+    matrix = oriented_iou(first, second)
+    assert sorted(calls, key=str) == sorted(
+        [
+            (2, None),
+            (1, grid_of(small_first, small_second)),
+            (1, grid_of(*ordinary)),
+        ],
+        key=str,
+    )
+    assert matrix[0, 0] == oriented_iou(small_first, small_second)[0, 0]
+    assert matrix[1, 1] == score
+    assert matrix[0, 1] == matrix[1, 0] == 0.0
+
+
+def test_oriented_iou_returns_the_grid_score_only_when_it_contradicts_the_plain_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule, on one pair whose two shared areas are replaced by set values."""
+    assert oriented_geometry._PLAIN_SCORE_TOLERANCE == 1e-5
+    first = np.array([[[0.0, 0.0], [30.0, 0.0], [30.0, 10.1], [0.0, 10.1]]])
+    second = first + [10.0, 0.0]
+    real_shared_areas = oriented_geometry._shared_areas
+
+    def shared_areas_with(plain_area, grid_area):
+        def shared_areas(regions_a, regions_b, largest_coordinate):
+            plain, on_the_grid = real_shared_areas(
+                regions_a, regions_b, largest_coordinate
+            )
+            assert plain.tolist() == [pytest.approx(202.0, abs=1e-9)]
+            assert on_the_grid.tolist() == [pytest.approx(202.0, abs=1e-9)]
+            return np.array([plain_area]), np.array([grid_area])
+
+        return shared_areas
+
+    def score(plain_area: float, grid_area: float) -> float:
+        monkeypatch.setattr(
+            oriented_geometry, "_shared_areas", shared_areas_with(plain_area, grid_area)
+        )
+        return oriented_iou(first, second)[0, 0]
+
+    # Both boxes cover 303 square px: a shared area of 202 scores 0.5.
+    assert score(202.0, 202.0) == 0.5
+    # The grid differs by rounding: the plain score, bit for bit.
+    assert score(202.0, 202.00000001) == 0.5
+    assert score(202.0, 201.99999999) == 0.5
+    # A plain intersection that failed: empty, a whole box, a part of a box.
+    assert score(0.0, 202.0) == 0.5
+    assert score(303.0, 202.0) == 0.5
+    assert score(150.0, 202.0) == 0.5
+    assert score(303.0, 0.0) == 0.0
+    # The scores differ by more than the tolerance (by 3.7e-5): the grid score.
+    assert score(202.0, 202.01) == pytest.approx(202.01 / (606 - 202.01), abs=1e-12)
+    assert score(202.0, 202.01) - 0.5 == pytest.approx(3.7e-5, rel=0.01)
+    # They differ by less (by 3.7e-6): the plain score.
+    assert score(202.0, 202.001) == 0.5
+
+
+def test_oriented_iou_of_random_pairs_is_the_plain_shapely_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary pair gets the score of one plain intersection, bit for bit."""
+    first, second = overlapping_random_pairs(3_000, seeds=(179, 181, 191))
+
+    scores = pairwise_iou(first, second)
+
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    assert same_bits(scores, plain)
+    assert np.abs(plain - on_the_grid).max() < 1e-9
+    assert (scores > 0).sum() > 1_400
+    for a, b, score in zip(first[:500], second[:500], scores[:500]):
+        if score == 0.0:
+            continue
+        # The plain shapely score of the two canonical listings. The pair is
+        # intersected in one of the two orders.
+        listed = oriented_geometry._canonical_listing(np.array([a, b]))
+        one, other = shapely.polygons(listed.reshape(2, 1, 4, 2))
+        area_one, area_other = shapely.area(one)[0], shapely.area(other)[0]
+        expected = {
+            float(part / (area_one + area_other - part))
+            for part in (
+                shapely.area(shapely.intersection(one, other))[0],
+                shapely.area(shapely.intersection(other, one))[0],
+            )
+        }
+        assert float(score) in expected
+
+
+def touching_pairs(count: int, seed: int) -> dict:
+    """Pairs of boxes that share an edge or one corner, and no area."""
+    rng = np.random.default_rng(seed)
+    # Upright boxes with non-whole coordinates.
+    x = np.sort(rng.uniform(-500, 500, (count, 3)), axis=1).T
+    y = np.sort(rng.uniform(-500, 500, (count, 3)), axis=1).T
+    upright_first = upright(x[0], y[0], x[1], y[1])
+    pairs = {
+        "upright_edge": (upright_first, upright(x[1], y[0], x[2], y[1])),
+        "upright_corner": (upright_first, upright(x[1], y[1], x[2], y[2])),
+    }
+    # Tilted boxes: the second box is built from corner values of the first.
+    tilted, on_the_edge, on_the_corner = [], [], []
+    for _ in range(count):
+        degrees = rng.uniform(0, 360)
+        corners = np.array(
+            box(
+                rng.uniform(-500, 500),
+                rng.uniform(-500, 500),
+                rng.uniform(1, 300),
+                rng.uniform(1, 300),
+                degrees,
+            )
+        )
+        front = np.array(
+            [math.cos(math.radians(degrees)), math.sin(math.radians(degrees))]
+        )
+        reach = front * rng.uniform(1, 300)
+        # Shares the edge corner1 -> corner2: two corner values of the first.
+        on_the_edge.append(
+            [corners[1], corners[1] + reach, corners[2] + reach, corners[2]]
+        )
+        # Shares corner 1 only. Seen from that corner the first box lies
+        # between the directions `side` (at `degrees + 90`) and `-front` (at
+        # `degrees + 180`). This box lies between `turn` and `turn + 90`,
+        # at least 20 degrees away from the first box on both sides.
+        turn = math.radians(degrees + 180 + rng.uniform(20, 160))
+        first_axis = np.array([math.cos(turn), math.sin(turn)]) * rng.uniform(1, 300)
+        second_axis = np.array([-math.sin(turn), math.cos(turn)]) * rng.uniform(1, 300)
+        on_the_corner.append(
+            [
+                corners[1],
+                corners[1] + first_axis,
+                corners[1] + first_axis + second_axis,
+                corners[1] + second_axis,
+            ]
+        )
+        tilted.append(corners)
+    tilted = np.array(tilted)
+    pairs["tilted_edge"] = (tilted, np.array(on_the_edge))
+    pairs["tilted_corner"] = (tilted, np.array(on_the_corner))
+    return pairs
+
+
+@pytest.mark.parametrize(
+    "layout", ["upright_edge", "upright_corner", "tilted_edge", "tilted_corner"]
+)
+def test_oriented_iou_of_boxes_that_only_touch_is_exactly_zero(
+    monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """A shared edge or corner is no shared area, plain and on the grid."""
+    first, second = touching_pairs(1_500, seed=193)[layout]
+    shared_values = [
+        len({tuple(point) for point in a} & {tuple(point) for point in b})
+        for a, b in zip(first.tolist(), second.tolist())
+    ]
+    assert set(shared_values) == {2 if layout.endswith("edge") else 1}
+    # Both boxes have a footprint, and the exact overlap is zero.
+    assert quad_area(first).min() >= 1.0 and quad_area(second).min() > 0.99
+    assert [exact_iou(a, b) for a, b in zip(first[:100], second[:100])] == [0.0] * 100
+    calls = record_intersections(monkeypatch)
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+
+    assert forward.tolist() == [0.0] * 1_500
+    assert backward.tolist() == [0.0] * 1_500
+    on_the_grid = sum(pairs for pairs, grid_size in calls if grid_size is not None)
+    plain = sum(pairs for pairs, grid_size in calls if grid_size is None)
+    assert plain == on_the_grid
+    if layout.startswith("upright"):
+        # The upright bounds only touch: such a pair is never intersected.
+        assert calls == []
+    elif layout == "tilted_edge":
+        # Every pair is intersected, in both orders.
+        assert on_the_grid == 3_000
+    else:
+        assert on_the_grid > 1_000
+
+
+# Pairs 1.001 to 1.1 times the thin-box limit thick whose plain intersection
+# is empty with shapely 2.0.7 (GEOS 3.11.4). Found among 400,000 copies moved
+# by up to 3 float64 steps per coordinate.
+EMPTY_PLAIN_AT_THE_THIN_LIMIT = [
+    (
+        [
+            [-0.21481125218047598, -0.4796463373797142],
+            [0.5951750472557565, 0.10680246236805388],
+            [0.5951750444427762, 0.10680246625326181],
+            [-0.21481125499345632, -0.47964633349450625],
+        ],
+        [
+            [-0.21481125499345638, -0.47964633349450625],
+            [0.5951750444427762, 0.10680246625326184],
+            [0.5951750472557565, 0.10680246236805388],
+            [-0.21481125218047603, -0.47964633737971424],
+        ],
+    ),
+    (
+        [
+            [-8.876694219812318, -18.72625090515224],
+            [11.422048037848533, 3.363589808557162],
+            [11.422047925303794, 3.363589911976499],
+            [-8.876694332357058, -18.726250801732903],
+        ],
+        [
+            [11.42204803784853, 3.363589808557162],
+            [-8.876694219812322, -18.726250905152238],
+            [-8.876694332357054, -18.726250801732895],
+            [11.422047925303794, 3.363589911976498],
+        ],
+    ),
+    (
+        [
+            [-408594.6223491073, -288184.72302915435],
+            [408594.6242365785, 288184.7203530562],
+            [408594.6223491073, 288184.72302915435],
+            [-408594.6242365785, -288184.7203530562],
+        ],
+        [
+            [-408594.62234910723, -288184.7230291543],
+            [408594.6242365785, 288184.7203530562],
+            [408594.62234910723, 288184.7230291542],
+            [-408594.6242365783, -288184.72035305627],
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "first,second", EMPTY_PLAIN_AT_THE_THIN_LIMIT, ids=["1px", "30px", "1e6px"]
+)
+def test_oriented_iou_of_a_pair_measured_on_the_grid_at_the_thin_limit(
+    monkeypatch: pytest.MonkeyPatch, first, second
+) -> None:
+    """The grid is coarsest relative to the box here: errors of 1.5e-6 to 3.2e-6."""
+    first, second = np.array([first]), np.array([second])
+    thickness = obb_side_lengths(first)[0].min()
+    assert 1.0 < thickness / (THIN_LIMIT * np.abs(first).max()) < 1.11
+    exact = exact_iou(first[0], second[0])
+    assert exact > 1 - 1e-7
+
+    score = oriented_iou(first, second)[0, 0]
+
+    assert abs(score - exact) <= 1e-5
+    assert oriented_iou(second, first)[0, 0] == score
+    forward = oriented_iou(all_listings(first[0]), all_listings(second[0]))
+    assert np.unique(forward).tolist() == [score]
+    plain, on_the_grid = both_scores(first, second, monkeypatch)
+    assert abs(on_the_grid[0] - exact) <= 1e-5
+    if shapely.geos_version == (3, 11, 4):
+        # The version these pairs were found with: the grid score is returned.
+        assert plain[0] == 0.0 and score == on_the_grid[0]
+        assert 1e-6 < abs(score - exact)
 
 
 def test_oriented_iou_grid_of_a_pair_does_not_depend_on_the_other_pairs() -> None:
@@ -1648,6 +2323,121 @@ def test_grow_obb_by_zero_keeps_the_reported_quadrilateral() -> None:
     assert same_bits(quadrilateral, before)
     assert same_masks(grown, before, (32, 32))
     assert corners_to_masks(before, (32, 32)).to_dense().sum() > 400
+
+
+# Narrower than the collapse allowance of `grow_obb`: 1.8e-15 px (2**-49) on
+# the thin axis and 5 px on the other. The thin axis is the width, then the
+# height.
+NARROW = {
+    "width": np.array(
+        [
+            [
+                [1 - 2.0**-50, 0.0],
+                [1 + 2.0**-50, 0.0],
+                [1 + 2.0**-50, 5.0],
+                [1 - 2.0**-50, 5.0],
+            ]
+        ]
+    ),
+    "height": np.array(
+        [
+            [
+                [5.0, 1 - 2.0**-50],
+                [0.0, 1 - 2.0**-50],
+                [0.0, 1 + 2.0**-50],
+                [5.0, 1 + 2.0**-50],
+            ]
+        ]
+    ),
+}
+
+
+def serialises(corners: np.ndarray) -> bool:
+    """Whether ``serialise_native_obb`` accepts a carrier with these corners."""
+    carrier = native_obb_from_inference(
+        {
+            "task_type": "oriented-object-detection",
+            "image": {"width": 64, "height": 64},
+            "class_heading": {"plane": True},
+            "predictions": [
+                {
+                    "class": "plane",
+                    "class_id": 0,
+                    "confidence": 0.9,
+                    "heading": True,
+                    "detection_id": "a",
+                    "obb": [20.0, 20.0, 10.0, 4.0, 0.0],
+                }
+            ],
+        }
+    )
+    try:
+        serialise_native_obb(replace_native_corners(carrier, corners))
+    except ValueError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("thin", ["width", "height"])
+@pytest.mark.parametrize("zero", [0, 0.0, -0.0])
+def test_grow_obb_by_zero_keeps_a_side_shorter_than_the_collapse_allowance(
+    thin: str, zero
+) -> None:
+    """Zero growth collapsed this box: its area went from 8.9e-15 to 0.0."""
+    narrow = NARROW[thin]
+    before = narrow.copy()
+    image_hw = (6, 3) if thin == "width" else (3, 6)
+    assert obb_side_lengths(narrow)[0].tolist() == (
+        [2.0**-49, 5.0] if thin == "width" else [5.0, 2.0**-49]
+    )
+
+    grown = grow_obb(narrow, zero, zero)
+
+    assert same_bits(grown, before) and same_bits(narrow, before)
+    assert quad_area(grown).tolist() == quad_area(before).tolist() == [5 * 2.0**-49]
+    assert same_masks(grown, before, image_hw)
+    assert corners_to_masks(grown, image_hw).to_dense().sum() == 12
+    assert serialises(before) and serialises(grown)
+
+    # Shrinking that side by its length still collapses it, exactly.
+    dw, dh = (-(2.0**-49), 0) if thin == "width" else (0, -(2.0**-49))
+    collapsed = grow_obb(narrow, dw, dh)
+    assert quad_area(collapsed).tolist() == [0.0]
+    assert corners_to_masks(collapsed, image_hw).to_dense().sum() == 6
+    assert not serialises(collapsed)
+
+
+@pytest.mark.parametrize("thin", ["width", "height"])
+def test_grow_obb_keeps_a_short_side_beside_shrunk_and_grown_rows(thin: str) -> None:
+    narrow = NARROW[thin][0]
+    boxes = np.array(
+        [box(40, 30, 20, 10, 30), narrow, box(20, 50, 12, 6, 113), narrow, narrow]
+    )
+    # Row 1: no growth. Row 3: the long side shrinks. Row 4: the long side grows.
+    long_growth = np.array([-4.0, 0.0, 6.0, -2.0, 3.0])
+    zero = np.array([-3.0, 0.0, 2.0, 0.0, -0.0])
+    dw, dh = (zero, long_growth) if thin == "width" else (long_growth, zero)
+
+    together = grow_obb(boxes, dw, dh)
+
+    for row in range(len(boxes)):
+        alone = grow_obb(boxes[row : row + 1], dw[row], dh[row])
+        assert same_bits(together[row : row + 1], alone), row
+    assert same_bits(together[1], narrow)
+    # Zero growth on the thin axis and a change of the other axis: the thin
+    # side is left as it is, bit for bit, and the long side becomes 3 and 8 px.
+    thin_coordinate, long_coordinate = (0, 1) if thin == "width" else (1, 0)
+    for row, length in ((3, 3.0), (4, 8.0)):
+        assert same_bits(together[row][:, thin_coordinate], narrow[:, thin_coordinate])
+        assert sorted(set(together[row][:, long_coordinate].tolist())) == [
+            2.5 - length / 2,
+            2.5 + length / 2,
+        ]
+        assert quad_area(together[row : row + 1]).tolist() == [length * 2.0**-49]
+    # The ordinary rows: 20 x 10 and 12 x 6 px before the call.
+    assert quad_area(together[[0, 2]]) == pytest.approx(
+        [17 * 6, 14 * 12] if thin == "width" else [16 * 7, 18 * 8]
+    )
 
 
 @pytest.mark.parametrize("zero", [0, 0.0, -0.0, [0.0], np.zeros(2_000)])

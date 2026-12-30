@@ -37,12 +37,13 @@ function               result          degenerate boxes and non-finite values
                                        propagate
 ``obb_angle``          ``(N,)``        0.0 when the front edge has zero length;
                                        NaN propagates
-``quad_area``          ``(N,)``        0.0 for a point or a line; NaN propagates
+``quad_area``          ``(N,)``        0.0 for a point or a line; NaN for a box
+                                       with a NaN or infinite coordinate
 ``obb_anchor_points``  ``(N, 2)``      all anchors of a point are that point; NaN
                                        propagates
 ``oriented_iou``       ``(Na, Nb)``    0.0 for every pair with a zero-area,
                                        non-finite, self-crossing, out-of-range
-                                       or thin box (thinner than 1.1e-7 of its
+                                       or thin box (thinner than 7.5e-9 of its
                                        largest absolute coordinate), including
                                        such a box against itself
 ``corners_to_masks``   N masks         the pixels the outline touches (a line or
@@ -86,19 +87,32 @@ _OVERLAP_PAIRS_PER_CHUNK = 65536
 # `oriented_iou` measures a box only within these limits; see its docstring.
 _LARGEST_OVERLAP_COORDINATE = 1e75
 _SMALLEST_OVERLAP_AREA = 1e-150
-# `oriented_iou` intersects a pair on a grid of 2**-46 to 2**-45 of the largest
-# absolute coordinate of the pair; see `_shared_areas`. Measured with shapely
-# 2.0.7 (GEOS 3.11.4): grids of 2**-40, 2**-44, 2**-46 and 2**-48 all removed
-# the empty intersections of nearly identical boxes (240,000 pairs each). The
-# grid is 128 float64 steps of the coordinate: a coarser one would raise the
-# thin-box limit below, and a finer one was not measured beyond 2**-48.
+# `oriented_iou` intersects every pair twice: plain, and on a grid of 2**-46 to
+# 2**-45 of the largest absolute coordinate of the pair; see `_shared_areas`.
+# The grid score only checks the plain one. Measured with shapely 2.0.7
+# (GEOS 3.11.4): grids of 2**-40, 2**-44, 2**-46 and 2**-48 all removed the
+# empty intersections of nearly identical boxes (240,000 pairs each). The grid
+# is 128 float64 steps of the coordinate: a coarser one would be less accurate
+# for the thinnest boxes, and a finer one was not measured beyond 2**-48.
 _OVERLAP_GRID_BITS = 46
+# `oriented_iou` returns the plain score of a pair when the grid score is
+# within this distance of it, and the grid score otherwise. A plain
+# intersection that failed is off by far more, and a grid score is within
+# this distance of the exact value. Measured on 1,099,989 pairs with nearly
+# collinear edges, 200,000 of them at the thin-box limit below: the two scores
+# differed by at most 6.7e-6 for the 1,099,085 pairs whose plain score was
+# right, and by at least 0.02 for the 904 pairs whose plain score was wrong.
+# The largest error of a grid score was 6.7e-6.
+_PLAIN_SCORE_TOLERANCE = 1e-5
 # `oriented_iou`: a box has a measurable footprint only when its area is at
 # least this many float64 epsilons times its largest absolute coordinate times
-# its longest edge. Measured against exact rational arithmetic: the largest
-# error just above this limit was 4.6e-7 (51,200 nearly identical pairs). With
-# a limit of 2.5e8 the same pairs reached 1.02e-6.
-_THIN_BOX_EPSILONS = 5e8
+# its longest edge: a thickness of 2**-27 (7.5e-9) of the coordinate, one
+# eighth of the smallest float32 step there. Measured against exact rational
+# arithmetic just above this limit: the largest error was 1.5e-7 for a plain
+# score (59,993 nearly identical pairs) and 4.2e-6 for a grid score (66 pairs).
+# With 2**23 the plain scores of the same kind of pairs reached 3.7e-7 and the
+# grid scores 7.5e-6 (36,000 pairs).
+_THIN_BOX_EPSILONS = 2.0**25
 # Points are collinear when none lies farther from the line through the two
 # extreme points than this fraction of the distance between those two points.
 _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
@@ -195,27 +209,43 @@ def obb_angle(corners: Any) -> np.ndarray:
 
 
 def quad_area(corners: Any) -> np.ndarray:
-    """Compute the area enclosed by each box with the shoelace formula.
+    """Compute the area enclosed by each box.
+
+    The area is half of the cross product of the two diagonals,
+    ``corner0 -> corner2`` and ``corner1 -> corner3``. This is the shoelace
+    formula of a quadrilateral with its terms collected.
+
+    * All 8 listings of one box (4 start corners, 2 directions) give the same
+      value, bit for bit: another listing swaps the two diagonals or flips
+      their signs, which changes at most the sign of the cross product.
+    * The value does not depend on where the box lies: only differences of
+      corners are multiplied.
+    * The value is rounded as ``float64`` arithmetic rounds it. A box thinner
+      than the rounding of its own coordinates (less than about one ``float64``
+      step of its largest coordinate) can get any small area, 0.0 included.
 
     Args:
         corners: Boxes of shape ``(N, 4, 2)``.
 
     Returns:
-        Array ``(N,)`` of non-negative areas in square pixels. Exact for any
-        simple quadrilateral in either winding order. A self-intersecting
-        ("bow-tie") quadrilateral gives the absolute difference of its two lobes.
-        The result does not depend on where the box lies: coordinates are taken
-        relative to corner 0 before they are multiplied.
+        Array ``(N,)`` of non-negative areas in square pixels, for any simple
+        quadrilateral in either winding order. A self-intersecting ("bow-tie")
+        quadrilateral gives the absolute difference of its two lobes. A box
+        with a NaN or infinite coordinate gives NaN.
     """
     corners = _as_corners(corners)
-    # NaN or inf propagate as NaN; keep their arithmetic quiet.
+    # Half of the cross product of the two diagonals: the shoelace formula of a
+    # quadrilateral with its terms collected. Only differences of corners are
+    # multiplied; products of raw coordinates cancel catastrophically far from
+    # the origin (a unit square at 1e8 would give 0.0). Another listing of the
+    # same box swaps the diagonals or flips their signs, which changes at most
+    # the sign of the cross product, so all 8 listings give the same bits.
     with np.errstate(invalid="ignore", over="ignore"):
-        # Products of raw coordinates cancel catastrophically far from the
-        # origin (a unit square at 1e8 would give 0.0).
-        local = corners - corners[:, :1, :]
-        x, y = local[..., 0], local[..., 1]
-        following_x, following_y = np.roll(x, -1, axis=1), np.roll(y, -1, axis=1)
-        return 0.5 * np.abs((x * following_y - following_x * y).sum(axis=1))
+        first = corners[:, 2] - corners[:, 0]
+        second = corners[:, 3] - corners[:, 1]
+        area = 0.5 * np.abs(first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0])
+    # An infinite corner would give inf for some listings and NaN for others.
+    return np.where(np.isfinite(corners).all(axis=(1, 2)), area, np.nan)
 
 
 def obb_anchor_points(corners: Any, position: Union[sv.Position, str]) -> np.ndarray:
@@ -287,31 +317,61 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     * a box against a box with the same footprint corners scores exactly 1.0,
       in any of the 8 listings.
 
-    Precision grid: each pair is intersected on a grid of its own, a power of
-    two between ``2**-46`` and ``2**-45`` of the largest absolute coordinate of
-    its two boxes (128 ``float64`` steps at that coordinate; 5.8e-11 px at
-    4,000 px). Reason, measured with shapely 2.0.7 (GEOS 3.11.4): without a
-    grid the intersection of two nearly identical boxes can come back empty.
-    Of 300,000 boxes (long side 1 to 3,162 px, short side 1e-6 to 1 of it,
-    centred within 5 box lengths of the origin), 130 scored 0.0 against a copy
-    of themselves moved by one ``float64`` step per coordinate. With the grid
-    none of the same 300,000 scored below 0.99.
+    Plain score and precision grid: every pair is intersected twice. Once
+    plain, without a precision grid. Once on a grid of its own: a power of two
+    between ``2**-46`` and ``2**-45`` of the largest absolute coordinate of its
+    two boxes (128 ``float64`` steps at that coordinate; 5.8e-11 px at
+    4,000 px). The result is the plain score, bit for bit, when the grid score
+    is within 1e-5 of it. Otherwise the plain intersection failed and the
+    result is the grid score. So an ordinary pair gets the plain ``shapely``
+    score: two 30 px wide rectangles, one moved by 10 px, score exactly 0.5.
+
+    Why the plain score is checked. Measured with shapely 2.0.7 (GEOS 3.11.4),
+    the plain intersection of two boxes with nearly collinear edges can fail in
+    three ways, without an error:
+
+    * it is empty for two nearly identical boxes. Of 300,000 boxes (long side
+      1 to 3,162 px, short side 1e-4 to 1 of it, centred on the origin or
+      within 0.3 box lengths of it), 191 had a plain score of 0.0 against a
+      copy of themselves moved by one ``float64`` step per coordinate;
+    * it is one whole box for two boxes that only abut. Of 100,000 boxes (long
+      side 1 to 3,162 px, short side 1e-2 to 1 of it), 613 had a plain score
+      above 0.999 against a copy moved by their own thickness, and 1,715 of
+      100,000 against a copy moved by their own length. The exact score of
+      such a pair is 0.0, or the sliver that rounding leaves (2.2e-16 at most
+      in these pairs);
+    * it is a part of a box for such pairs: of 100,000 copies moved by the
+      thickness and along the length, 30 had a plain score of 0.45 to 1.0.
+
+    The grid score was right for every one of these pairs. The returned scores
+    of 800,000 pairs with nearly collinear edges (the three layouts above and
+    five more: a copy moved along or across its own axes, a box inside another
+    one that shares an edge with it, one half of a box, a grown box) were all
+    within 7.6e-13 of the exact value.
 
     Accuracy, measured against exact rational arithmetic on the same
     ``float64`` inputs (``fractions.Fraction``), on nearly identical pairs
     (tiny turn, tiny shift, one to three ``float64`` steps per coordinate,
     another thickness, another listing) with box lengths from 1e-3 to 1e6 px.
     The error grows as a box gets thinner. With ``r`` the thickness of a box
-    divided by its largest absolute coordinate:
+    divided by its largest absolute coordinate, for the pairs that got their
+    plain score:
 
     * ``r`` of 1e-2 or more (a 40 px thick box at 4,000 px): largest error
-      4.3e-12 on 52,341 pairs;
-    * ``r`` of 1e-5 or more: largest error 4.9e-9 on 169,306 pairs;
-    * ``r`` from 1.1e-7 (the thin-box limit below) to 1.2e-7: largest error
-      4.6e-7 on 51,200 pairs.
+      4.8e-14 on 52,861 pairs;
+    * ``r`` of 1e-5 or more: largest error 5.2e-11 on 171,302 pairs;
+    * ``r`` of 1e-7 or more: largest error 4.4e-9 on 249,506 pairs;
+    * ``r`` from 7.5e-9 (the thin-box limit below) to 8.2e-9: largest error
+      1.5e-7 on 59,993 pairs.
+
+    For the pairs that got their grid score: largest error 9.2e-9 on 42 pairs
+    with ``r`` of 1e-7 or more, and 4.2e-6 on 66 pairs with ``r`` from 7.5e-9
+    to 8.2e-9 (the 66 of 1,000,000 copies moved by up to three ``float64``
+    steps whose plain intersection was empty).
 
     So every measured score of two boxes with a footprint was within 1e-6 of
-    the exact value. A box thinner than the limit has no measurable footprint.
+    the exact value when it was a plain score, and within 1e-5 when it was a
+    grid score. A box thinner than the limit has no measurable footprint.
 
     Boxes without a measurable footprint score 0.0 against every box, themselves
     included:
@@ -320,12 +380,18 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     * a box with zero area (a point, a line);
     * a quadrilateral whose outline crosses or touches itself (a "bow-tie"; a
       rectangle listed in a non-consecutive corner order is one);
-    * a thin box: its area is below ``5e8 * eps * m * e``, with ``eps`` the
+    * a thin box: its area is below ``2**25 * eps * m * e``, with ``eps`` the
       ``float64`` epsilon (2.2e-16), ``m`` its largest absolute coordinate and
-      ``e`` its longest edge. For a long box this is a thickness below 1.1e-7
-      of ``m``: 4.4e-4 px for a box that reaches 4,000 px, less than two
-      ``float32`` steps there (2.4e-4 px each). The precision grid cannot
-      measure a thinner box to 1e-6;
+      ``e`` its longest edge. For a long box this is a thickness below 7.5e-9
+      of ``m``: 3.0e-5 px for a box that reaches 4,000 px. That is one eighth
+      of the smallest ``float32`` step at ``m`` (6.0e-8 of ``m``), so a box
+      with ``float32`` corners that is one such step thick has a footprint. A
+      1 px square has a footprint up to coordinate 1.3e8 px (``2**27``). The
+      rule uses absolute coordinates, not coordinates relative to the box: a
+      stored coordinate near ``m`` is already rounded to ``eps * m``. A
+      thinner box is not measured, because the error of a grid score grows as
+      a box gets thinner: just above this limit it was 6.7e-6 at most
+      (200,000 pairs, whichever score was returned);
     * a box outside the range in which the intersection is reliable: a
       coordinate above 1e75 in absolute value, or an area below 1e-150 square
       pixels. Reason, measured with shapely 2.0.7 (GEOS 3.11.4) without a
@@ -334,13 +400,15 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
       pairs at every tested size from 1e104 to 1e152 px, and from 1e-160 to
       1e-104 px for boxes at the origin. It raised for no pair at any tested
       size from 1e-100 to 1e100 px. The two limits keep 25 orders of magnitude
-      of margin at each end. With the precision grid it raised for none of
-      4,000 such pairs at each of 11 sizes from 1e-74 to 5e74 px.
+      of margin at each end. The two intersections of this function, plain
+      and on the grid, raised for none of 4,000 such pairs at each of 11 sizes
+      from 1e-74 to 5e74 px.
 
     Cost: pairs whose upright bounds do not overlap are never intersected, so
-    they cost only the comparison of the bounds. Boxes that touch only along an
-    edge or at a corner share no area and score 0.0. Working memory besides the
-    result: see ``_OVERLAP_PAIRS_PER_CHUNK``.
+    they cost only the comparison of the bounds. Every other pair is
+    intersected twice. Boxes that touch only along an edge or at a corner
+    share no area and score 0.0. Working memory besides the result: see
+    ``_OVERLAP_PAIRS_PER_CHUNK``.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
@@ -396,16 +464,22 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
         position = differs.argmax(axis=1)
         pair = np.arange(len(rows))
         swapped = first[pair, position] > second[pair, position]
-        shared = _shared_areas(
+        plain, on_the_grid = _shared_areas(
             np.where(swapped, regions_b[columns], regions_a[rows]),
             np.where(swapped, regions_a[rows], regions_b[columns]),
             np.maximum(largest_a[rows], largest_b[columns]),
         )
         # Adding two numbers does not depend on their order. Both areas are
-        # positive and the shared area exceeds neither by more than rounding,
+        # positive and a shared area exceeds neither by more than rounding,
         # so the union is positive.
-        union = areas_a[rows] + areas_b[columns] - shared
-        scores = np.clip(shared / union, 0.0, 1.0)
+        covered = areas_a[rows] + areas_b[columns]
+        scores = np.clip(plain / (covered - plain), 0.0, 1.0)
+        checked = np.clip(on_the_grid / (covered - on_the_grid), 0.0, 1.0)
+        # The plain score stands when the grid confirms it. Otherwise the
+        # plain intersection failed (see the docstring) and the grid score is
+        # the result.
+        confirmed = np.abs(scores - checked) <= _PLAIN_SCORE_TOLERANCE
+        scores = np.where(confirmed, scores, checked)
         # Equal footprints: exactly 1.0, not 1.0 minus a rounding error.
         scores[~differs.any(axis=1)] = 1.0
         overlaps[rows, columns] = scores
@@ -414,16 +488,19 @@ def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
 
 def _shared_areas(
     first: np.ndarray, second: np.ndarray, largest_coordinate: np.ndarray
-) -> np.ndarray:
-    """Measure the area each pair of polygons shares, on a precision grid.
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Measure the area each pair of polygons shares: plain and on a grid.
 
-    Each pair is intersected on a grid of its own: a power of two between
-    ``2**-46`` and ``2**-45`` of the largest absolute coordinate of its two
-    boxes (128 steps of ``float64`` at that coordinate). The grid is chosen
-    from the pair alone, so the result does not depend on the other pairs.
-    ``shapely.intersection`` takes one grid per call, so pairs are grouped by
-    grid. Without a grid the intersection of some nearly identical boxes comes
-    back empty; see ``oriented_iou`` for the measurement.
+    The plain intersection, without a precision grid, is the ``shapely``
+    result that ``oriented_iou`` returns for an ordinary pair. It can fail
+    without an error for boxes with nearly collinear edges (empty for nearly
+    identical boxes, a whole box for boxes that only abut; see ``oriented_iou``
+    for the measurements), so every pair is also intersected on a grid of its
+    own: a power of two between ``2**-46`` and ``2**-45`` of the largest
+    absolute coordinate of its two boxes (128 steps of ``float64`` at that
+    coordinate). The grid is chosen from the pair alone, so the result does
+    not depend on the other pairs. ``shapely.intersection`` takes one grid per
+    call, so pairs are grouped by grid. GEOS errors are not caught.
 
     Args:
         first: Polygons, one per pair.
@@ -431,23 +508,25 @@ def _shared_areas(
         largest_coordinate: The largest absolute coordinate of each pair.
 
     Returns:
-        Array of shared areas, one per pair.
+        ``(plain, on_the_grid)``: two arrays of shared areas, one value per
+        pair each.
     """
     import shapely
 
+    plain = shapely.area(shapely.intersection(first, second))
     # largest == mantissa * 2**exponent with the mantissa in [0.5, 1).
     exponents = np.frexp(largest_coordinate)[1]
-    shared = np.empty(len(first), dtype=np.float64)
+    on_the_grid = np.empty(len(first), dtype=np.float64)
     for exponent in np.unique(exponents):
         chosen = exponents == exponent
-        shared[chosen] = shapely.area(
+        on_the_grid[chosen] = shapely.area(
             shapely.intersection(
                 first[chosen],
                 second[chosen],
                 grid_size=float(np.ldexp(1.0, int(exponent) - _OVERLAP_GRID_BITS)),
             )
         )
-    return shared
+    return plain, on_the_grid
 
 
 # The 8 ways to list one quadrilateral: 4 start corners, 2 directions.
@@ -506,11 +585,10 @@ def _footprints(boxes: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     corners = listed[in_range].reshape(-1, 4, 2)
     built = shapely.polygons(corners)
     measured = shapely.area(built)
-    # A thinner box cannot be measured to 1e-6 on the precision grid of
-    # `_shared_areas`; see the thin-box rule in `oriented_iou`.
-    longest_edge = np.linalg.norm(
-        np.roll(corners, -1, axis=1) - corners, axis=2
-    ).max(axis=1)
+    # A thinner box is not measured; see the thin-box rule in `oriented_iou`.
+    longest_edge = np.linalg.norm(np.roll(corners, -1, axis=1) - corners, axis=2).max(
+        axis=1
+    )
     thinnest_area = (
         _THIN_BOX_EPSILONS
         * np.finfo(np.float64).eps
@@ -639,18 +717,23 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
     exactly 0.0 and ``serialise_native_obb`` rejects it, at any angle. The same
     rule applies to a quadrilateral.
 
-    A side is at zero when what is left of it, ``w + dw``, is not longer than
-    ``1e-12 * w + 8 * eps * m``. ``eps`` is the ``float64`` epsilon (2.2e-16)
-    and ``m`` is the largest absolute coordinate of that box. The same rule
-    applies to the height. The reason: the side is measured from the corners in
-    ``float64``, and the measured length is off by up to 1.2 ``eps`` times
-    ``m`` (measured on 60,000 random boxes). The measured width of a turned
-    120 px box can be 120.00000000000003, and a 0.5 px wide box at coordinate
-    8,000 measures 0.5 plus 9e-13. Without the allowance, shrinking by the
-    exact side would leave a sliver with a positive area. The allowance grows
-    with the coordinates: it is about 1.4e-11 px at coordinate 8,000. A side
-    left shorter than the allowance collapses too. A side left longer is kept
-    as it is, however short.
+    Only a side that is shrunk can collapse. A side with zero or positive
+    growth is kept, however short it is: a box narrower than the allowance
+    below comes back bit for bit from a growth of zero (``-0.0`` counts as
+    zero).
+
+    A shrunk side is at zero when what is left of it, ``w + dw``, is not longer
+    than ``1e-12 * w + 8 * eps * m``. ``eps`` is the ``float64`` epsilon
+    (2.2e-16) and ``m`` is the largest absolute coordinate of that box. The
+    same rule applies to the height. The reason: the side is measured from the
+    corners in ``float64``, and the measured length is off by up to 1.2 ``eps``
+    times ``m`` (measured on 60,000 random boxes). The measured width of a
+    turned 120 px box can be 120.00000000000003, and a 0.5 px wide box at
+    coordinate 8,000 measures 0.5 plus 9e-13. Without the allowance, shrinking
+    by the exact side would leave a sliver with a positive area. The allowance
+    grows with the coordinates: it is about 1.4e-11 px at coordinate 8,000. A
+    shrunk side left shorter than the allowance collapses too. A side left
+    longer is kept as it is, however short.
 
     A non-rectangular quadrilateral is scaled about its centroid (the mean of its
     corners) instead. Its front axis is the mean of the edges
@@ -717,12 +800,13 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
         )
         growth_front = np.where(valid, dw, 0.0)
         growth_side = np.where(valid, dh, 0.0)
-        no_width = ~(
+        # Only a side that is shrunk can collapse (-0.0 is not below zero): a
+        # growth of zero keeps a side that is shorter than the allowance.
+        no_width = (growth_front < 0) & ~(
             width + growth_front > _COLLAPSED_SIDE_TOLERANCE * width + coordinate_error
         )
-        no_height = ~(
-            height + growth_side
-            > _COLLAPSED_SIDE_TOLERANCE * height + coordinate_error
+        no_height = (growth_side < 0) & ~(
+            height + growth_side > _COLLAPSED_SIDE_TOLERANCE * height + coordinate_error
         )
         # A side that stops at zero loses exactly its own length.
         growth_front = np.where(no_width, -width, growth_front)
