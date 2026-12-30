@@ -1,23 +1,107 @@
+import importlib
 import json
 import math
+from dataclasses import replace
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock
+from uuid import UUID
 
 import numpy as np
 import pytest
 import supervision as sv
+import torch
+from pydantic import ValidationError
+from roboflow_workflows import environment
+from roboflow_workflows.core_steps.common import serializers, serializers_tensor
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
+    _native_obb_to_sv,
     annotate_native_obb,
+    deserialize_native_obb,
+    native_corners,
     native_obb_from_inference,
+    native_obb_to_sv,
     native_obb_to_tensor,
+    replace_native_corners,
     serialise_native_obb,
 )
+from roboflow_workflows.core_steps.common.oriented_entities import (
+    OrientedObjectDetectionPrediction,
+    OrientedQuadrilateralPrediction,
+    OrientedWorkflowInferenceResponse,
+    OrientedWorkflowRectanglePrediction,
+)
+from roboflow_workflows.core_steps.common.oriented_geometry import grow_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     native_detections_to_root_coordinates,
     take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
     scale_sv_detections,
     sv_detections_to_root_coordinates,
 )
+from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
+    decode_oriented_detections,
+)
+from roboflow_workflows.core_steps.fusion.detections_consensus import (
+    v1 as detections_consensus_v1,
+)
+from roboflow_workflows.core_steps.fusion.detections_stitch import (
+    v1 as detections_stitch_v1,
+)
+from roboflow_workflows.core_steps.models.roboflow.object_detection import (
+    v1 as object_detection_v1,
+)
+from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+    v1 as oriented_object_detection_v1,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
+    v1 as custom_metadata_v1,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
+    v1_tensor as custom_metadata_v1_tensor,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
+    v1 as model_monitoring_v1,
+)
+from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
+    v1_tensor as model_monitoring_v1_tensor,
+)
+from roboflow_workflows.core_steps.transformations.detections_combine import (
+    v1 as detections_combine_v1,
+)
+from roboflow_workflows.core_steps.transformations.detections_combine import (
+    v1_tensor as detections_combine_v1_tensor,
+)
+from roboflow_workflows.core_steps.transformations.detections_filter import (
+    v1 as detections_filter_v1,
+)
+from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+    v1 as dynamic_crop_v1,
+)
+from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+    v1_tensor as dynamic_crop_v1_tensor,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction import (
+    v1 as perspective_correction_v1,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction import (
+    v1_tensor as perspective_correction_v1_tensor,
+)
+from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError, WorkflowError
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.entities.base import (
+    Batch,
+    ImageParentMetadata,
+    WorkflowImageData,
+)
+from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+
+from inference_models.models.base.object_detection import Detections
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 
 def response():
@@ -2291,16 +2375,6 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
     does not call the changed converter; its behaviour is unchanged and is not
     pinned here.
     """
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
-    from roboflow_workflows.core_steps.models.roboflow.object_detection import v1
-    from roboflow_workflows.errors import RuntimeInputError, WorkflowError
-    from roboflow_workflows.execution_engine.entities.base import (
-        Batch,
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
 
     payload = response()
     if empty:
@@ -2311,7 +2385,7 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
     )
-    block = v1.RoboflowObjectDetectionModelBlockV1(
+    block = object_detection_v1.RoboflowObjectDetectionModelBlockV1(
         model_manager=model_manager,
         api_key="key",
         step_execution_mode=StepExecutionMode.LOCAL,
@@ -2375,11 +2449,6 @@ LINEAGE = {
 
 
 def _workflow_image(parent_id="image"):
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id=parent_id),
         numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
@@ -2388,9 +2457,6 @@ def _workflow_image(parent_id="image"):
 
 def _model_prediction(*, rows=slice(None), inference_id="inference-1"):
     """Build what the Oriented Object Detection Model block builds, as NumPy."""
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
-    )
 
     payload = {**response(), "inference_id": inference_id}
     payload["predictions"] = payload["predictions"][rows]
@@ -2447,16 +2513,13 @@ def _row_values(carrier, key):
 
 
 def _is_fresh_id(value):
-    from uuid import UUID
-
     return str(UUID(value)) == value
 
 
 def _stitch(first, second):
     """Run Detections Stitch v1, which calls ``sv.Detections.merge`` on its inputs."""
-    from roboflow_workflows.core_steps.fusion.detections_stitch import v1 as stitch
 
-    return stitch.DetectionsStitchBlockV1().run(
+    return detections_stitch_v1.DetectionsStitchBlockV1().run(
         reference_image=_workflow_image(),
         predictions=[first, second],
         overlap_filtering_strategy="none",
@@ -2466,11 +2529,8 @@ def _stitch(first, second):
 
 def _consensus(first, second):
     """Run Detections Consensus v1, which merges the detections that agree."""
-    from roboflow_workflows.core_steps.fusion.detections_consensus import (
-        v1 as consensus,
-    )
 
-    [agreed] = consensus.DetectionsConsensusBlockV1().run(
+    [agreed] = detections_consensus_v1.DetectionsConsensusBlockV1().run(
         predictions_batches=[[first], [second]],
         required_votes=2,
         class_aware=True,
@@ -2478,10 +2538,10 @@ def _consensus(first, second):
         confidence=0.0,
         classes_to_consider=None,
         required_objects=None,
-        presence_confidence_aggregation=consensus.AggregationMode.MAX,
-        detections_merge_confidence_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_coordinates_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_mask_aggregation=consensus.MaskAggregationMode.UNION,
+        presence_confidence_aggregation=detections_consensus_v1.AggregationMode.MAX,
+        detections_merge_confidence_aggregation=detections_consensus_v1.AggregationMode.AVERAGE,
+        detections_merge_coordinates_aggregation=detections_consensus_v1.AggregationMode.AVERAGE,
+        detections_merge_mask_aggregation=detections_consensus_v1.MaskAggregationMode.UNION,
     )
     return agreed["predictions"]
 
@@ -2544,11 +2604,6 @@ def test_parsed_response_without_an_inference_id_gets_a_fresh_one(without):
 
 
 def test_model_block_output_states_type_and_inference_id(monkeypatch):
-    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
-    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
-        v1,
-    )
-
     class FakeClient:
         def __init__(self, api_url, api_key):
             pass
@@ -2568,8 +2623,8 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
                 {**response(), "inference_id": "inference-2", "predictions": []},
             ]
 
-    monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
-    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+    monkeypatch.setattr(oriented_object_detection_v1, "InferenceHTTPClient", FakeClient)
+    block = oriented_object_detection_v1.RoboflowOrientedObjectDetectionModelBlockV1(
         model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
     )
 
@@ -2583,7 +2638,7 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
 
     assert [set(output) for output in outputs] == [{"predictions"}] * 2
     full, empty = (output["predictions"] for output in outputs)
-    if v1.ENABLE_TENSOR_DATA_REPRESENTATION:
+    if oriented_object_detection_v1.ENABLE_TENSOR_DATA_REPRESENTATION:
         assert set(full.image_metadata) == TENSOR_HEADER | LINEAGE | {"inference_id"}
         assert full.image_metadata["prediction_type"] == ORIENTED
         assert full.image_metadata["inference_id"] == "inference-1"
@@ -2609,9 +2664,6 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
 def test_workflow_input_states_type_and_inference_id(
     monkeypatch, tensor, empty, supplied
 ):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
     payload = response()
     if empty:
@@ -2651,8 +2703,6 @@ def test_workflow_input_states_type_and_inference_id(
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_tensor_conversion_states_both_in_the_header_and_keeps_the_rows(empty):
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-
     source = _model_prediction(rows=slice(0) if empty else slice(None))
 
     carrier = native_obb_to_tensor(source)
@@ -2688,8 +2738,6 @@ def test_tensor_carriers_read_as_numpy_inputs_keep_no_header_copy(monkeypatch):
     """Two tensor carriers hold two inference ids in their headers. Read with
     the NumPy representation they must still merge, as on main, so the
     deserializer drops the header copies; the data columns state both."""
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
     first = native_obb_to_tensor(_model_prediction(inference_id="inference-1"))
@@ -2713,10 +2761,7 @@ def test_tensor_carriers_read_as_numpy_inputs_keep_no_header_copy(monkeypatch):
 @pytest.mark.parametrize("tensor", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
 def test_serialized_output_is_what_it_was_before_the_two_columns(tensor, empty):
-    """Nothing changes on the wire: the serializer writes a fixed set of fields."""
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
+    """Nothing changes on the wire: the serializer does not write the two columns."""
 
     payload = response()
     if empty:
@@ -2774,9 +2819,6 @@ def test_hand_built_carrier_without_the_two_columns_does_not_merge_directly(
 def test_hand_built_carrier_that_states_both_merges_directly(
     monkeypatch, hand_built_first, repaired_by
 ):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
     hand_built = _hand_built_carrier()
     fresh = _same_box(hand_built)
@@ -2815,20 +2857,11 @@ def test_hand_built_carrier_combines_with_a_model_prediction(
     tensor, hand_built_first, converted
 ):
     """Detections Combine keeps working for a carrier without the two columns."""
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1,
-        v1_tensor,
-    )
-
-    from inference_models.models.base.object_detection import Detections
 
     hand_built, fresh = _hand_built_carrier(), _model_prediction()
-    module = v1
+    module = detections_combine_v1
     if tensor:
-        import torch
-
-        module, fresh = v1_tensor, native_obb_to_tensor(fresh)
+        module, fresh = detections_combine_v1_tensor, native_obb_to_tensor(fresh)
         if converted:
             hand_built = native_obb_to_tensor(hand_built)
         else:
@@ -2867,20 +2900,12 @@ def test_hand_built_carrier_combines_with_a_model_prediction(
 
 def test_model_prediction_and_vlm_prediction_have_the_same_layout():
     """Every producer builds the same columns, so their outputs keep combining."""
-    from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
-        decode_oriented_detections,
-    )
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1,
-        v1_tensor,
-    )
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
     model = _model_prediction()
-    module = v1
+    module = detections_combine_v1
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         model = native_obb_to_tensor(model)
-        module = v1_tensor
+        module = detections_combine_v1_tensor
     answer = json.dumps(
         {
             "oriented_detections": [
@@ -2926,28 +2951,17 @@ def test_model_prediction_and_vlm_prediction_have_the_same_layout():
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_type_and_inference_id_survive_filter_crop_and_perspective_correction(tensor):
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-    from roboflow_workflows.core_steps.transformations.dynamic_crop import v1 as crop
-    from roboflow_workflows.core_steps.transformations.dynamic_crop import (
-        v1_tensor as crop_tensor,
-    )
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1 as correction,
-    )
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1_tensor as correction_tensor,
-    )
-
     image = _workflow_image()
     source = _model_prediction()
+    correction = perspective_correction_v1
     if tensor:
         source = native_obb_to_tensor(source)
         selected = take_detections_by_indices(source, [1])
-        cropped = crop_tensor.crop_image(image, source, 0, "black")
-        correction = correction_tensor
+        cropped = dynamic_crop_v1_tensor.crop_image(image, source, 0, "black")
+        correction = perspective_correction_v1_tensor
     else:
         selected = source[[1]]
-        cropped = crop.crop_image(
+        cropped = dynamic_crop_v1.crop_image(
             image, source, mask_opacity=0, background_color="black"
         )
     warped = correction.PerspectiveCorrectionBlockV1().run(
@@ -2989,19 +3003,13 @@ class _DictCache:
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_custom_metadata_receives_the_inference_id_of_an_oriented_prediction(tensor):
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
-        v1,
-        v1_tensor,
-    )
-
     predictions = _model_prediction(inference_id="inference-1")
     if tensor:
         predictions = native_obb_to_tensor(predictions)
     platform_client = MagicMock()
     platform_client.get_roboflow_workspace.return_value = "workspace"
-    block = (v1_tensor if tensor else v1).RoboflowCustomMetadataBlockV1(
+    module = custom_metadata_v1_tensor if tensor else custom_metadata_v1
+    block = module.RoboflowCustomMetadataBlockV1(
         cache=_DictCache(),
         api_key="key",
         background_tasks=None,
@@ -3032,20 +3040,14 @@ def test_custom_metadata_receives_the_inference_id_of_an_oriented_prediction(ten
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_model_monitoring_receives_model_type_and_inference_id(tensor):
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
-        v1,
-        v1_tensor,
-    )
-
     predictions = _model_prediction(inference_id="inference-1")
     if tensor:
         predictions = native_obb_to_tensor(predictions)
     platform_client = MagicMock()
     platform_client.get_roboflow_workspace.return_value = "workspace"
     platform_client.get_system_info.return_value = {}
-    block = (v1_tensor if tensor else v1).ModelMonitoringInferenceAggregatorBlockV1(
+    module = model_monitoring_v1_tensor if tensor else model_monitoring_v1
+    block = module.ModelMonitoringInferenceAggregatorBlockV1(
         cache=_DictCache(),
         api_key="key",
         background_tasks=None,
@@ -3085,6 +3087,333 @@ def test_model_monitoring_receives_model_type_and_inference_id(tensor):
     ]
 
 
+def _two_model_runs_combined(tensor):
+    """Join two oriented model runs with Detections Combine v1.
+
+    Row 0 (plane, 0.9) comes from ``inference-1`` and row 1 (stone, 0.8) from
+    ``inference-2``. The tensor header states ``inference-1``, the id of row 0.
+    """
+    first = _model_prediction(rows=slice(0, 1), inference_id="inference-1")
+    second = _model_prediction(rows=slice(1, 2), inference_id="inference-2")
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+    return module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+
+def _keep_rows(carrier, rows):
+    """Keep the given rows, as Detections Filter does."""
+    if isinstance(carrier, sv.Detections):
+        return carrier[rows]
+    return take_detections_by_indices(carrier, rows)
+
+
+def _sink_platform_client():
+    platform_client = MagicMock()
+    platform_client.get_roboflow_workspace.return_value = "workspace"
+    platform_client.get_system_info.return_value = {}
+    return platform_client
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize(
+    "kept_rows, expected_ids",
+    [
+        ([0, 1], ["inference-1", "inference-2"]),
+        ([0], ["inference-1"]),
+        ([1], ["inference-2"]),
+        ([], None),
+    ],
+)
+def test_custom_metadata_tags_the_inference_of_every_kept_oriented_row(
+    tensor, kept_rows, expected_ids
+):
+    # Finding R01: the tensor block read the header id, which is the id of the
+    # first row before the filter. It tagged a model run whose detection the
+    # filter had removed, also when no row was left.
+    predictions = _keep_rows(_two_model_runs_combined(tensor), kept_rows)
+    platform_client = _sink_platform_client()
+    module = custom_metadata_v1_tensor if tensor else custom_metadata_v1
+    block = module.RoboflowCustomMetadataBlockV1(
+        cache=_DictCache(),
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        platform_client=platform_client,
+    )
+
+    result = block.run(
+        fire_and_forget=False,
+        field_name="location",
+        field_value="toronto",
+        predictions=predictions,
+    )
+
+    if expected_ids is None:
+        assert result["error_status"] is True
+        assert "no inference_ids were received" in result["message"]
+        platform_client.add_custom_metadata.assert_not_called()
+        return
+    assert result == {
+        "error_status": False,
+        "message": "Custom metadata upload was successful",
+    }
+    [call] = platform_client.add_custom_metadata.call_args_list
+    assert sorted(call.kwargs.pop("inference_ids")) == expected_ids
+    assert call.kwargs == {
+        "api_key": "key",
+        "workspace_id": "workspace",
+        "field_name": "location",
+        "field_value": "toronto",
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize(
+    "kept_rows, expected",
+    [
+        ([0, 1], [("plane", 0.9, "inference-1"), ("stone", 0.8, "inference-2")]),
+        ([0], [("plane", 0.9, "inference-1")]),
+        ([1], [("stone", 0.8, "inference-2")]),
+        ([], []),
+    ],
+)
+def test_model_monitoring_reports_the_inference_of_every_kept_oriented_row(
+    tensor, kept_rows, expected
+):
+    # Finding R01: the tensor block paired every row with the header id.
+    predictions = _keep_rows(_two_model_runs_combined(tensor), kept_rows)
+    platform_client = _sink_platform_client()
+    module = model_monitoring_v1_tensor if tensor else model_monitoring_v1
+    block = module.ModelMonitoringInferenceAggregatorBlockV1(
+        cache=_DictCache(),
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        platform_client=platform_client,
+    )
+
+    result = block.run(
+        fire_and_forget=False,
+        frequency=0,
+        predictions=predictions,
+        unique_aggregator_key="oriented-model-monitoring",
+        model_id="workspace/project/1",
+    )
+
+    assert result == {"error_status": False, "message": "Data sent successfully"}
+    [call] = platform_client.send_inference_results_to_model_monitoring.call_args_list
+    reported = sorted(
+        call.args[2]["inference_results"], key=lambda row: row["class_name"]
+    )
+    assert reported == [
+        {
+            "class_name": class_name,
+            "confidence": pytest.approx(confidence),
+            "inference_id": inference_id,
+            "model_type": ORIENTED,
+            "model_id": "workspace/project/1",
+        }
+        for class_name, confidence, inference_id in expected
+    ]
+
+
+class _TwoModelRuns:
+    """Stands in for the model manager: one plane per run, at 0.7 and at 0.95.
+
+    Model ``forklifts/1`` answers with inference id ``run-forklifts/1`` and
+    confidence 0.7, model ``forklifts/2`` with ``run-forklifts/2`` and 0.95.
+    """
+
+    def add_model(self, **_):
+        pass
+
+    def run_oriented_object_detection(self, **kwargs):
+        model_id = kwargs["model_id"]
+        payload = response()
+        payload["inference_id"] = f"run-{model_id}"
+        payload["predictions"] = payload["predictions"][:1]
+        payload["predictions"][0]["detection_id"] = f"plane-{model_id}"
+        payload["predictions"][0]["confidence"] = (
+            0.95 if model_id == "forklifts/2" else 0.7
+        )
+        return [payload]
+
+
+_MONITORING_KEY = "two-model-runs"
+_MONITORING_LAST_REPORT = (
+    "workflows:steps_cache:roboflow_core/model_monitoring_inference_aggregator@v1:"
+    f"{_MONITORING_KEY}:last_report_time"
+)
+
+
+def _run_two_models_filter_and_sinks(minimal_confidence):
+    """Run `two models -> Combine v1 -> Filter v1 -> both sinks` in the engine.
+
+    Returns the two step outputs and the platform client that took the calls.
+    """
+    detect = {
+        "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+        "name": "first",
+        "images": "$inputs.image",
+        "model_id": "forklifts/1",
+    }
+    steps = [
+        detect,
+        {**detect, "name": "second", "model_id": "forklifts/2"},
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combine",
+            "prediction_one": "$steps.first.predictions",
+            "prediction_two": "$steps.second.predictions",
+        },
+        {
+            "type": "roboflow_core/detections_filter@v1",
+            "name": "filter",
+            "predictions": "$steps.combine.predictions",
+            "operations": [
+                {
+                    "type": "DetectionsFilter",
+                    "filter_operation": {
+                        "type": "StatementGroup",
+                        "statements": [
+                            {
+                                "type": "BinaryStatement",
+                                "left_operand": {
+                                    "type": "DynamicOperand",
+                                    "operations": [
+                                        {
+                                            "type": "ExtractDetectionProperty",
+                                            "property_name": "confidence",
+                                        }
+                                    ],
+                                },
+                                "comparator": {"type": "(Number) >="},
+                                "right_operand": {
+                                    "type": "StaticOperand",
+                                    "value": minimal_confidence,
+                                },
+                            }
+                        ],
+                    },
+                }
+            ],
+        },
+        {
+            "type": "roboflow_core/first_non_empty_or_default@v1",
+            "name": "model_id",
+            "data": ["$inputs.model_id"],
+            "default": "forklifts/1",
+        },
+        {
+            "type": "roboflow_core/roboflow_custom_metadata@v1",
+            "name": "metadata",
+            "predictions": "$steps.filter.predictions",
+            "field_name": "location",
+            "field_value": "dock-3",
+            "fire_and_forget": False,
+        },
+        {
+            "type": "roboflow_core/model_monitoring_inference_aggregator@v1",
+            "name": "monitoring",
+            "predictions": "$steps.filter.predictions",
+            "model_id": "$steps.model_id.output",
+            "frequency": 1,
+            "unique_aggregator_key": _MONITORING_KEY,
+            "fire_and_forget": False,
+        },
+    ]
+    platform_client = _sink_platform_client()
+    cache = InMemoryWorkflowsCache()
+    # The last report is a minute old, so this run reports.
+    cache.set(
+        _MONITORING_LAST_REPORT, (datetime.now() - timedelta(seconds=60)).isoformat()
+    )
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {"type": "WorkflowParameter", "name": "model_id"},
+            ],
+            "steps": steps,
+            "outputs": [
+                {
+                    "type": "JsonField",
+                    "name": "metadata",
+                    "selector": "$steps.metadata.*",
+                },
+                {
+                    "type": "JsonField",
+                    "name": "monitoring",
+                    "selector": "$steps.monitoring.*",
+                },
+            ],
+        },
+        init_parameters={
+            "workflows_core.model_manager": _TwoModelRuns(),
+            "workflows_core.api_key": "key",
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+            "workflows_core.platform_client": platform_client,
+            "workflows_core.cache": cache,
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={
+                "image": np.zeros((79, 101, 3), dtype=np.uint8),
+                "model_id": "forklifts/1",
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+    return result, platform_client
+
+
+@pytest.mark.parametrize(
+    "minimal_confidence, tagged_runs, reported",
+    [
+        (0.1, ["run-forklifts/1", "run-forklifts/2"], [(0.95, "run-forklifts/2")]),
+        (0.9, ["run-forklifts/2"], [(0.95, "run-forklifts/2")]),
+        (0.99, None, []),
+    ],
+)
+def test_workflow_sinks_follow_the_oriented_rows_that_pass_the_filter(
+    minimal_confidence, tagged_runs, reported
+):
+    # Finding R01, in the representation the environment selects. Both
+    # representations must send the same calls.
+    result, platform_client = _run_two_models_filter_and_sinks(minimal_confidence)
+
+    if tagged_runs is None:
+        assert result["metadata"]["error_status"] is True
+        platform_client.add_custom_metadata.assert_not_called()
+    else:
+        assert result["metadata"] == {
+            "error_status": False,
+            "message": "Custom metadata upload was successful",
+        }
+        [call] = platform_client.add_custom_metadata.call_args_list
+        assert sorted(call.kwargs["inference_ids"]) == tagged_runs
+    assert result["monitoring"] == {
+        "error_status": False,
+        "message": "Data sent successfully",
+    }
+    [call] = platform_client.send_inference_results_to_model_monitoring.call_args_list
+    assert call.args[2]["inference_results"] == [
+        {
+            "class_name": "plane",
+            "confidence": pytest.approx(confidence),
+            "inference_id": inference_id,
+            "model_type": ORIENTED,
+            "model_id": "forklifts/1",
+        }
+        for confidence, inference_id in reported
+    ]
+
+
 @pytest.mark.parametrize(
     "comparator, compared_with, kept",
     [
@@ -3102,14 +3431,12 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
     # `== "oriented-object-detection"` kept no row and `!=` kept every row.
     # The block follows the data representation of the test run: it reads the
     # row column in NumPy mode and the header in tensor mode.
-    from roboflow_workflows.core_steps.transformations.detections_filter import v1
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
     predictions = _model_prediction()
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         predictions = native_obb_to_tensor(predictions)
     before = serialise_native_obb(predictions)
-    manifest = v1.BlockManifest.model_validate(
+    manifest = detections_filter_v1.BlockManifest.model_validate(
         {
             "type": "roboflow_core/detections_filter@v1",
             "name": "filter",
@@ -3144,7 +3471,7 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
         }
     )
 
-    [result] = v1.DetectionsFilterBlockV1().run(
+    [result] = detections_filter_v1.DetectionsFilterBlockV1().run(
         predictions=[predictions],
         operations=manifest.operations,
         operations_parameters={},
@@ -3153,3 +3480,971 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
     assert len(result["predictions"]) == kept
     assert len(serialise_native_obb(result["predictions"])["predictions"]) == kept
     assert serialise_native_obb(predictions) == before
+
+
+# --------------------------------------------------------------------------
+# Optional row values that blocks add: tracker id, time in zone, area, ...
+# --------------------------------------------------------------------------
+
+# One value per row of `response()`, in the order the serializer writes them.
+OPTIONAL_VALUES = {
+    "tracker_id": [7, 9],
+    "path_deviation": [12.5, 3.25],
+    "time_in_zone": [1.5, 0.0],
+    "data": ["code-a", "code-b"],
+    "velocity": [[1.0, -2.0], [0.5, 0.25]],
+    "speed": [2.25, 0.5],
+    "smoothed_velocity": [[0.5, -1.0], [0.25, 0.125]],
+    "smoothed_speed": [1.125, 0.25],
+    "area_px": [4800.0, 1800.0],
+    "area_converted": [48.0, 18.0],
+    # `None` is a value here: no target was found for the second row.
+    "nearest_target_distance": [33.5, None],
+}
+ALWAYS_WRITTEN = ["class", "class_id", "confidence", "heading", "detection_id"]
+QUADRILATERALS = [
+    [[10.0, 10.0], [60.0, 14.0], [58.0, 40.0], [12.0, 36.0]],
+    [[70.5, 20.0], [90.0, 22.0], [88.0, 44.0], [71.0, 40.0]],
+]
+
+
+def _payload_with_optional_values(geometry="rectangle", only_rows=(0, 1)):
+    """Build a Workflow response whose rows hold every optional value."""
+    payload = response()
+    for index, row in enumerate(payload["predictions"]):
+        if geometry == "quadrilateral":
+            del row["obb"]
+            row.update(geometry_type="quadrilateral", corners=QUADRILATERALS[index])
+        if index in only_rows:
+            row.update({key: values[index] for key, values in OPTIONAL_VALUES.items()})
+    return payload
+
+
+def _carrier_from(payload, tensor):
+    carrier = native_obb_from_inference(payload)
+    return native_obb_to_tensor(carrier) if tensor else carrier
+
+
+def _optional_part(row):
+    return {key: row[key] for key in OPTIONAL_VALUES if key in row}
+
+
+def _assert_same_payload(first, second):
+    """Equal JSON. A native tuple is recomputed from corners, so it gets a tolerance."""
+
+    def without_tuples(payload):
+        rows = [
+            {key: value for key, value in row.items() if key != "obb"}
+            for row in payload["predictions"]
+        ]
+        return json.dumps({**payload, "predictions": rows})
+
+    assert without_tuples(first) == without_tuples(second)
+    for left, right in zip(first["predictions"], second["predictions"]):
+        assert list(left) == list(right)
+        if "obb" in left:
+            assert left["obb"] == pytest.approx(right["obb"], abs=1e-9)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_optional_row_values_survive_the_wire_round_trip(tensor, geometry):
+    payload = _payload_with_optional_values(geometry)
+    first = serialise_native_obb(_carrier_from(payload, tensor))
+
+    shape = ["obb"] if geometry == "rectangle" else ["geometry_type", "corners"]
+    for index, row in enumerate(first["predictions"]):
+        # The fields that were always written come first, in their old order.
+        assert list(row) == ALWAYS_WRITTEN + shape + list(OPTIONAL_VALUES)
+        assert _optional_part(row) == _optional_part(payload["predictions"][index])
+        for key, value in _optional_part(row).items():
+            assert type(value) in (int, float, str, list, type(None)), key
+        assert "prediction_type" not in row and "inference_id" not in row
+    parsed = OrientedWorkflowInferenceResponse.model_validate(first)
+    row_model = (
+        OrientedWorkflowRectanglePrediction
+        if geometry == "rectangle"
+        else OrientedQuadrilateralPrediction
+    )
+    for index, row in enumerate(parsed.predictions):
+        assert type(row) is row_model
+        dumped = row.model_dump(by_alias=True)
+        assert {key: dumped[key] for key in OPTIONAL_VALUES} == _optional_part(
+            payload["predictions"][index]
+        )
+    second = serialise_native_obb(_carrier_from(first, tensor))
+    _assert_same_payload(first, second)
+    if geometry == "quadrilateral":
+        assert json.dumps(first) == json.dumps(second)
+
+
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_optional_row_values_survive_a_workflow_input(geometry):
+    """Workflow output sent as a Workflow input, in the configured representation."""
+
+    payload = _payload_with_optional_values(geometry)
+
+    first = serialise_native_obb(deserialize_native_obb("upload", payload))
+    second = serialise_native_obb(deserialize_native_obb("upload", first))
+
+    for row, source in zip(first["predictions"], payload["predictions"]):
+        assert _optional_part(row) == _optional_part(source)
+    _assert_same_payload(first, second)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_carrier_without_optional_values_serializes_as_before(tensor):
+    """The whole payload, pinned: no optional key, no null, the old key order."""
+    payload = response()
+    payload["predictions"][0]["parent_id"] = "crop-1"
+    payload["predictions"][1]["parent_id"] = "crop-1"
+
+    serialized = serialise_native_obb(_carrier_from(payload, tensor))
+
+    assert serialized == {
+        "predictions": [
+            {
+                "class": "plane",
+                "class_id": 7,
+                "confidence": 0.9,
+                "heading": True,
+                "detection_id": "plane0",
+                "obb": pytest.approx([40.25, 30.75, 12.5, 25.75, -2.9]),
+                "parent_id": "crop-1",
+            },
+            {
+                "class": "stone",
+                "class_id": 9,
+                "confidence": 0.8,
+                "heading": False,
+                "detection_id": "stone1",
+                "obb": pytest.approx([70.0, 50.0, 10.0, 10.0, math.pi / 2]),
+                "parent_id": "crop-1",
+            },
+        ],
+        "image": {"height": 79, "width": 101},
+        "task_type": "oriented-object-detection",
+        "class_heading": {"plane": True, "stone": False},
+    }
+    assert list(serialized) == ["predictions", "image", "task_type", "class_heading"]
+    assert [list(row) for row in serialized["predictions"]] == [
+        ALWAYS_WRITTEN + ["obb", "parent_id"]
+    ] * 2
+
+
+def _upright_rows_with_optional_values(tensor, tracker_ids):
+    """Serialize ordinary detections that hold the same optional values."""
+
+    values = {
+        key: value for key, value in OPTIONAL_VALUES.items() if key != "tracker_id"
+    }
+    if not tensor:
+        detections = sv.Detections(
+            xyxy=np.array([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]]),
+            class_id=np.array([7, 9]),
+            confidence=np.array([0.9, 0.8]),
+            tracker_id=np.array(tracker_ids, dtype=object),
+            data={
+                "class_name": np.array(["plane", "stone"]),
+                "detection_id": np.array(["plane0", "stone1"]),
+                **{key: np.array(value) for key, value in values.items()},
+            },
+        )
+        return serializers.serialise_sv_detections(detections)["predictions"]
+
+    detections = Detections(
+        xyxy=torch.tensor([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]]),
+        class_id=torch.tensor([7, 9]),
+        confidence=torch.tensor([0.9, 0.8]),
+        image_metadata={"class_names": {7: "plane", 9: "stone"}},
+        bboxes_metadata=[
+            {
+                "detection_id": detection_id,
+                "tracker_id": tracker_ids[index],
+                **{key: value[index] for key, value in values.items()},
+            }
+            for index, detection_id in enumerate(["plane0", "stone1"])
+        ],
+    )
+    return serializers_tensor.serialise_sv_detections(detections)["predictions"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_optional_row_values_use_the_keys_and_values_of_ordinary_detections(tensor):
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, 9])
+
+    carrier = _carrier_from(_payload_with_optional_values(), tensor)
+    oriented = serialise_native_obb(carrier)["predictions"]
+
+    for row, twin in zip(oriented, ordinary):
+        assert json.dumps(_optional_part(row)) == json.dumps(_optional_part(twin))
+        # Neither serializer writes these two per row.
+        for key in ("prediction_type", "inference_id"):
+            assert key not in row and key not in twin
+    # The only keys of the ordinary row that the oriented row lacks: its box.
+    assert set(ordinary[0]) - set(oriented[0]) == {"x", "y", "width", "height"}
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_tracker_id_of_some_rows_is_written_as_for_ordinary_detections(tensor):
+    """One tracked row and one untracked row in the same carrier."""
+
+    carrier = _carrier_from(response(), tensor)
+    if tensor:
+        # What tensor Detections Combine returns for a tracked and an
+        # untracked input: the rows have different keys.
+        tracked = dict(carrier.bboxes_metadata[0], tracker_id=7, time_in_zone=1.5)
+        carrier = replace(
+            carrier, bboxes_metadata=[tracked, carrier.bboxes_metadata[1]]
+        )
+    else:
+        carrier.tracker_id = np.array([7, None], dtype=object)
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, None])
+    assert "tracker_id" in ordinary[0] and "tracker_id" not in ordinary[1]
+
+    serialized = serialise_native_obb(carrier)
+
+    first, second = serialized["predictions"]
+    assert first["tracker_id"] == 7 and type(first["tracker_id"]) is int
+    assert list(second) == ALWAYS_WRITTEN + ["obb"]
+    assert ("time_in_zone" in first) is tensor
+    # The payload comes back as it left.
+    _assert_same_payload(
+        serialized, serialise_native_obb(_carrier_from(serialized, tensor))
+    )
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_no_target_distance_is_written_as_null_as_for_ordinary_detections(tensor):
+    ordinary = _upright_rows_with_optional_values(tensor, tracker_ids=[7, 9])
+    assert ordinary[1]["nearest_target_distance"] is None
+
+    carrier = _carrier_from(_payload_with_optional_values(), tensor)
+    rows = serialise_native_obb(carrier)["predictions"]
+
+    assert rows[0]["nearest_target_distance"] == 33.5
+    assert "nearest_target_distance" in rows[1]
+    assert rows[1]["nearest_target_distance"] is None
+
+
+def test_workflow_input_with_optional_values_in_some_rows():
+    """A row without a value gets none; the other rows keep theirs."""
+
+    payload = _payload_with_optional_values(only_rows=(1,))
+    # These three are stated in every row or in none (see the tests below).
+    for key in ("nearest_target_distance", "velocity", "smoothed_velocity"):
+        del payload["predictions"][1][key]
+
+    serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+
+    first, second = serialized["predictions"]
+    assert _optional_part(first) == {}
+    assert _optional_part(second) == _optional_part(payload["predictions"][1])
+
+
+def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none():
+    """null means "no target", so a row without the key cannot be read back."""
+
+    def distances(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [
+            row.get("nearest_target_distance", "no key")
+            for row in serialized["predictions"]
+        ]
+
+    # What tensor Detections Combine writes after Nearest Neighbor Detection
+    # Match for one of its two inputs: number, no key, null.
+    some_rows = response()
+    some_rows["predictions"].append(
+        dict(some_rows["predictions"][0], detection_id="plane2")
+    )
+    some_rows["predictions"][0]["nearest_target_distance"] = 10.0
+    some_rows["predictions"][2]["nearest_target_distance"] = None
+    with pytest.raises(ValueError, match="nearest_target_distance"):
+        deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0]["nearest_target_distance"] = 10.0
+    every_row["predictions"][1]["nearest_target_distance"] = None
+    assert distances(every_row) == [10.0, None]
+    assert distances(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+def test_workflow_input_states_a_vector_value_in_every_row_or_in_none(key):
+    """A NumPy column of vectors cannot hold "no value" for one row.
+
+    Property Definition and Detections Filter would read such a row as having
+    a value, so the input is refused.
+    """
+
+    def vectors(payload):
+        serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
+        return [row.get(key, "no key") for row in serialized["predictions"]]
+
+    # What tensor Detections Combine writes after Velocity for one of its two
+    # inputs: a vector, no key. A null instead of no key is refused as well.
+    for without_value in ("no key", None):
+        some_rows = response()
+        some_rows["predictions"][0][key] = [1.0, -2.0]
+        if without_value is None:
+            some_rows["predictions"][1][key] = None
+        with pytest.raises(ValueError, match=f"{key} must be provided for every row"):
+            deserialize_native_obb("upload", some_rows)
+
+    every_row = response()
+    every_row["predictions"][0][key] = [1.0, -2.0]
+    every_row["predictions"][1][key] = [3.0, 4.5]
+    assert vectors(every_row) == [[1.0, -2.0], [3.0, 4.5]]
+    assert vectors(response()) == ["no key", "no key"]
+
+
+@pytest.mark.parametrize("key", ["velocity", "smoothed_velocity"])
+@pytest.mark.parametrize("order", ["some_rows_first", "every_row_first"])
+def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
+    """`sv.Detections.merge` joins the two columns; before, their shapes differed."""
+
+    some_rows, every_row = response(), response()
+    for row, value in zip(some_rows["predictions"], ([1.0, -2.0], [9.0, 9.0])):
+        row[key] = value
+    for row, value in zip(every_row["predictions"], ([0.5, 0.25], [3.0, 4.5])):
+        row[key] = value
+        row["detection_id"] += "-second"
+    expected = {
+        "some_rows_first": [[1.0, -2.0], "no key", [0.5, 0.25], [3.0, 4.5]],
+        "every_row_first": [[0.5, 0.25], [3.0, 4.5], [1.0, -2.0], "no key"],
+    }[order]
+    # A workflow input states the value in every row or in none. A tensor
+    # carrier can hold it in some rows (tensor Detections Combine), so the
+    # carrier is built from one: the value of the second row is deleted.
+    carriers = [
+        native_obb_to_tensor(deserialize_native_obb("upload", payload))
+        for payload in (some_rows, every_row)
+    ]
+    del carriers[0].bboxes_metadata[1][key]
+    carriers = [native_obb_to_sv(carrier) for carrier in carriers]
+    if order == "every_row_first":
+        carriers.reverse()
+
+    merged = sv.Detections.merge(carriers)
+
+    for carrier in (merged, native_obb_to_tensor(merged)):
+        rows = serialise_native_obb(carrier)["predictions"]
+        assert [row.get(key, "no key") for row in rows] == expected
+        for row, value in zip(rows, expected):
+            assert _optional_part(row) == ({} if value == "no key" else {key: value})
+            if value != "no key":
+                assert type(row[key]) is list
+                assert all(type(cell) is float for cell in row[key])
+        json.dumps(rows)
+
+
+def test_workflow_input_rejects_a_tracker_id_that_is_not_a_number():
+    payload = response()
+    for row in payload["predictions"]:
+        row["tracker_id"] = "left"
+
+    with pytest.raises(ValueError):
+        deserialize_native_obb("upload", payload)
+
+
+def test_model_response_row_has_none_of_the_optional_fields():
+    """The model response (HTTP and SDK) is not the Workflow row and stays as it was."""
+
+    assert list(OrientedObjectDetectionPrediction.model_fields) == [
+        "obb",
+        "confidence",
+        "class_name",
+        "class_id",
+        "heading",
+        "detection_id",
+        "parent_id",
+    ]
+    for row_model in (
+        OrientedWorkflowRectanglePrediction,
+        OrientedQuadrilateralPrediction,
+    ):
+        optional = {
+            name: field
+            for name, field in row_model.model_fields.items()
+            if name in OPTIONAL_VALUES
+        }
+        assert list(optional) == list(OPTIONAL_VALUES)
+        assert all(not field.is_required() for field in optional.values())
+    # A row object of the model response is still accepted as a Workflow row.
+    model_row = OrientedObjectDetectionPrediction(**response()["predictions"][0])
+    parsed = OrientedWorkflowInferenceResponse(
+        predictions=[model_row],
+        image={"width": 101, "height": 79},
+        class_heading={"plane": True},
+    )
+    assert parsed.predictions[0].obb == model_row.obb
+    assert parsed.predictions[0].tracker_id is None
+
+
+@pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
+def test_workflow_schema_rejects_an_optional_value_of_the_wrong_type(geometry):
+    payload = _payload_with_optional_values(geometry)
+    payload["predictions"][0]["tracker_id"] = "left"
+
+    with pytest.raises(ValidationError):
+        OrientedWorkflowInferenceResponse.model_validate(payload)
+
+
+def _block_module(path):
+    suffix = "_tensor" if ENABLE_TENSOR_DATA_REPRESENTATION else ""
+    return importlib.import_module(f"roboflow_workflows.core_steps.{path}{suffix}")
+
+
+def _model_output(payload=None):
+    """Build what the Oriented Object Detection Model block emits."""
+
+    image = WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
+    )
+    carrier = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload or response()), image
+    )
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        carrier = native_obb_to_tensor(carrier)
+    return image, carrier
+
+
+def test_mask_area_measurement_output_serializes_its_areas():
+    _, predictions = _model_output()
+    before = serialise_native_obb(predictions)
+    block = _block_module(
+        "classical_cv.mask_area_measurement.v1"
+    ).MaskAreaMeasurementBlockV1()
+
+    output = block.run(predictions=predictions, pixels_per_unit=10.0)["predictions"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    for row, source in zip(rows, before["predictions"]):
+        assert list(row) == list(source) + ["area_px", "area_converted"]
+        assert type(row["area_px"]) is float and row["area_px"] > 0
+        assert row["area_converted"] == pytest.approx(row["area_px"] / 100.0)
+        assert {key: row[key] for key in source} == source
+
+
+def test_tracker_output_serializes_its_tracker_ids():
+    image, predictions = _model_output()
+    before = serialise_native_obb(predictions)
+    block = _block_module("trackers.bytetrack.v1").ByteTrackBlockV1()
+
+    for _ in range(3):
+        output = block.run(image=image, detections=predictions)["tracked_detections"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    assert len(rows) == 2
+    for row, source in zip(rows, before["predictions"]):
+        assert list(row) == list(source) + ["tracker_id"]
+        assert type(row["tracker_id"]) is int
+    assert rows[0]["tracker_id"] != rows[1]["tracker_id"]
+
+
+@pytest.mark.parametrize("tracked", ["both", "neither", "first"])
+def test_detections_combine_of_tracked_and_untracked_oriented_detections(tracked):
+    def track(carrier, tracker_ids):
+        if isinstance(carrier, sv.Detections):
+            carrier.tracker_id = np.array(tracker_ids)
+            return carrier
+        return replace(
+            carrier,
+            bboxes_metadata=[
+                dict(entry, tracker_id=tracker_id)
+                for entry, tracker_id in zip(carrier.bboxes_metadata, tracker_ids)
+            ],
+        )
+
+    second_payload = response()
+    for row in second_payload["predictions"]:
+        row["detection_id"] += "-second"
+    _, first = _model_output()
+    _, second = _model_output(second_payload)
+    untracked = serialise_native_obb(first)["predictions"] + (
+        serialise_native_obb(second)["predictions"]
+    )
+    if tracked in ("both", "first"):
+        first = track(first, [7, 9])
+    if tracked == "both":
+        second = track(second, [11, 13])
+    block = _block_module("transformations.detections_combine.v1")
+    block = block.DetectionsCombineBlockV1()
+
+    if tracked == "first" and not ENABLE_TENSOR_DATA_REPRESENTATION:
+        # `sv.Detections.merge` refuses, as it does for ordinary detections.
+        with pytest.raises(ValueError, match="tracker_id"):
+            block.run(prediction_one=first, prediction_two=second)
+        return
+    output = block.run(prediction_one=first, prediction_two=second)["predictions"]
+
+    rows = serialise_native_obb(output)["predictions"]
+    expected = {
+        "both": [7, 9, 11, 13],
+        "neither": [None] * 4,
+        "first": [7, 9] + [None] * 2,
+    }
+    assert [row.get("tracker_id") for row in rows] == expected[tracked]
+    assert [
+        {key: value for key, value in row.items() if key != "tracker_id"}
+        for row in rows
+    ] == untracked
+    assert ["tracker_id" in row for row in rows] == [
+        value is not None for value in expected[tracked]
+    ]
+
+
+def _offset_like_v2(carrier, *, state_source=True):
+    """Build what the oriented path of Detection Offset v2 builds.
+
+    The boxes grow by 20 x 10 px. Every row gets a new detection id and its
+    previous detection id in the per-row ``parent_id``, as Detection Offset v1
+    and v2 write it. With ``state_source`` the row also states the previous
+    detection id under ``source_detection_id``.
+    """
+    grown = replace_native_corners(carrier, grow_obb(native_corners(carrier), 20, 10))
+    if isinstance(grown, sv.Detections):
+        previous_ids = carrier["detection_id"].copy()
+        grown["parent_id"] = previous_ids
+        if state_source:
+            grown[SOURCE_DETECTION_ID_KEY] = previous_ids.copy()
+        grown["detection_id"] = np.array([f"grown-{value}" for value in previous_ids])
+        return grown
+    return replace(
+        grown,
+        bboxes_metadata=[
+            {
+                **entry,
+                "parent_id": entry["detection_id"],
+                **(
+                    {SOURCE_DETECTION_ID_KEY: entry["detection_id"]}
+                    if state_source
+                    else {}
+                ),
+                "detection_id": f"grown-{entry['detection_id']}",
+            }
+            for entry in grown.bboxes_metadata
+        ],
+    )
+
+
+def _parent_ids(payload):
+    return [row.get("parent_id") for row in payload["predictions"]]
+
+
+def _without(payload, *keys):
+    return {
+        **payload,
+        "predictions": [
+            {key: value for key, value in row.items() if key not in keys}
+            for row in payload["predictions"]
+        ],
+    }
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_serialized_parent_id_is_the_source_detection_a_block_stated(tensor):
+    # Finding R08: both rows were written with the image id as parent, so the
+    # grown boxes could not be joined back to the boxes they were made from.
+    source = _model_prediction()
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _offset_like_v2(source)
+
+    payload = serialise_native_obb(grown)
+
+    assert _parent_ids(serialise_native_obb(source)) == ["image", "image"]
+    assert _parent_ids(payload) == ["plane0", "stone1"]
+    assert [row["detection_id"] for row in payload["predictions"]] == [
+        "grown-plane0",
+        "grown-stone1",
+    ]
+    # Nothing else changes, and `parent_id` keeps its place in the row.
+    unlinked = serialise_native_obb(_offset_like_v2(source, state_source=False))
+    assert _without(payload, "parent_id") == _without(unlinked, "parent_id")
+    assert [list(row) for row in payload["predictions"]] == [
+        list(row) for row in unlinked["predictions"]
+    ]
+    # The image frame still has one parent: blocks that compare the parent of
+    # their inputs (Detections Consensus) read it from the normalised rows.
+    as_numpy = native_obb_to_sv(grown)
+    assert as_numpy.metadata["parent_id"] == "image"
+    assert _row_values(as_numpy, "parent_id") == ["image", "image"]
+    assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+    assert_native_invariants(grown)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_per_row_parent_id_without_a_stated_source_is_written_as_before(tensor):
+    # Detection Offset v1 writes the per-row `parent_id` only. Its Workflow
+    # JSON for oriented detections stays what it was: the parent of the frame.
+    source = _model_prediction()
+    if tensor:
+        source = native_obb_to_tensor(source)
+
+    payload = serialise_native_obb(_offset_like_v2(source, state_source=False))
+
+    assert _parent_ids(payload) == ["image", "image"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_stated_source_detection_survives_filter_and_root_coordinates(tensor):
+    # A prediction made on a crop at (6, 5) of the 101 x 79 px image: the
+    # output in the coordinates of the input image moves the boxes and keeps
+    # the source detection of each row.
+    image = _workflow_image()
+    crop = WorkflowImageData.create_crop(
+        image, "crop-1", image.numpy_image[5:70, 6:90], 6, 5
+    )
+    payload = {**response(), "image": {"width": 84, "height": 65}}
+    source = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), crop
+    )
+    if tensor:
+        source = native_obb_to_tensor(source)
+    grown = _keep_rows(_offset_like_v2(source), [1])
+    unlinked = _keep_rows(_offset_like_v2(source, state_source=False), [1])
+    to_root = (
+        native_detections_to_root_coordinates
+        if tensor
+        else sv_detections_to_root_coordinates
+    )
+
+    own, in_root = serialise_native_obb(grown), serialise_native_obb(to_root(grown))
+
+    assert _parent_ids(own) == _parent_ids(in_root) == ["stone1"]
+    # Without a stated source the parent is the frame, as before: the crop in
+    # its own coordinates, the input image after the conversion.
+    assert _parent_ids(serialise_native_obb(unlinked)) == ["crop-1"]
+    assert _parent_ids(serialise_native_obb(to_root(unlinked))) == ["image"]
+    assert _without(in_root, "parent_id") == _without(
+        serialise_native_obb(to_root(unlinked)), "parent_id"
+    )
+    assert in_root["predictions"][0]["obb"][:2] == pytest.approx([76.0, 55.0])
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("stated_by", ["first", "second", "both"])
+def test_detections_combine_keeps_the_stated_source_detections(tensor, stated_by):
+    # Detections Combine checks that both inputs are in one image frame and
+    # joins them. Rows that state a source detection keep it; the other rows
+    # keep the parent of the frame. Both data representations agree.
+    first = _model_prediction(rows=slice(0, 1))
+    second = _model_prediction(rows=slice(1, 2))
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+    if stated_by in ("first", "both"):
+        first = _offset_like_v2(first)
+    if stated_by in ("second", "both"):
+        second = _offset_like_v2(second)
+
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    expected = {
+        "first": ["plane0", "image"],
+        "second": ["image", "stone1"],
+        "both": ["plane0", "stone1"],
+    }
+    assert _parent_ids(serialise_native_obb(combined)) == expected[stated_by]
+    as_numpy = native_obb_to_sv(combined)
+    assert _row_values(as_numpy, "parent_id") == ["image", "image"]
+    assert_native_invariants(combined)
+    # The rows without a source detection hold no value when converted.
+    as_tensor = native_obb_to_tensor(combined)
+    assert [SOURCE_DETECTION_ID_KEY in row for row in as_tensor.bboxes_metadata] == [
+        stated_by in ("first", "both"),
+        stated_by in ("second", "both"),
+    ]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_detections_combine_without_a_stated_source_has_the_columns_of_before(tensor):
+    first = _model_prediction(rows=slice(0, 1))
+    second = _model_prediction(rows=slice(1, 2))
+    module = detections_combine_v1
+    if tensor:
+        module = detections_combine_v1_tensor
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+
+    combined = module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    as_numpy = native_obb_to_sv(combined)
+    assert set(as_numpy.data) == PARSED_COLUMNS | LINEAGE
+    assert set(as_numpy.metadata) == PARSED_HEADER | LINEAGE | (
+        {"class_names"} if tensor else set()
+    )
+    assert _parent_ids(serialise_native_obb(combined)) == ["image", "image"]
+
+
+@pytest.mark.parametrize("kept_rows", [[0, 1], [1]])
+@pytest.mark.parametrize("carrier", ["numpy", "tensor", "json"])
+def test_workflow_json_keeps_the_stated_source_detection_in_both_coordinate_systems(
+    kept_rows, carrier
+):
+    # Finding R08 through the Execution Engine, in the data representation the
+    # environment selects. The workflow input is the carrier that Detection
+    # Offset v2 builds, or the Workflow JSON of that carrier; Detections Filter
+    # passes its rows on.
+    source = _model_prediction()
+    if carrier == "tensor":
+        source = native_obb_to_tensor(source)
+    supplied = _offset_like_v2(source)
+    if carrier == "json":
+        supplied = serialise_native_obb(supplied)
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": "predictions",
+                "kind": ["oriented_object_detection_prediction"],
+            }
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "filter",
+                "predictions": "$inputs.predictions",
+                "operations": [
+                    {
+                        "type": "DetectionsFilter",
+                        "filter_operation": {
+                            "type": "StatementGroup",
+                            "statements": [
+                                {
+                                    "type": "BinaryStatement",
+                                    "left_operand": {
+                                        "type": "DynamicOperand",
+                                        "operations": [
+                                            {
+                                                "type": "ExtractDetectionProperty",
+                                                "property_name": "confidence",
+                                            }
+                                        ],
+                                    },
+                                    "comparator": {"type": "(Number) <="},
+                                    "right_operand": {
+                                        "type": "StaticOperand",
+                                        "value": 0.95 if len(kept_rows) == 2 else 0.85,
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": coordinates_system,
+                "selector": "$steps.filter.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(
+            runtime_parameters={"predictions": [supplied]},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    expected = [["plane0", "stone1"][row] for row in kept_rows]
+    assert _parent_ids(result["own"]) == expected
+    assert _parent_ids(result["parent"]) == expected
+    assert result["own"] == result["parent"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_stated_source_detections_survive_a_workflow_input(monkeypatch, tensor):
+    # Workflow JSON that names a different parent per detection is read back
+    # with the parent of each detection. Before, every detection got the
+    # parent of the first one, which is wrong for the other rows.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = serialise_native_obb(_offset_like_v2(_model_prediction()))
+    assert _parent_ids(payload) == ["plane0", "stone1"]
+
+    parsed = native_obb_from_inference(payload)
+    carrier = deserialize_native_obb("upload", payload)
+
+    assert _parent_ids(serialise_native_obb(parsed)) == ["plane0", "stone1"]
+    again = serialise_native_obb(carrier)
+    assert _parent_ids(again) == ["plane0", "stone1"]
+    # The boxes come back within float rounding; every other value is equal.
+    assert _without(again, "obb") == _without(payload, "obb")
+    for row, expected in zip(again["predictions"], payload["predictions"]):
+        assert row["obb"] == pytest.approx(expected["obb"], abs=1e-9)
+    # The parent of the image frame is read as before, from the first row.
+    as_numpy = native_obb_to_sv(carrier)
+    assert as_numpy.metadata["parent_id"] == "plane0"
+    assert _row_values(as_numpy, "parent_id") == ["plane0", "plane0"]
+    assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_workflow_input_with_one_parent_for_every_row_is_read_as_before(
+    monkeypatch, tensor
+):
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = serialise_native_obb(_model_prediction())
+    assert _parent_ids(payload) == ["image", "image"]
+
+    carrier = deserialize_native_obb("upload", payload)
+
+    assert serialise_native_obb(carrier) == payload
+    as_numpy = native_obb_to_sv(carrier)
+    assert as_numpy.metadata["parent_id"] == "image"
+    assert SOURCE_DETECTION_ID_KEY not in as_numpy.data
+
+
+def _json_input_with_row_parents(prefix, parents):
+    """Build Workflow JSON of a model prediction whose rows name ``parents``.
+
+    Every row states the whole image ``image`` as its root parent, so two such
+    inputs are predictions of the same image.
+    """
+    payload = serialise_native_obb(_model_prediction())
+    whole_image = {"offset_x": 0, "offset_y": 0, "width": 101, "height": 79}
+    return {
+        **payload,
+        "predictions": [
+            {
+                **row,
+                "detection_id": f"{prefix}-{row['detection_id']}",
+                "parent_id": parent,
+                "parent_origin": whole_image,
+                "root_parent_id": "image",
+                "root_parent_origin": whole_image,
+            }
+            for row, parent in zip(payload["predictions"], parents)
+        ],
+    }
+
+
+def _run_two_json_inputs_through_filters(last_step, *, a, b):
+    """Run inputs ``a`` and ``b`` through a keep-all Detections Filter v1 each.
+
+    ``last_step`` reads ``$steps.filter_a.predictions`` and
+    ``$steps.filter_b.predictions``. The result has its predictions in own and
+    in parent coordinates, in the data representation the environment selects.
+    """
+    keep_all = [
+        {
+            "type": "DetectionsFilter",
+            "filter_operation": {
+                "type": "StatementGroup",
+                "statements": [
+                    {
+                        "type": "BinaryStatement",
+                        "left_operand": {
+                            "type": "DynamicOperand",
+                            "operations": [
+                                {
+                                    "type": "ExtractDetectionProperty",
+                                    "property_name": "confidence",
+                                }
+                            ],
+                        },
+                        "comparator": {"type": "(Number) >="},
+                        "right_operand": {"type": "StaticOperand", "value": 0.0},
+                    }
+                ],
+            },
+        }
+    ]
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": name,
+                "kind": ["oriented_object_detection_prediction"],
+            }
+            for name in ("a", "b")
+        ],
+        "steps": [
+            *(
+                {
+                    "type": "roboflow_core/detections_filter@v1",
+                    "name": f"filter_{name}",
+                    "predictions": f"$inputs.{name}",
+                    "operations": keep_all,
+                }
+                for name in ("a", "b")
+            ),
+            {**last_step, "name": "last"},
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": coordinates_system,
+                "selector": "$steps.last.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(
+            runtime_parameters={"a": [a], "b": [b]}, serialize_results=True
+        )
+    finally:
+        engine.close()
+    return result
+
+
+def test_consensus_v1_of_two_json_inputs_whose_rows_name_different_parents():
+    # Both inputs are boxes of the same image. Rows that name different parents
+    # must not change the image the inputs belong to, so Consensus still
+    # matches them.
+    result = _run_two_json_inputs_through_filters(
+        {
+            "type": "roboflow_core/detections_consensus@v1",
+            "predictions_batches": [
+                "$steps.filter_a.predictions",
+                "$steps.filter_b.predictions",
+            ],
+            "required_votes": 2,
+        },
+        a=_json_input_with_row_parents("a", ["image", "other"]),
+        b=_json_input_with_row_parents("b", ["image", "other"]),
+    )
+
+    assert len(result["own"]["predictions"]) == 2
+    assert len(result["parent"]["predictions"]) == 2
+    assert _parent_ids(result["own"]) == ["image", "image"]
+    assert _parent_ids(result["parent"]) == ["image", "image"]
+
+
+@pytest.mark.parametrize(
+    "first, expected",
+    [
+        ("a", ["image", "other", "image", "image"]),
+        ("b", ["image", "image", "image", "other"]),
+    ],
+)
+def test_combine_v1_of_json_inputs_keeps_the_parent_each_row_named(first, expected):
+    # The rows of input `b` name `image`. They must not get the name of the
+    # other input, and both coordinate systems must say the same.
+    second = "b" if first == "a" else "a"
+    result = _run_two_json_inputs_through_filters(
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "prediction_one": f"$steps.filter_{first}.predictions",
+            "prediction_two": f"$steps.filter_{second}.predictions",
+        },
+        a=_json_input_with_row_parents("a", ["image", "other"]),
+        b=_json_input_with_row_parents("b", ["image", "image"]),
+    )
+
+    assert _parent_ids(result["own"]) == expected
+    assert _parent_ids(result["parent"]) == expected
