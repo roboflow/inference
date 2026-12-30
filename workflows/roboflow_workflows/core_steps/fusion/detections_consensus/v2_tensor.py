@@ -32,6 +32,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     is_native_obb,
     merge_native_semantics,
     native_corners,
+    sync_xyxy_from_corners,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     oriented_iou,
@@ -1780,7 +1781,7 @@ def merge_oriented_consensus_detections(
             dtype=class_id.dtype,
             device=device,
         )
-    return Detections(
+    merged = Detections(
         xyxy=torch.cat(xyxy, dim=0),
         class_id=class_id,
         confidence=torch.as_tensor(
@@ -1795,3 +1796,7 @@ def merge_oriented_consensus_detections(
         ),
         bboxes_metadata=bboxes_metadata,
     )
+    # A source can hold upright bounds that differ from its corners (Detection
+    # Offset v1 grows the bounds only). The result takes its corners from the
+    # selected detections, so its bounds are those of the corners.
+    return sync_xyxy_from_corners(merged)

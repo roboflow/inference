@@ -1199,6 +1199,44 @@ def test_tracked_oriented_source_alone_keeps_its_tracker_id() -> None:
     assert _tracker_ids(predictions) == _tracker_ids(tracked)
 
 
+def _with_grown_bounds(detections, padding: float):
+    """Grow the upright bounds and leave the corners, as Detection Offset v1 does."""
+    grown = _host(detections.xyxy) + np.array([-padding, -padding, padding, padding])
+    if TENSOR:
+        import torch
+
+        return replace(
+            detections, xyxy=torch.as_tensor(grown, dtype=detections.xyxy.dtype)
+        )
+    result = deepcopy(detections)
+    result.xyxy = grown
+    return result
+
+
+@pytest.mark.parametrize("partner", ["oriented first", "oriented last", "none"])
+def test_result_bounds_follow_the_corners_of_the_selected_detection(
+    partner: str,
+) -> None:
+    # The selected detection comes from a source whose upright bounds are 10 px
+    # larger than its corners say. The result is one of the matched detections
+    # with its corners, so its bounds are those of the corners.
+    stale = _with_grown_bounds(_oriented(TILTED), 10.0)
+    with pytest.raises(AssertionError, match="`xyxy` differs"):
+        assert_native_invariants(stale)
+    sources = {
+        "oriented first": [_oriented(SHIFTED), stale],
+        "oriented last": [stale, _oriented(SHIFTED)],
+        "none": [stale],
+    }[partner]
+
+    result = _run(v2, sources, required_votes=len(sources))
+
+    [row] = _rows(result["predictions"])
+    assert row["detection_id"] == "forklift-a"
+    np.testing.assert_allclose(row["corners"], TILTED_CORNERS, atol=1e-4)
+    np.testing.assert_allclose(row["xyxy"], TILTED_BOUNDS, atol=1e-4)
+
+
 # --------------------------------------------------------------------------
 # T3: oriented and ordinary sources together
 # --------------------------------------------------------------------------
@@ -1780,6 +1818,87 @@ def test_workflow_with_two_oriented_models_a_filter_and_consensus_v2() -> None:
         "obb": pytest.approx([200, 150, 120, 40, math.radians(30)]),
         "parent_id": "image",
     }
+
+
+@pytest.mark.parametrize("with_offset", [True, False])
+def test_workflow_crop_of_a_consensus_detection_follows_its_corners(
+    with_offset: bool,
+) -> None:
+    # Detection Offset v1 grows the upright bounds of an oriented detection by
+    # 10 px and leaves its corners. It does not list the oriented kind, so the
+    # prediction reaches it through Detections Filter. Consensus v2 returns
+    # that detection with its corners, and Dynamic Crop v1 cuts the upright
+    # bounds: the crop must be the one of the corners, as without the offset.
+    offset_steps = [
+        {
+            "type": "roboflow_core/detection_offset@v1",
+            "name": "pad",
+            "predictions": "$steps.pre.predictions",
+            "offset_width": 10,
+            "offset_height": 10,
+        }
+    ]
+    left = "$steps.pad.predictions" if with_offset else "$steps.pre.predictions"
+    workflow = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": name,
+                "images": "$inputs.image",
+                "model_id": f"{name}/1",
+            }
+            for name in ("left", "right")
+        ]
+        + [
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "pre",
+                "predictions": "$steps.left.predictions",
+                "operations": [],
+            }
+        ]
+        + (offset_steps if with_offset else [])
+        + [
+            {
+                "type": "roboflow_core/detections_consensus@v2",
+                "name": "consensus",
+                "predictions_batches": [left, "$steps.right.predictions"],
+                "required_votes": 2,
+            },
+            {
+                "type": "roboflow_core/dynamic_crop@v1",
+                "name": "crop",
+                "images": "$inputs.image",
+                "predictions": "$steps.consensus.predictions",
+            },
+        ],
+        "outputs": _json_outputs()
+        + [{"type": "JsonField", "name": "crops", "selector": "$steps.crop.crops"}],
+    }
+    models = _OrientedModels(
+        {"left/1": _response([TILTED]), "right/1": _response([SHIFTED])}
+    )
+
+    result = _run_workflow(
+        workflow,
+        {"image": np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)},
+        init_parameters={
+            "workflows_core.model_manager": models,
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+        serialize_results=False,
+    )
+
+    # The detection of the left model (Detection Offset v1 gives it a new id).
+    [row] = _rows(result["predictions"])
+    np.testing.assert_allclose(row["corners"], TILTED_CORNERS, atol=1e-4)
+    np.testing.assert_allclose(row["xyxy"], TILTED_BOUNDS, atol=1e-4)
+    # The bounds are 123.92 px wide and 94.64 px high.
+    [crop] = result["crops"]
+    assert crop.get_height_and_width() == (94, 124)
 
 
 def _consensus_on_inputs(version: str, kinds: Dict[str, str], **settings) -> dict:

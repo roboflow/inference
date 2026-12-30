@@ -17,6 +17,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     native_corners,
     native_obb_in_frame,
     native_obb_to_sv,
+    sync_xyxy_from_corners,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     oriented_iou,
@@ -1148,6 +1149,10 @@ def merge_oriented_consensus_detections(
             for detections in consensus_detections
         ]
     )
+    # A source can hold upright bounds that differ from its corners (Detection
+    # Offset v1 grows the bounds only). The result takes its corners from the
+    # selected detections, so its bounds are those of the corners.
+    merged = sync_xyxy_from_corners(merged)
     merged.metadata = header
     # Detections that share an id (a prediction and a filtered copy of it) get
     # new ids: blocks such as Dynamic Crop use the id to tell detections apart.
