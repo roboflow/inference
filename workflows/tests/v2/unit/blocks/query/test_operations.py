@@ -4,6 +4,7 @@ import json
 import random
 from datetime import date, datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 from roboflow_workflows.v2.blocks.query import (
     QueryRuntimeError,
@@ -42,7 +43,7 @@ OPERATION_CASES = [
     ([{"type": "ToBoolean"}], [], False),
     ([{"type": "Multiply", "other": 2}], 3, 6),
     ([{"type": "Multiply", "other": 4}], 0.5, 2.0),
-    ([{"type": "Multiply", "other": 2}], "ab", "abab"),
+    ([{"type": "Multiply", "other": -0.5}], 3, -1.5),
     ([{"type": "Divide", "other": 2}], 7, 3.5),
     ([{"type": "Divide", "other": 3}], 6, 2.0),
     ([{"type": "LookupTable", "lookup_table": {"cat": "animal"}}], "cat", "animal"),
@@ -155,6 +156,12 @@ OPERATION_FAILURES = [
     ([{"type": "ToNumber", "cast_to": "int"}], "nan", "$[0]", None),
     ([{"type": "NumberRound", "decimal_digits": 1}], "3.1", "$[0]", None),
     ([{"type": "Multiply", "other": 2}], None, "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], "ab", "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], "42", "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], [1, 2], "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], (1,), "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], b"ab", "$[0]", None),
+    ([{"type": "Multiply", "other": 2}], True, "$[0]", None),
     ([{"type": "Divide", "other": 0}], 1, "$[0]", "other"),
     ([{"type": "Divide", "other": 2}], "a", "$[0]", None),
     (
@@ -202,7 +209,7 @@ OPERATION_FAILURES = [
     ([{"type": "TimestampToISOFormat"}], date(2024, 1, 1), "$[0]", None),
     (
         [
-            {"type": "ToString"},
+            {"type": "ToNumber", "cast_to": "int"},
             {"type": "Multiply", "other": 2},
             {"type": "ToBoolean"},
             {"type": "StringToUpperCase"},
@@ -243,6 +250,13 @@ def test_operation_failure_reports_path_and_parameter(
     assert error.value.path == path
     assert error.value.operation == failing["type"]
     assert error.value.parameter == parameter
+
+
+@pytest.mark.parametrize("value", [np.float32(0.5), np.int64(3)])
+def test_multiply_accepts_numeric_scalars(value) -> None:
+    compiled = compile_operations([{"type": "Multiply", "other": 2}])
+
+    assert compiled.apply(value) == value * 2
 
 
 def test_sequence_join_limit_is_exactly_one_million_characters() -> None:

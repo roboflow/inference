@@ -147,6 +147,18 @@ def test_v1_detections_filter_golden_checks_declared_parameters() -> None:
     "operations, path, operation, parameter",
     [
         (
+            [{"type": "Multiply", "other": True}],
+            "$.statements[0].operand.operations[0].other",
+            "Multiply",
+            "other",
+        ),
+        (
+            [{"type": "Multiply", "other": "2"}],
+            "$.statements[0].operand.operations[0].other",
+            "Multiply",
+            "other",
+        ),
+        (
             [{"type": "Multiply"}],
             "$.statements[0].operand.operations[0].other",
             "Multiply",
@@ -353,7 +365,7 @@ def test_compile_accepts_validated_models() -> None:
 def test_query_modules_avoid_v1_engine_registry_and_supervision() -> None:
     # given
     allowed_roots = {
-        "base64", "collections", "dataclasses", "datetime", "json", "random", "re",
+        "base64", "collections", "dataclasses", "datetime", "json", "numbers", "random", "re",
         "typing", "uuid", "pydantic", "pydantic_core", "typing_extensions", "torch",
         "inference_models",
         # Host boundaries, imported lazily: JPEG encoding and the zone polygon.

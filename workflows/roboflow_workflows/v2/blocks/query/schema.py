@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
     field_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -118,6 +119,16 @@ class ArithmeticOperation(BaseModel):
 
     type: Literal["Multiply", "Divide"] = Field(description="Operation name.")
     other: Union[int, float] = Field(description="Right-hand operand.", examples=[2])
+
+    @field_validator("other", mode="before")
+    @classmethod
+    def _check_multiplier(cls, value: Any, info: ValidationInfo) -> Any:
+        if info.data.get("type") == "Multiply" and (
+            isinstance(value, bool) or not isinstance(value, (int, float))
+        ):
+            raise ValueError("Multiply requires a numeric multiplier")
+
+        return value
 
 
 class ToNumber(BaseModel):

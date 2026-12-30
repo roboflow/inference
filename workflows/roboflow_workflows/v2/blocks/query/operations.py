@@ -8,8 +8,9 @@ three that need more than their input value:
     DetectionsRename   runtime parameters named by class_map / strict
 
 Generic operations below use plain Python and follow the current V1 operation
-bodies, including their edge cases. Detection, classification, image and frame
-operations live in ``detection_ops``, ``detections`` and ``media``.
+bodies except that Multiply accepts only real numbers.
+Detection, classification, image and frame operations live in
+``detection_ops``, ``detections`` and ``media``.
 """
 
 import json
@@ -17,6 +18,7 @@ import random
 import re
 from collections import Counter
 from datetime import datetime
+from numbers import Real
 from typing import AbstractSet, Any, Callable, Dict, Mapping, Optional, Sequence, Union
 
 from pydantic import BaseModel
@@ -270,6 +272,16 @@ def _to_number(operation, value):
     return number
 
 
+def _multiply(operation, value):
+    # Reject sequence repetition before Python can allocate the result.
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise OperationFailure("expected a real number")
+
+    product = value * operation.other
+
+    return product
+
+
 def _divide(operation, value):
     try:
         return value / operation.other
@@ -352,7 +364,7 @@ _LEAF_OPERATIONS: Dict[str, Callable[[BaseModel, Any], Any]] = {
     "ToNumber": _to_number,
     "NumberRound": lambda op, value: round(value, op.decimal_digits),
     "ToBoolean": lambda op, value: bool(value),
-    "Multiply": lambda op, value: value * op.other,
+    "Multiply": _multiply,
     "Divide": _divide,
     "LookupTable": lambda op, value: _lookup(op.lookup_table, value),
     "SequenceMap": lambda op, value: [_lookup(op.lookup_table, v) for v in value],

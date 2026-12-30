@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Require numeric operands for V2 UQL `Multiply`. Strings and sequences
+  no longer repeat, and booleans are rejected. Use `ToNumber` before
+  `Multiply` for numeric text and supply `other` as a JSON number.
 - Skip V2 background Dataset Upload snapshots for one second after a host
   quota denial for the same project, quota name and limits. Inline uploads
   still consult the host on every sampled call.
