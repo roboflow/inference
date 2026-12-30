@@ -307,8 +307,13 @@ class BlockManifest(WorkflowBlockManifest):
             names = [output.name for output in self.get_actual_outputs()]
             if len(names) != len(set(names)):
                 raise ValueError("Cumulative aggregation requires unique output names")
-        elif self.interval is None:
-            raise ValueError("Periodic aggregation requires interval")
+        else:
+            if self.interval is None:
+                raise ValueError("Periodic aggregation requires interval")
+            if self.video_reference_image is not None:
+                raise ValueError(
+                    "Periodic aggregation does not accept video_reference_image"
+                )
 
         return self
 
@@ -386,15 +391,20 @@ class DataAggregatorBlockV1(WorkflowBlock):
         data: Dict[str, Any],
         aggregation_mode: Dict[str, List[AggregationType]],
     ) -> BlockResult:
-        metadata = image.video_metadata
-        stream = metadata.video_identifier
-        frame = metadata.frame_number
-        previous_frame, cache = self._streams.get(stream, (frame, {}))
-        if frame < previous_frame:
-            cache = {}
-
         # Only scalar reducers are allowed. Commit their copies after every result succeeds.
         _validate_cumulative_modes(aggregation_mode)
+
+        has_metadata = image.has_video_metadata()
+        if has_metadata:
+            metadata = image.video_metadata
+            stream = metadata.video_identifier
+            frame = metadata.frame_number
+            previous_frame, cache = self._streams.get(stream, (frame, {}))
+            if frame < previous_frame:
+                cache = {}
+        else:
+            cache = {}
+
         updated = {}
         result = {}
         for name, value in data.items():
@@ -405,7 +415,9 @@ class DataAggregatorBlockV1(WorkflowBlock):
                 result[key] = state.get_result()
                 updated[key] = state
 
-        self._streams[stream] = (frame, updated)
+        if has_metadata:
+            self._streams[stream] = (frame, updated)
+
         return result
 
     def run(

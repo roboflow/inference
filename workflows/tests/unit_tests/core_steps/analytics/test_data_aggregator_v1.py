@@ -200,10 +200,14 @@ def test_running_count_workflow():
         restarted = engine.run(
             runtime_parameters={"image": [_frame("first", 1)], "events": [[]]}
         )
+        other_continued = engine.run(
+            runtime_parameters={"image": [_frame("other", 2)], "events": [["B"]]}
+        )
 
     assert [r["total"] for r in results] == [0, 1, 1, 3, 3]
     assert [r["total"] for r in batch] == [2, 3]
     assert restarted[0]["total"] == 0
+    assert other_continued[0]["total"] == 3
     images = [r["display"].numpy_image for r in results]
     assert images[0].any()
     assert not np.array_equal(images[0], images[1])
@@ -323,6 +327,59 @@ def test_interval_configuration():
         _manifest(["count"])
     with pytest.raises(ValueError, match="video_reference_image"):
         _manifest(["count"], interval_unit="cumulative")
+    with pytest.raises(ValueError, match="does not accept video_reference_image"):
+        _manifest(
+            ["count"],
+            interval_unit="seconds",
+            interval=2,
+            video_reference_image="$inputs.image",
+        )
+    with pytest.raises(ValueError, match="does not accept video_reference_image"):
+        _manifest(
+            ["count"],
+            interval_unit="runs",
+            interval=2,
+            video_reference_image="$inputs.image",
+        )
+
+
+def test_cumulative_crop_reference_without_video_metadata_does_not_store_state():
+    block = DataAggregatorBlockV1()
+    crop_a = WorkflowImageData.create_crop(
+        origin_image_data=_frame("video", 1),
+        crop_identifier="det-1",
+        cropped_image=np.zeros((32, 32, 3), dtype=np.uint8),
+        offset_x=0,
+        offset_y=0,
+    )
+    crop_b = WorkflowImageData.create_crop(
+        origin_image_data=_frame("video", 2),
+        crop_identifier="det-2",
+        cropped_image=np.zeros((32, 32, 3), dtype=np.uint8),
+        offset_x=0,
+        offset_y=0,
+    )
+
+    first = block.run(
+        data={"events": ["A", "B"]},
+        data_operations={},
+        aggregation_mode={"events": ["count"]},
+        interval_unit="cumulative",
+        video_reference_image=crop_a,
+    )
+    second = block.run(
+        data={"events": ["C"]},
+        data_operations={},
+        aggregation_mode={"events": ["count"]},
+        interval_unit="cumulative",
+        video_reference_image=crop_b,
+    )
+
+    assert not crop_a.has_video_metadata()
+    assert not crop_b.has_video_metadata()
+    assert first == {"events_count": 2}
+    assert second == {"events_count": 1}
+    assert block._streams == {}
 
 
 def test_periodic_window_still_counts_failed_runs():
