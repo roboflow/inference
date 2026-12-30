@@ -1,3 +1,4 @@
+import time
 from typing import Optional
 
 import pytest
@@ -67,6 +68,25 @@ class FakeUsageCollector:
 
     def stop(self, timeout=None):
         return True
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def perf_clock(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(time, "perf_counter", clock)
+
+    return clock
 
 
 @pytest.fixture

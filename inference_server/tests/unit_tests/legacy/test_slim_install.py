@@ -98,6 +98,7 @@ configuration.ACTIVE_LEARNING_ENABLED = True
 model_stat.get_one_page_of_model_metadata = lambda model_id, api_key=None, **_: (
     SimpleNamespace(task_type="object-detection")
 )
+model_stat._get_model_stat = model_stat.get_one_page_of_model_metadata
 detection = SimpleNamespace(
     xyxy=np.array([[1, 1, 3, 5]], dtype=float),
     confidence=np.array([0.9]),

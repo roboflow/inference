@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from inference_models.models.base.object_detection import OrientedDetections
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.entities import (
     InstanceSegmentationInferenceRequest,
@@ -32,6 +33,30 @@ def _det(xyxy, conf, cls):
         xyxy=np.array(xyxy, dtype=float),
         confidence=np.array(conf),
         class_id=np.array(cls),
+    )
+
+
+ORIENTED_ROUTE = Route(
+    model_id="ds/1",
+    registry_id="ds/1",
+    task_type="oriented-object-detection",
+    action="infer",
+    class_names=["forklift", "scissor-lift"],
+)
+CLASS_HEADING = {"forklift": True, "obb-v1": False, "scissor-lift": False}
+
+
+def _oriented(obb, conf, cls, heading):
+    return OrientedDetections(
+        obb=np.array(obb, dtype=np.float32).reshape(-1, 5),
+        class_id=np.array(cls, dtype=np.int32),
+        confidence=np.array(conf, dtype=np.float32),
+        heading=np.array(heading, dtype=bool),
+        image_metadata={
+            "native_obb": True,
+            "class_heading": dict(CLASS_HEADING),
+            "image_dimensions": [1200, 1920],
+        },
     )
 
 
@@ -181,6 +206,90 @@ def test_repack_object_detection_applies_class_filter():
         req,
     )
     assert [p.class_name for p in resp.predictions] == ["cat"]
+
+
+def test_repack_oriented_object_detection_matches_legacy_shape():
+    req = ObjectDetectionInferenceRequest(model_id="ds/1", image=IMG)
+    resp = repack_prediction(
+        "oriented-object-detection",
+        "infer",
+        [
+            _oriented(
+                [
+                    [191.5, 397.25, 240.75, 279.0, 0.25],
+                    [1153.25, 428.5, 490.75, 193.0, -2.5],
+                ],
+                [0.75, 0.5],
+                [1, 0],
+                [False, True],
+            )
+        ],
+        (1920, 1200),
+        ORIENTED_ROUTE,
+        req,
+    )
+    dumped = resp.model_dump(by_alias=True, exclude_none=True)
+    detection_ids = [pred.pop("detection_id") for pred in dumped["predictions"]]
+    assert dumped["task_type"] == "oriented-object-detection"
+    assert dumped["image"] == {"width": 1920, "height": 1200}
+    assert dumped["class_heading"] == CLASS_HEADING
+    assert dumped["predictions"] == [
+        {
+            "obb": [191.5, 397.25, 240.75, 279.0, 0.25],
+            "confidence": 0.75,
+            "class": "scissor-lift",
+            "class_id": 1,
+            "heading": False,
+        },
+        {
+            "obb": [1153.25, 428.5, 490.75, 193.0, -2.5],
+            "confidence": 0.5,
+            "class": "forklift",
+            "class_id": 0,
+            "heading": True,
+        },
+    ]
+    assert [type(pred["heading"]) for pred in dumped["predictions"]] == [bool, bool]
+    assert all(isinstance(detection_id, str) for detection_id in detection_ids)
+    assert len(set(detection_ids)) == 2
+
+
+def test_repack_oriented_object_detection_applies_class_filter():
+    req = ObjectDetectionInferenceRequest(
+        model_id="ds/1", image=IMG, class_filter=["forklift"]
+    )
+    resp = repack_prediction(
+        "oriented-object-detection",
+        "infer",
+        _oriented(
+            [[10.0, 20.0, 4.0, 2.0, 0.5], [30.0, 40.0, 8.0, 6.0, -0.5]],
+            [0.75, 0.5],
+            [1, 0],
+            [False, True],
+        ),
+        (100, 50),
+        ORIENTED_ROUTE,
+        req,
+    )
+    assert [p.class_name for p in resp.predictions] == ["forklift"]
+    assert resp.class_heading == CLASS_HEADING
+
+
+def test_repack_oriented_object_detection_keeps_an_empty_result():
+    req = ObjectDetectionInferenceRequest(model_id="ds/1", image=IMG)
+    resp = repack_prediction(
+        "oriented-object-detection",
+        "infer",
+        _oriented([], [], [], []),
+        (100, 50),
+        ORIENTED_ROUTE,
+        req,
+    )
+    dumped = resp.model_dump(by_alias=True, exclude_none=True)
+    assert dumped["predictions"] == []
+    assert dumped["image"] == {"width": 100, "height": 50}
+    assert dumped["class_heading"] == CLASS_HEADING
+    assert dumped["task_type"] == "oriented-object-detection"
 
 
 def test_repack_instance_segmentation_polygon_and_rle():

@@ -15,8 +15,10 @@ from inference.core.constants import (
 )
 from inference.core.env import (
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
+    ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
     WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING,
 )
+from inference.core.utils.credentials import primary_or_secondary_secret_matches
 
 try:
     from inference_sdk.config import (
@@ -97,11 +99,13 @@ class GCPServerlessMiddleware(BaseHTTPMiddleware):
             execution_id.set(execution_id_value)
         is_verified_internal = False
         if apply_duration_minimum is not None:
-            is_verified_internal = bool(
-                ROBOFLOW_INTERNAL_SERVICE_SECRET
-                and INTERNAL_REMOTE_EXEC_REQ_HEADER
-                and request.headers.get(INTERNAL_REMOTE_EXEC_REQ_HEADER)
-                == ROBOFLOW_INTERNAL_SERVICE_SECRET
+            is_verified_internal = bool(INTERNAL_REMOTE_EXEC_REQ_HEADER) and (
+                primary_or_secondary_secret_matches(
+                    request.headers.get(INTERNAL_REMOTE_EXEC_REQ_HEADER),
+                    primary=ROBOFLOW_INTERNAL_SERVICE_SECRET,
+                    secondary=ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY,
+                    credential_name="ROBOFLOW_INTERNAL_SERVICE_SECRET",
+                )
             )
             apply_duration_minimum.set(not is_verified_internal)
         collector = None

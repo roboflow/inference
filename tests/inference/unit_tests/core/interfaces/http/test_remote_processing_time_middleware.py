@@ -1,6 +1,8 @@
 import json
+from typing import Optional
 from unittest.mock import patch
 
+import pytest
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -240,3 +242,93 @@ class TestApplyDurationMinimumContextVar:
         assert response.status_code == 200
         assert response.text == "True"
         assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == "false"
+
+
+@pytest.mark.parametrize(
+    "primary_secret,secondary_secret,supplied_header,expected_verified",
+    [
+        ("primary", "secondary", "primary", True),
+        ("primary", "secondary", "secondary", True),
+        ("primary", "secondary", "wrong-secret", False),
+        ("primary", "secondary", "", False),
+        ("primary", "secondary", None, False),
+        ("primary", None, "primary", True),
+        ("primary", None, "secondary", False),
+        ("primary", "", "", False),
+        (None, "", "", False),
+        ("", "", "", False),
+    ],
+)
+@patch(
+    f"{REQUEST_METRICS_MODULE}.WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING",
+    True,
+)
+def test_internal_header_is_verified_against_primary_or_secondary_secret(
+    primary_secret: Optional[str],
+    secondary_secret: Optional[str],
+    supplied_header: Optional[str],
+    expected_verified: bool,
+) -> None:
+    from inference_sdk.config import INTERNAL_REMOTE_EXEC_REQ_HEADER
+
+    headers = (
+        {}
+        if supplied_header is None
+        else {INTERNAL_REMOTE_EXEC_REQ_HEADER: supplied_header}
+    )
+    with patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET",
+        primary_secret,
+    ), patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY",
+        secondary_secret,
+    ):
+        app = _create_app([Route("/infer", endpoint=_endpoint_read_duration_minimum)])
+        response = TestClient(app).get("/infer", headers=headers)
+
+    assert response.status_code == 200
+    assert response.text == str(not expected_verified)
+    assert response.headers[INTERNAL_REMOTE_EXEC_REQ_VERIFIED_HEADER] == (
+        "true" if expected_verified else "false"
+    )
+
+
+@pytest.mark.parametrize(
+    "supplied_header,expected_warnings",
+    [
+        ("primary", []),
+        (
+            "secondary",
+            [
+                "Request matched the secondary value of ROBOFLOW_INTERNAL_SERVICE_SECRET."
+            ],
+        ),
+    ],
+)
+@patch(
+    f"{REQUEST_METRICS_MODULE}.WORKFLOWS_REMOTE_EXECUTION_TIME_FORWARDING",
+    True,
+)
+def test_internal_header_logs_only_secondary_matches(
+    monkeypatch, supplied_header: str, expected_warnings: list
+) -> None:
+    from inference.core.utils import credentials
+    from inference_sdk.config import INTERNAL_REMOTE_EXEC_REQ_HEADER
+
+    monkeypatch.setattr(credentials, "_last_secondary_match_log", {})
+    with patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET", "primary"
+    ), patch(
+        f"{REQUEST_METRICS_MODULE}.ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY",
+        "secondary",
+    ), patch.object(
+        credentials, "logger"
+    ) as logger:
+        app = _create_app([Route("/infer", endpoint=_endpoint_read_duration_minimum)])
+        response = TestClient(app).get(
+            "/infer", headers={INTERNAL_REMOTE_EXEC_REQ_HEADER: supplied_header}
+        )
+
+    assert response.text == "False"
+    warnings = [call.args[0] for call in logger.warning.call_args_list]
+    assert warnings == expected_warnings

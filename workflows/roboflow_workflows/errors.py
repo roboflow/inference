@@ -296,3 +296,19 @@ class WorkflowsInvalidEnvironmentValueError(ValueError):
     """
 
     pass
+
+
+class ModelDiscontinuationError(ValueError):
+    """Raised when a block may not run a model its provider discontinued.
+
+    Either the block's ``on_selected_model_discontinuation`` is ``raise_error``,
+    or the successor cannot run the step as configured.
+
+    Deliberately a ``ValueError`` and NOT a `WorkflowError` subclass: pydantic
+    turns a ``ValueError`` raised by a manifest validator into a
+    ``ValidationError``, which is how the error surfaces at workflow
+    compilation and at runtime input validation. Raised from a block's
+    ``run()``, hosts map it to a client error in their step error handlers.
+    """
+
+    pass

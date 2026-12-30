@@ -7,12 +7,17 @@ import pytest
 import supervision as sv
 from fastapi import BackgroundTasks
 from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata.v1 import (
+    BlockManifest,
     RoboflowCustomMetadataBlockV1,
     add_custom_metadata_request,
     get_workspace_name,
 )
 
 from inference.core.cache import MemoryCache
+
+
+def test_block_manifest_is_marked_deprecated() -> None:
+    assert BlockManifest.model_config["json_schema_extra"]["deprecated"] is True
 
 
 def test_get_workspace_name_when_cache_contains_workspace_name() -> None:

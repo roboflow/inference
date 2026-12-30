@@ -41,6 +41,25 @@ def _assert_instance_segmentation_predictions_match(actual, expected) -> None:
         assert intersection / union >= 0.999
 
 
+@pytest.fixture(
+    autouse=True,
+    params=[False, True],
+    ids=["triton-preprocess-off", "triton-preprocess-on"],
+)
+def triton_preprocess_enabled(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> bool:
+    from inference_models.models.rfdetr import rfdetr_instance_segmentation_trt
+
+    monkeypatch.setattr(
+        rfdetr_instance_segmentation_trt,
+        "INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED",
+        request.param,
+    )
+
+    return request.param
+
+
 @pytest.mark.slow
 @pytest.mark.trt_extras
 def test_trt_package_numpy(
@@ -265,9 +284,13 @@ def test_trt_package_batch_numpy_rle_variant(
 
 @pytest.mark.slow
 @pytest.mark.trt_extras
+@pytest.mark.parametrize("input_device", ["cpu", "cuda"])
 def test_trt_package_torch(
     rfdetr_seg_asl_trt_package: str,
     asl_image_torch: torch.Tensor,
+    input_device: str,
+    triton_preprocess_enabled: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # given
     from inference_models.models.rfdetr.rfdetr_instance_segmentation_trt import (
@@ -278,11 +301,25 @@ def test_trt_package_torch(
         model_name_or_path=rfdetr_seg_asl_trt_package,
         engine_host_code_allowed=True,
     )
+    fast_pre_process_results = []
+    try_fast_pre_process = model._try_fast_pre_process
+
+    def recording_try_fast_pre_process(**kwargs):
+        result = try_fast_pre_process(**kwargs)
+        fast_pre_process_results.append(result)
+
+        return result
+
+    monkeypatch.setattr(model, "_try_fast_pre_process", recording_try_fast_pre_process)
 
     # when
-    predictions = model(asl_image_torch)
+    predictions = model(asl_image_torch.to(input_device))
 
     # then
+    expects_triton_preprocess = triton_preprocess_enabled and input_device == "cuda"
+    assert [result is not None for result in fast_pre_process_results] == [
+        expects_triton_preprocess
+    ]
     assert torch.allclose(
         predictions[0].confidence.cpu(),
         torch.tensor([0.9548]).cpu(),
@@ -477,9 +514,18 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for Triton preprocessing parity")
 
-    from inference_models.models.rfdetr import triton_preprocess_runtime
+    from inference_models.models.rfdetr import (
+        rfdetr_instance_segmentation_trt,
+        triton_universal_preprocess_runtime,
+    )
     from inference_models.models.rfdetr.rfdetr_instance_segmentation_trt import (
         RFDetrForInstanceSegmentationTRT,
+    )
+
+    monkeypatch.setattr(
+        rfdetr_instance_segmentation_trt,
+        "INFERENCE_MODELS_RFDETR_TRITON_PREPROC_ENABLED",
+        True,
     )
 
     model_package = os.getenv(
@@ -496,17 +542,8 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
             pytest.skip("TRT engine package is not compatible with this platform")
         raise
 
-    # This test exercises the runtime fast path directly; initialize the
-    # adapter-level gate/runtime even when the process default leaves it off.
-    model._fast_preprocess_enabled = True
-    model._fast_preprocess_runtime = triton_preprocess_runtime.FastPreprocessRuntime(
-        device=model._device
-    )
-    monkeypatch.setattr(triton_preprocess_runtime, "_FAST_PATH_ENABLED", False)
-    reference_predictions = model(asl_image_numpy)
-
     original_triton_preprocess = (
-        triton_preprocess_runtime.triton_preprocess_rfdetr_stretch_two_pass_preallocated
+        triton_universal_preprocess_runtime.triton_preprocess_rfdetr_stretch_two_pass_preallocated
     )
     triton_calls = {"count": 0}
 
@@ -515,11 +552,15 @@ def test_trt_triton_preprocess_output_matches_reference_preprocess(
         return original_triton_preprocess(*args, **kwargs)
 
     monkeypatch.setattr(
-        triton_preprocess_runtime,
+        triton_universal_preprocess_runtime,
         "triton_preprocess_rfdetr_stretch_two_pass_preallocated",
         counting_triton_preprocess,
     )
-    monkeypatch.setattr(triton_preprocess_runtime, "_FAST_PATH_ENABLED", True)
+    model._fast_preprocess_enabled = False
+    reference_predictions = model(asl_image_numpy)
+
+    assert triton_calls["count"] == 0
+    model._fast_preprocess_enabled = True
     triton_predictions = model(asl_image_numpy)
 
     assert triton_calls["count"] == 1

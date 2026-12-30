@@ -1,4 +1,8 @@
 import gc
+import json
+import os
+import subprocess
+import sys
 import weakref
 from unittest.mock import patch
 
@@ -425,6 +429,103 @@ def test_with_load_defaults_applies_configuration_and_keeps_explicit_values(
     assert explicit["disabled_backends"] == ["x"]
 
 
+def test_with_load_defaults_layers_auto_negotiation_overrides_below_explicit_values(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        cfg,
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        {"m/1": {"backend": ["onnx"], "model_package_id": "package-1"}},
+    )
+
+    from_overrides = with_load_defaults("m/1", {"device": "cpu"})
+    explicit = with_load_defaults("m/1", {"backend": ["trt"]})
+    other_model = with_load_defaults("m/2", {})
+
+    assert from_overrides["backend"] == ["onnx"]
+    assert from_overrides["model_package_id"] == "package-1"
+    assert from_overrides["device"] == "cpu"
+    assert explicit["backend"] == ["trt"]
+    assert explicit["model_package_id"] == "package-1"
+    assert other_model["backend"] == sorted(cfg.DEFAULT_INFERENCE_MODELS_BACKENDS)
+    assert "model_package_id" not in other_model
+
+
+def test_with_load_defaults_matches_auto_negotiation_overrides_without_alias_resolution(
+    monkeypatch,
+):
+    monkeypatch.setattr(cfg, "DISABLED_INFERENCE_MODELS_BACKENDS", {"onnx"})
+    monkeypatch.setattr(
+        cfg,
+        "MODELS_AUTO_NEGOTIATION_OVERRIDES",
+        {"yolov8n-640": {"backend": ["trt"]}, "coco/5": {"backend": ["onnx"]}},
+    )
+
+    canonical_id_of_alias_key = with_load_defaults("coco/3", {})
+    alias_as_requested = with_load_defaults("yolov8n-640", {})
+    canonical_key = with_load_defaults("coco/5", {})
+
+    assert "onnx" not in canonical_id_of_alias_key["backend"]
+    assert canonical_id_of_alias_key["backend"] != ["trt"]
+    assert alias_as_requested["backend"] == ["trt"]
+    assert canonical_key["backend"] == ["onnx"]
+
+
+def test_auto_negotiation_overrides_parsing():
+    parse = cfg._parse_models_auto_negotiation_overrides
+
+    assert parse(None) == {}
+    assert parse('{"m/1": {"quantization": ["fp16"], "backend": "trt"}}') == {
+        "m/1": {"quantization": ["fp16"], "backend": "trt"}
+    }
+    for invalid in (
+        "not-a-json",
+        '["m/1"]',
+        '{"m/1": "onnx"}',
+        '{"m/1": {"x": 1}}',
+        '{"m/1": {"backend": "onxx"}}',
+        '{"m/1": {"backend": []}}',
+        '{"m/1": {"quantization": "fp8"}}',
+        '{"m/1": {"model_package_id": 7}}',
+    ):
+        with pytest.raises(ValueError):
+            parse(invalid)
+
+
+def test_env_variable_reaches_load_kwargs():
+    code = (
+        "import json\n"
+        "from inference_model_manager.pipelines import with_load_defaults\n"
+        "kwargs = with_load_defaults('m/1', {'device': 'cpu'})\n"
+        "print('LOAD_KWARGS=' + json.dumps({k: kwargs.get(k) for k in "
+        "('backend', 'quantization', 'model_package_id', 'device')}))\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={
+            **os.environ,
+            "MODELS_AUTO_NEGOTIATION_OVERRIDES": json.dumps(
+                {"m/1": {"backend": ["onnx"], "quantization": "fp16"}}
+            ),
+        },
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    assert result.returncode == 0, result.stderr
+    reported = [
+        line for line in result.stdout.splitlines() if line.startswith("LOAD_KWARGS=")
+    ]
+    assert json.loads(reported[-1].split("=", 1)[1]) == {
+        "backend": ["onnx"],
+        "quantization": "fp16",
+        "model_package_id": None,
+        "device": "cpu",
+    }
+
+
 def test_with_load_defaults_opts_into_vllm_proxy_when_enabled(monkeypatch):
     monkeypatch.setattr(models_configuration, "VLLM_PROXY_ENABLED", True)
 
@@ -463,3 +564,44 @@ def test_load_model_passes_vllm_proxy_opt_in_to_auto_model(monkeypatch):
         load_model("m/1", api_key="k")
 
     assert from_pretrained.call_args.kwargs["allow_vllm_proxy"] is True
+
+
+def test_load_model_serves_a_qwen_model_through_the_vllm_proxy(monkeypatch, tmp_path):
+    from unittest import mock
+
+    from inference_models.models.auto_loaders import core
+    from inference_models.models.auto_loaders.entities import BackendType
+    from inference_models.models.auto_loaders.models_registry import VLM_TASK
+    from inference_models.models.vllm_proxy.qwen3_5_vllm import Qwen35VLLMProxy
+    from inference_models.weights_providers.entities import (
+        ModelMetadata,
+        ModelPackageMetadata,
+    )
+
+    monkeypatch.setattr(models_configuration, "VLLM_PROXY_ENABLED", True)
+    monkeypatch.setattr(models_configuration, "INFERENCE_HOME", str(tmp_path))
+    metadata = ModelMetadata(
+        model_id="ws/proj/1",
+        model_architecture="qwen3_5",
+        model_packages=[
+            ModelPackageMetadata(
+                package_id="pkg1",
+                backend=BackendType.HF,
+                package_artefacts=[],
+                trusted_source=True,
+            )
+        ],
+        task_type=VLM_TASK,
+        model_variant="qwen3_5-0.8b",
+    )
+    sentinel = object()
+
+    with mock.patch.object(
+        core, "get_model_from_provider", return_value=metadata
+    ), mock.patch.object(
+        Qwen35VLLMProxy, "from_model_metadata", return_value=sentinel
+    ) as from_model_metadata:
+        result = load_model("ws/proj/1", api_key="k")
+
+    assert result is sentinel
+    from_model_metadata.assert_called_once()

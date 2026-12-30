@@ -9,6 +9,7 @@ from PIL import Image
 from inference_sdk.config import (  # noqa: F401
     ALL_ROBOFLOW_API_URLS,
     WORKFLOW_RUN_RETRIES_ENABLED,
+    WORKFLOWS_PROFILING_DIRECTORY,
     outbound_service_secret,
     usage_source_tags,
 )
@@ -27,6 +28,7 @@ DEFAULT_IMAGE_EXTENSIONS = ["jpg", "jpeg", "JPG", "JPEG", "png", "PNG"]
 TaskType = str
 CLASSIFICATION_TASK = "classification"
 OBJECT_DETECTION_TASK = "object-detection"
+ORIENTED_OBJECT_DETECTION_TASK = "oriented-object-detection"
 INSTANCE_SEGMENTATION_TASK = "instance-segmentation"
 KEYPOINTS_DETECTION_TASK = "keypoint-detection"
 ACTION_RECOGNITION_TASK = "action-recognition"
@@ -180,7 +182,7 @@ class InferenceConfiguration:
     max_batch_size: int = 1
     source: Optional[str] = None
     source_info: Optional[str] = None
-    profiling_directory: str = "./inference_profiling"
+    profiling_directory: str = WORKFLOWS_PROFILING_DIRECTORY
     workflow_run_retries_enabled: bool = WORKFLOW_RUN_RETRIES_ENABLED
     response_mask_format: Optional[Literal["polygon", "rle"]] = None
     # None means "not chosen by the user" - the client resolves it to LEGACY
@@ -225,7 +227,7 @@ class InferenceConfiguration:
         """
         if client_mode is HTTPClientMode.V0:
             return self.to_legacy_call_parameters()
-        if task_type == OBJECT_DETECTION_TASK:
+        if task_type in {OBJECT_DETECTION_TASK, ORIENTED_OBJECT_DETECTION_TASK}:
             return self.to_object_detection_parameters()
         if task_type == INSTANCE_SEGMENTATION_TASK:
             return self.to_instance_segmentation_parameters()

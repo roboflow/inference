@@ -9,18 +9,12 @@ from inference_model_manager.serializers_typed import (
     serialize_detections_rich,
 )
 from inference_server.framework.entities import CommonRequestParams
+from inference_server.framework.model_proxy import ModelProxy
 from inference_server.serializers import serialize_json
 
 
-class _ModelProxy:
-    __slots__ = ("class_names",)
-
-    def __init__(self, class_names: Optional[list]):
-        self.class_names = class_names
-
-
 def _serialize_one(prediction: Any, style: str, class_names: Optional[list]) -> Any:
-    proxy = _ModelProxy(class_names)
+    proxy = ModelProxy(class_names)
     serializer = (
         serialize_detections_rich if style == "rich" else serialize_detections_compact
     )

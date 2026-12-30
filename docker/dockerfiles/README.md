@@ -15,15 +15,26 @@ Dockerfile.onnx.trt | Deprecated | No |
 Dockerfile.onnx.trt.base | Deprecated | No |
 Dockerfile.onnx.udp.gpu | Deprecated | No |
 
+## GPU image variants
+
+The GPU slim, GPU parallel, TensorRT and UDP GPU images were deprecated in 1.8.5 with removal announced for 1.10.0. Their current build recipes use Python 3.12 and CUDA 12.4. The parallel test image inherits the Python environment of the GPU parallel server. The parallel server also inherits the NVIDIA base image’s CUDA 12.4 driver compatibility check.
+
+## GPU image on Ubuntu 24.04
+
+`Dockerfile.onnx.gpu.ubuntu24` builds the same image as `Dockerfile.onnx.gpu` on Ubuntu 24.04 and CUDA 12.6.3. It is published to the same repository with an `-ubuntu24.04` tag suffix, for example `roboflow/roboflow-inference-server-gpu:<version>-ubuntu24.04` and `roboflow/roboflow-inference-server-gpu:latest-ubuntu24.04`.
+
+It needs NVIDIA driver 560 or newer. The default image (Ubuntu 22.04, CUDA 12.4.1) is unchanged. Keep the two Dockerfiles in sync: only the base images and the Ubuntu 24.04 package names differ.
 
 ## Base image
 
-The `roboflow/l46-ml` image is based on the `l4t-ml` image from the [jetson-containers](https://github.com/dusty-nv/jetson-containers/tree/master/packages/l4t/l4t-ml) repository. The image is built on a Jetson with support for GPU acceleration using common ML tools.
+The JetPack 5.1.1 images (`Dockerfile.onnx.jetson.5.1.1` and `inference_server/docker/Dockerfile.jetson.5.1.1`) build on the private image `roboflow/l4t-ml:r35.2.1-py3.12-cu118-trt-10-<postfix>`. It is built from `inference_models/dockerfiles/jp51.cu114.core.dockerfile`: NVIDIA's `l4t-ml:r35.2.1-py3` with Python 3.12, CUDA 11.8, TensorRT 10, GCC 11, and source builds of onnxruntime, torch and torchvision.
 
-To build the image, run the following command:
+To build it, run the `Build and Push Jetson 5.1.1 l4t-ml Base Image` workflow (`.github/workflows/docker.l4t-ml.jetson.5.1.1.yml`) with a new `tag_postfix` and `force_push` set. It refuses to overwrite an existing tag unless `allow_overwrite` is set. Then point the two Dockerfiles' `FROM` lines at the new tag.
+
+The build applies the source patches registered in `docker/patches/manifest.toml` (see `docker/patches/README.md`), so a local build needs the named context:
 
 ```bash
-jetson-containers build l4t-ml
+docker buildx build --platform linux/arm64 \
+    --build-context patches=docker/patches \
+    -f inference_models/dockerfiles/jp51.cu114.core.dockerfile inference_models
 ```
-
-This requires that you have the `jetson-containers` tool installed on your system. Follow the instructions in the [jetson-containers](https://github.com/dusty-nv/jetson-containers/blob/master/docs/setup.md) repository to install the tool.

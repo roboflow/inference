@@ -18,6 +18,7 @@ from inference.core.env import (
     OWLV2_VERSION_ID,
     VALID_INFERENCE_MODELS_BACKENDS,
 )
+from inference.core.models.auto_model import AutoModel
 from inference.core.models.base import Model
 from inference.core.models.roboflow import DEFAULT_COLOR_PALETTE
 from inference.core.roboflow_api import get_extra_weights_provider_headers
@@ -25,7 +26,7 @@ from inference.core.utils.image_utils import load_image_bgr
 from inference.core.utils.visualisation import draw_detection_predictions
 from inference.models.owlv2.owlv2_inference_models import Owlv2AdapterSingleton
 from inference.usage_tracking.collector import usage_collector
-from inference_models import AnyModel, AutoModel, Detections
+from inference_models import AnyModel, Detections
 from inference_models.models.auto_loaders.access_manager import (
     LiberalModelAccessManager,
 )

@@ -1,5 +1,5 @@
 import base64
-from typing import Any
+from typing import Any, Union
 
 import cv2
 import numpy as np
@@ -15,16 +15,38 @@ from roboflow_workflows.core_steps.common.query_language.operations.utils import
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 
+
+def _extract_size(image: WorkflowImageData) -> int:
+    height, width = image.get_height_and_width()
+
+    return height * width
+
+
+def _extract_height(image: WorkflowImageData) -> int:
+    height, _ = image.get_height_and_width()
+
+    return height
+
+
+def _extract_width(image: WorkflowImageData) -> int:
+    _, width = image.get_height_and_width()
+
+    return width
+
+
+def _extract_aspect_ratio(image: WorkflowImageData) -> Union[int, float]:
+    height, width = image.get_height_and_width()
+    if height == 0:
+        return 0
+
+    return width / height
+
+
 PROPERTY_EXTRACTORS = {
-    ImageProperty.SIZE: lambda image: image.numpy_image.shape[0]
-    * image.numpy_image.shape[1],
-    ImageProperty.HEIGHT: lambda image: image.numpy_image.shape[0],
-    ImageProperty.WIDTH: lambda image: image.numpy_image.shape[1],
-    ImageProperty.ASPECT_RATIO: lambda image: (
-        image.numpy_image.shape[1] / image.numpy_image.shape[0]
-        if image.numpy_image.shape[0] != 0
-        else 0
-    ),
+    ImageProperty.SIZE: _extract_size,
+    ImageProperty.HEIGHT: _extract_height,
+    ImageProperty.WIDTH: _extract_width,
+    ImageProperty.ASPECT_RATIO: _extract_aspect_ratio,
 }
 
 

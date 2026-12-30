@@ -16,7 +16,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     VisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    pad_key_points_to_edges,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS,
 )
@@ -203,7 +206,7 @@ class KeypointManifest(VisualizationManifest):
         },
     )
     edges: Union[list, Selector(kind=[LIST_OF_VALUES_KIND])] = Field(  # type: ignore
-        description="Edge connections between keypoints (edge mode only). List of pairs of keypoint indices (e.g., [(0, 1), (1, 2), ...]) defining which keypoints should be connected with lines. For pose estimation, this typically represents skeleton connections (e.g., connecting joints). Only applies when annotator_type is 'edge'. Required for edge visualization.",
+        description="Edge connections between keypoints (edge mode only). List of pairs of keypoint numbers, counted from 1 in skeleton order (e.g., [(1, 2), (2, 3), ...]), defining which keypoints should be connected with lines. For pose estimation, this typically represents skeleton connections (e.g., connecting joints). Only applies when annotator_type is 'edge'. Required for edge visualization.",
         default=None,
         examples=["$inputs.edges"],
     )
@@ -299,6 +302,29 @@ def _keypoints_in_skeleton_slots(
     return slotted_xy, slotted_confidence, slotted_class_name
 
 
+def _is_skeleton_known_not_to_be_coco(detections: sv.Detections) -> bool:
+    if len(detections) == 0 or KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS not in (
+        detections.data
+    ):
+        return False
+
+    keypoints_class_id = np.asarray(
+        detections.data[KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS], dtype=int
+    )
+    keypoints_class_name = np.asarray(
+        detections.data["keypoints_class_name"], dtype=object
+    )
+    is_real = keypoints_class_name.astype(str) != KEYPOINT_PADDING_CLASS_NAME
+    if not is_real.any():
+        return False
+
+    is_coco = is_coco_skeleton(
+        keypoints_class_id[is_real], keypoints_class_name[is_real]
+    )
+
+    return not is_coco
+
+
 class KeypointVisualizationBlockV1(VisualizationBlock):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -332,6 +358,7 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
                     thickness,
                     radius,
                     annotator_type,
+                    edges,
                 ],
             )
         )
@@ -402,6 +429,12 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
         radius: Optional[int],
         edges: Optional[List[Tuple[int, int]]] = None,
     ) -> BlockResult:
+        if (
+            annotator_type == "edge"
+            and not edges
+            and _is_skeleton_known_not_to_be_coco(predictions)
+        ):
+            annotator_type = "vertex"
         annotator: sv.EdgeAnnotator = self.getAnnotator(
             color,
             text_color,
@@ -415,6 +448,8 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
         )
 
         keypoints = self.convert_detections_to_keypoints(predictions)
+        if isinstance(annotator, sv.EdgeAnnotator):
+            keypoints = pad_key_points_to_edges(keypoints, edges=annotator.edges)
 
         scene = image.numpy_image
         if copy_image:

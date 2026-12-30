@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import wraps
+from threading import Event
 from typing import (
     Any,
     Callable,
@@ -20,9 +21,16 @@ from typing import (
 import cv2
 import numpy as np
 import supervision as sv
+from pycocotools import mask as mask_utils
 from roboflow_workflows.core_steps.common.keypoints import (
     KEYPOINT_PADDING_CLASS_NAME,
     validate_keypoints_padding,
+)
+from roboflow_workflows.core_steps.common.oriented import (
+    NATIVE_OBB,
+    _move_native_obb_perspective_transform_to_root,
+    _native_obb_to_sv,
+    copy_native_source_projection,
 )
 from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
@@ -73,6 +81,10 @@ from supervision.config import CLASS_NAME_DATA_FIELD, ORIENTED_BOX_COORDINATES
 from inference_models.errors import ModelInputError
 
 T = TypeVar("T")
+
+# _detections_from_inference reproduces from_inference of exactly this release
+_VERIFIED_SUPERVISION_VERSION = "0.30.9"
+_SUPERVISION_VERSION = sv.__version__
 
 # Brittle but necessary: CLIP models signal a text prompt exceeding the context
 # length only via ModelInputError with this message (inference_models
@@ -169,6 +181,55 @@ def _get_or_create_detection_id(prediction: dict) -> object:
     return str(uuid.uuid4())
 
 
+def _detections_from_inference(response: dict) -> sv.Detections:
+    predictions = response["predictions"]
+    if (
+        _SUPERVISION_VERSION != _VERIFIED_SUPERVISION_VERSION
+        or not predictions
+        or not all(_is_polygon_prediction(p) for p in predictions)
+    ):
+        return sv.Detections.from_inference(response)
+    detections = sv.Detections.from_inference(
+        {
+            **response,
+            "predictions": [
+                {key: value for key, value in p.items() if key != "points"}
+                for p in predictions
+            ],
+        }
+    )
+    try:
+        polygons = [
+            np.array(
+                [[point["x"], point["y"]] for point in p["points"]], dtype=np.float64
+            )
+            for p in predictions
+        ]
+    except Exception:
+        return sv.Detections.from_inference(response)
+    if not all(
+        polygon.ndim == 2 and polygon.shape[1] == 2 and np.isfinite(polygon).all()
+        for polygon in polygons
+    ):
+        return sv.Detections.from_inference(response)
+    width = int(response["image"]["width"])
+    height = int(response["image"]["height"])
+    masks = np.zeros((len(polygons), height, width), dtype=bool)
+    for mask, polygon in zip(masks, polygons):
+        cv2.fillPoly(
+            mask.view(np.uint8), [np.round(polygon).astype(np.int32)], color=(1,)
+        )
+    detections.mask = masks
+    return detections
+
+
+def _is_polygon_prediction(prediction: Any) -> bool:
+    if not isinstance(prediction, dict) or _has_valid_rle_payload(prediction):
+        return False
+    points = prediction.get("points")
+    return isinstance(points, (list, tuple)) and len(points) >= 3
+
+
 def attach_prediction_type_info_to_sv_detections_batch(
     predictions: List[sv.Detections],
     prediction_type: str,
@@ -184,11 +245,31 @@ def convert_inference_detections_batch_to_sv_detections(
     predictions_key: str = "predictions",
     image_key: str = "image",
 ) -> List[sv.Detections]:
+    """Convert ordinary inference responses to Supervision detections.
+
+    Args:
+        predictions: Batch of ordinary inference response dictionaries.
+        predictions_key: Response key containing prediction rows.
+        image_key: Response key containing image dimensions.
+
+    Returns:
+        Detection carriers with identities and image dimensions.
+
+    Raises:
+        ValueError: If a response requires the dedicated native OBB kind and block.
+    """
     batch_of_detections: List[sv.Detections] = []
     for p in predictions:
         width, height = p[image_key][WIDTH_KEY], p[image_key][HEIGHT_KEY]
         raw_predictions = filter_out_invalid_polygons(predictions=p[predictions_key])
-        detections = sv.Detections.from_inference({**p, "predictions": raw_predictions})
+        if p.get("task_type") == "oriented-object-detection":
+            raise ValueError(
+                "Native oriented detections require the "
+                "oriented_object_detection_prediction kind and the "
+                "Oriented Object Detection model block."
+            )
+
+        detections = _detections_from_inference({**p, "predictions": raw_predictions})
         parent_ids = [d.get(PARENT_ID_KEY, "") for d in raw_predictions]
         detection_ids = [_get_or_create_detection_id(d) for d in raw_predictions]
         detections[DETECTION_ID_KEY] = np.array(detection_ids)
@@ -281,7 +362,7 @@ def empty_detections_with_image_metadata(image: WorkflowImageData) -> sv.Detecti
     """Keep image/parent metadata for zero-row results and retain the empty
     confidence/class_id arrays expected by downstream blocks.
     """
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
     detections = sv.Detections.empty()
     detections.metadata[IMAGE_DIMENSIONS_KEY] = [image_height, image_width]
     return attach_parents_coordinates_to_sv_detections(detections, image)
@@ -291,9 +372,15 @@ def attach_parents_coordinates_to_sv_detections(
     detections: sv.Detections,
     image: WorkflowImageData,
 ) -> sv.Detections:
+    if detections.metadata.get(NATIVE_OBB):
+        copy_native_source_projection(detections.metadata, image)
+        root = image.projected_root_metadata
+    else:
+        root = image.workflow_root_ancestor_metadata
+
     detections = attach_parent_coordinates_to_detections(
         detections=detections,
-        parent_metadata=image.workflow_root_ancestor_metadata,
+        parent_metadata=root,
         parent_id_key=ROOT_PARENT_ID_KEY,
         coordinates_key=ROOT_PARENT_COORDINATES_KEY,
         dimensions_key=ROOT_PARENT_DIMENSIONS_KEY,
@@ -314,9 +401,21 @@ def attach_parent_coordinates_to_detections(
     coordinates_key: str,
     dimensions_key: str,
 ) -> sv.Detections:
+    """Attach frame lineage while retaining native image headers.
+
+    Args:
+        detections: Predictions to update in place.
+        parent_metadata: Known ancestor identity and coordinate frame.
+        parent_id_key: Parent identity field.
+        coordinates_key: Parent offset field.
+        dimensions_key: Parent dimensions field.
+
+    Returns:
+        Predictions with row lineage and, for natives, a matching image header.
+    """
     parent_coordinates_system = parent_metadata.origin_coordinates
-    if len(detections) == 0:
-        # Per-row data cannot retain lineage when there are no rows.
+    if len(detections) == 0 or detections.metadata.get(NATIVE_OBB):
+        # Native frames must survive later removal of every row.
         detections.metadata.update(
             {
                 parent_id_key: parent_metadata.parent_id,
@@ -359,10 +458,37 @@ KEYS_REQUIRED_TO_EMBED_IN_ROOT_COORDINATES = {
 def sv_detections_to_root_coordinates(
     detections: sv.Detections, keypoints_key: str = KEYPOINTS_XY_KEY_IN_SV_DETECTIONS
 ) -> sv.Detections:
-    detections_copy = deepcopy(detections)
+    """Move predictions into the root image without expanding compact mask stacks.
+
+    Args:
+        detections: Predictions with root-coordinate lineage metadata.
+        keypoints_key: Data key containing keypoint coordinates.
+
+    Returns:
+        An independent prediction with root geometry and metadata. Compact masks
+        remain compact for crops contained in the root image; dense masks retain
+        their existing representation and placement behavior.
+    """
+    detections_copy = (
+        _native_obb_to_sv(detections)
+        if detections.metadata.get(NATIVE_OBB)
+        else deepcopy(detections)
+    )
     if len(detections_copy) == 0:
         root_dimensions = detections_copy.metadata.get(ROOT_PARENT_DIMENSIONS_KEY)
         if root_dimensions is not None:
+            if detections_copy.metadata.get(NATIVE_OBB):
+                shift_x, shift_y = detections_copy.metadata.get(
+                    ROOT_PARENT_COORDINATES_KEY, (0, 0)
+                )
+                _move_native_obb_perspective_transform_to_root(
+                    detections_copy.metadata,
+                    shift_x=shift_x,
+                    shift_y=shift_y,
+                    root_scale=detections_copy.metadata.get(
+                        SCALING_RELATIVE_TO_ROOT_PARENT_KEY, 1.0
+                    ),
+                )
             detections_copy.metadata.update(
                 {
                     IMAGE_DIMENSIONS_KEY: list(root_dimensions),
@@ -388,11 +514,12 @@ def sv_detections_to_root_coordinates(
             f"the following metadata registered: {list(detections_copy.data.keys())}"
         )
         return detections_copy
+    root_scale = 1.0
     if SCALING_RELATIVE_TO_ROOT_PARENT_KEY in detections_copy.data:
-        scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
+        root_scale = detections_copy[SCALING_RELATIVE_TO_ROOT_PARENT_KEY][0]
         detections_copy = scale_sv_detections(
             detections=detections,
-            scale=1 / scale,
+            scale=1 / root_scale,
         )
     detections_copy[SCALING_RELATIVE_TO_PARENT_KEY] = np.array(
         [1.0] * len(detections_copy)
@@ -405,8 +532,20 @@ def sv_detections_to_root_coordinates(
     detections_copy[IMAGE_DIMENSIONS_KEY] = np.array(
         [[origin_height, origin_width]] * len(detections_copy)
     )
+    if detections_copy.metadata.get(NATIVE_OBB):
+        detections_copy.metadata.update(
+            image_dimensions=[origin_height, origin_width],
+            scaling_relative_to_parent=1.0,
+            scaling_relative_to_root_parent=1.0,
+        )
     root_parent_id = detections_copy[ROOT_PARENT_ID_KEY][0]
     shift_x, shift_y = detections_copy[ROOT_PARENT_COORDINATES_KEY][0]
+    _move_native_obb_perspective_transform_to_root(
+        detections_copy.metadata,
+        shift_x=shift_x,
+        shift_y=shift_y,
+        root_scale=root_scale,
+    )
     detections_copy.xyxy += [shift_x, shift_y, shift_x, shift_y]
     if keypoints_key in detections_copy.data:
         for keypoints in detections_copy[keypoints_key]:
@@ -426,20 +565,29 @@ def sv_detections_to_root_coordinates(
         ] + np.asarray([shift_x, shift_y])
     if detections_copy.mask is not None:
         source_mask_hw = tuple(detections_copy.mask.shape[1:])
-        origin_mask_base = np.full((origin_height, origin_width), False)
-        new_anchored_masks = np.array(
-            [origin_mask_base.copy() for _ in detections_copy]
-        )
-        for anchored_mask, original_mask in zip(
-            new_anchored_masks, detections_copy.mask
+        if (
+            isinstance(detections_copy.mask, sv.CompactMask)
+            and 0 <= shift_x <= origin_width - detections_copy.mask.shape[2]
+            and 0 <= shift_y <= origin_height - detections_copy.mask.shape[1]
         ):
-            mask_h, mask_w = original_mask.shape
-            # TODO: instead of shifting mask we could store contours in data instead of storing mask (even if calculated)
-            #       it would be faster to shift contours but at expense of having to remember to generate mask from contour when it's needed
-            anchored_mask[shift_y : shift_y + mask_h, shift_x : shift_x + mask_w] = (
-                original_mask
+            detections_copy.mask = detections_copy.mask.with_offset(
+                shift_x, shift_y, new_image_shape=(origin_height, origin_width)
             )
-        detections_copy.mask = new_anchored_masks
+        else:
+            origin_mask_base = np.full((origin_height, origin_width), False)
+            new_anchored_masks = np.array(
+                [origin_mask_base.copy() for _ in detections_copy]
+            )
+            for anchored_mask, original_mask in zip(
+                new_anchored_masks, detections_copy.mask
+            ):
+                mask_h, mask_w = original_mask.shape
+                # TODO: instead of shifting mask we could store contours in data instead of storing mask (even if calculated)
+                #       it would be faster to shift contours but at expense of having to remember to generate mask from contour when it's needed
+                anchored_mask[
+                    shift_y : shift_y + mask_h, shift_x : shift_x + mask_w
+                ] = original_mask
+            detections_copy.mask = new_anchored_masks
         masks_moved = (
             shift_x != 0
             or shift_y != 0
@@ -451,7 +599,7 @@ def sv_detections_to_root_coordinates(
             # predictions (`mask=None`) pass through untouched, as in
             # `scale_sv_detections`.
             detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                _dense_masks_to_coco_rle(masks=new_anchored_masks)
+                dense_masks_to_coco_rle(masks=detections_copy.mask)
             )
     new_root_metadata = ImageParentMetadata(
         parent_id=root_parent_id,
@@ -512,14 +660,41 @@ def grab_non_batch_parameters(operations_parameters: Dict[str, Any]) -> Dict[str
     }
 
 
-def _dense_masks_to_coco_rle(masks: np.ndarray) -> np.ndarray:
-    """Encode each ``(H, W)`` mask as COCO RLE with string counts, empty masks
-    included, so the result stays aligned with the detections."""
-    # pycocotools is not a base dependency - it ships with the extras that
-    # produce RLE predictions - so keep the import deferred and only reach it
-    # when RLE masks are actually involved.
-    from pycocotools import mask as mask_utils
+def _resize_compact_masks(
+    masks: sv.CompactMask, *, target_size_wh: Tuple[int, int]
+) -> sv.CompactMask:
+    """Resize one mask at a time on OpenCV's full-canvas sampling grid.
 
+    Resizing tight crops independently changes nearest-neighbour pixels at
+    fractional scales, so each instance keeps the existing full-canvas resize.
+    """
+    resized = []
+    width, height = target_size_wh
+    for mask in masks:
+        dense = cv2.resize(
+            mask.astype(np.uint8), target_size_wh, interpolation=cv2.INTER_NEAREST
+        ).astype(bool)[np.newaxis]
+        resized.append(
+            sv.CompactMask.from_dense(
+                dense, xyxy=sv.mask_to_xyxy(dense), image_shape=(height, width)
+            )
+        )
+    result = sv.CompactMask.merge(resized)
+
+    return result
+
+
+def dense_masks_to_coco_rle(
+    masks: Union[np.ndarray, sv.CompactMask],
+) -> np.ndarray:
+    """Encode binary instance masks as JSON-compatible COCO RLE.
+
+    Args:
+        masks: Binary masks in detection order.
+
+    Returns:
+        One RLE dictionary per detection, including empty masks.
+    """
     rle_masks = []
     for mask in masks:
         rle_mask = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
@@ -552,9 +727,18 @@ def scale_sv_detections(
             lineage metadata. Set to ``False`` for terminal consumers, such as
             Dataset Upload, when using different X/Y scales. An anisotropic
             transform cannot be represented by the existing scalar metadata.
+
+    Returns:
+        Independent predictions with scaled geometry and metadata. Compact masks
+        retain their representation and match the dense path pixel for pixel.
+
+    Raises:
+        ValueError: If anisotropic scaling is requested with scalar lineage
+            metadata updates enabled.
     """
-    detections_copy = deepcopy(detections)
-    if len(detections_copy) == 0:
+    native = bool(detections.metadata.get(NATIVE_OBB))
+    detections_copy = _native_obb_to_sv(detections) if native else deepcopy(detections)
+    if not native and len(detections_copy) == 0:
         return detections_copy
 
     if isinstance(scale, (tuple, list)):
@@ -570,10 +754,46 @@ def scale_sv_detections(
             "terminal result that will not undergo root-coordinate recovery."
         )
 
+    if native:
+        dimensions = detections_copy.metadata.get(IMAGE_DIMENSIONS_KEY)
+        if target_size_wh is not None:
+            detections_copy.metadata[IMAGE_DIMENSIONS_KEY] = [
+                int(target_size_wh[1]),
+                int(target_size_wh[0]),
+            ]
+        elif dimensions is not None:
+            detections_copy.metadata[IMAGE_DIMENSIONS_KEY] = (
+                np.rint(np.asarray(dimensions) * [scale_y, scale_x])
+                .astype(int)
+                .tolist()
+            )
+        if update_scaling_metadata:
+            for key in (
+                SCALING_RELATIVE_TO_PARENT_KEY,
+                SCALING_RELATIVE_TO_ROOT_PARENT_KEY,
+            ):
+                detections_copy.metadata[key] = (
+                    detections_copy.metadata.get(key, 1.0) * scale_x
+                )
+        if not len(detections_copy):
+            detections_copy = _native_obb_to_sv(detections_copy)
+            return detections_copy
+
     xyxy = detections_copy.xyxy.astype(np.float64, copy=True)
     xyxy[:, [0, 2]] *= scale_x
     xyxy[:, [1, 3]] *= scale_y
-    detections_copy.xyxy = xyxy.round()
+    if (
+        detections_copy.metadata.get(NATIVE_OBB)
+        and ORIENTED_BOX_COORDINATES in detections_copy.data
+    ):
+        corners = detections_copy.data[ORIENTED_BOX_COORDINATES].astype(
+            np.float64, copy=True
+        )
+        corners *= np.asarray([scale_x, scale_y])
+        detections_copy.data[ORIENTED_BOX_COORDINATES] = corners
+        detections_copy.xyxy = np.concatenate((corners.min(1), corners.max(1)), axis=1)
+    else:
+        detections_copy.xyxy = xyxy.round()
 
     if keypoints_key in detections_copy.data:
         for i in range(len(detections_copy[keypoints_key])):
@@ -620,23 +840,28 @@ def scale_sv_detections(
         scaled_w = max(1, scaled_w)
         scaled_h = max(1, scaled_h)
         if (scaled_w, scaled_h) != original_mask_size_wh:
-            resized_masks = np.array(
-                [
-                    cv2.resize(
-                        detection_mask.astype(np.uint8),
-                        (scaled_w, scaled_h),
-                        interpolation=cv2.INTER_NEAREST,
-                    ).astype(bool)
-                    for detection_mask in detections_copy.mask
-                ]
-            )
+            if isinstance(detections_copy.mask, sv.CompactMask):
+                resized_masks = _resize_compact_masks(
+                    detections_copy.mask, target_size_wh=(scaled_w, scaled_h)
+                )
+            else:
+                resized_masks = np.array(
+                    [
+                        cv2.resize(
+                            detection_mask.astype(np.uint8),
+                            (scaled_w, scaled_h),
+                            interpolation=cv2.INTER_NEAREST,
+                        ).astype(bool)
+                        for detection_mask in detections_copy.mask
+                    ]
+                )
             detections_copy.mask = resized_masks
             if RLE_MASK_KEY_IN_SV_DETECTIONS in detections_copy.data:
                 # Source RLE counts encode the old canvas and cannot be scaled
                 # arithmetically. Re-encode every resized mask, including valid
                 # all-zero masks, to preserve detection-to-RLE alignment.
                 detections_copy.data[RLE_MASK_KEY_IN_SV_DETECTIONS] = (
-                    _dense_masks_to_coco_rle(masks=resized_masks)
+                    dense_masks_to_coco_rle(masks=resized_masks)
                 )
 
     if POLYGON_KEY_IN_SV_DETECTIONS in detections_copy.data:
@@ -717,10 +942,60 @@ def post_process_ocr_result(
     return predictions
 
 
-def run_in_parallel(tasks: List[Callable[[], T]], max_workers: int = 1) -> List[T]:
+def run_in_parallel(
+    tasks: List[Callable[[], T]],
+    max_workers: int = 1,
+    *,
+    stop_on_first_failure: bool = False,
+) -> List[T]:
+    """Run tasks in a thread pool and return their results in task order.
+
+    When tasks fail, the exception of the first failed task in task order is
+    raised, after the tasks that already started have finished.
+
+    Args:
+        tasks: Callables to run. Each one sees a snapshot of the caller's context.
+        max_workers: Maximum number of tasks running at the same time.
+        stop_on_first_failure: If True, tasks still queued when any task fails are
+            never started. Tasks already running are not interrupted.
+
+    Returns:
+        Results of all tasks, in the order of ``tasks``.
+    """
+    if stop_on_first_failure:
+        tasks = _skip_tasks_after_first_failure(tasks)
+
     tasks = [wrap_with_context_snapshot(task) for task in tasks]
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         return list(executor.map(lambda f: f(), tasks))
+
+
+def _skip_tasks_after_first_failure(
+    tasks: List[Callable[[], T]],
+) -> List[Callable[[], Optional[T]]]:
+    """Make tasks return None without running once any of them has failed.
+
+    The failure is recorded in the worker thread: cancelling futures from the
+    calling thread is too late, as the worker takes the next queued task at once.
+    The None never reaches the caller of ``run_in_parallel``, because the failure
+    that caused it is raised instead of returning results.
+    """
+    failed = Event()
+
+    def guard(task: Callable[[], T]) -> Callable[[], Optional[T]]:
+        def run() -> Optional[T]:
+            if failed.is_set():
+                return None
+
+            try:
+                return task()
+            except BaseException:
+                failed.set()
+                raise
+
+        return run
+
+    return [guard(task) for task in tasks]
 
 
 DETECTION_MAX_EDGE_PIXELS = 2048

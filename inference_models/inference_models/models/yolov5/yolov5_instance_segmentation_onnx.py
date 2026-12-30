@@ -26,6 +26,7 @@ from inference_models.errors import (
 )
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.onnx import (
+    create_onnx_inference_session,
     run_onnx_session_with_batch_size_limit,
     set_onnx_execution_provider_defaults,
 )
@@ -132,8 +133,8 @@ class YOLOv5ForInstanceSegmentationOnnx(
                 )
             },
         )
-        session = onnxruntime.InferenceSession(
-            path_or_bytes=model_package_content["weights.onnx"],
+        session = create_onnx_inference_session(
+            model_path=model_package_content["weights.onnx"],
             providers=onnx_execution_providers,
         )
         device = align_device_with_onnx_session(session=session, device=device)
@@ -203,13 +204,14 @@ class YOLOv5ForInstanceSegmentationOnnx(
         self, pre_processed_images: torch.Tensor, **kwargs
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         with self._session_thread_lock:
-            instances, protos = run_onnx_session_with_batch_size_limit(
+            raw_outputs = run_onnx_session_with_batch_size_limit(
                 session=self._session,
                 inputs={self._input_name: pre_processed_images},
                 min_batch_size=self._input_batch_size,
                 max_batch_size=self._input_batch_size,
                 stream=self._inference_stream,
             )
+            instances, protos = raw_outputs[0], raw_outputs[1]
             return instances, protos
 
     def post_process(

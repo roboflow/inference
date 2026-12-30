@@ -11,6 +11,8 @@ from roboflow_workflows.core_steps.common.tensor_native import (
 )
 from roboflow_workflows.core_steps.models.foundation.segment_anything_common.streaming_video import (
     BoxPromptMetadata,
+    VideoMaskFormat,
+    VideoMaskManifest,
 )
 from roboflow_workflows.environment import WORKFLOWS_IMAGE_TENSOR_DEVICE
 from roboflow_workflows.execution_engine.constants import (
@@ -20,38 +22,63 @@ from roboflow_workflows.execution_engine.constants import (
     TRACKER_ID_KEY,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.execution_engine.entities.tensor_native_types import (
+    TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+)
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.types import InstancesRLEMasks
 from inference_models.models.common.rle_utils import torch_mask_to_coco_rle
 
-PREDICTION_TYPE = "instance-segmentation"
+VIDEO_PREDICTION_TYPES = {
+    "polygons": "instance-segmentation",
+    "rle": "rle-instance-segmentation",
+}
 
 
-def _resolve_prompt_class_name(detections, index: int, bbox_metadata: dict) -> str:
-    """Resolve a per-box class name before the image-level class-name map."""
-    override = bbox_metadata.get(CLASS_NAME_KEY)
-    if override is not None:
-        return str(override)
-    class_names = (detections.image_metadata or {}).get(CLASS_NAMES_KEY) or {}
-    class_id = int(detections.class_id[index])
-    return str(class_names.get(class_id, "foreground"))
+class TensorVideoMaskManifest(VideoMaskManifest):
+    """Declare tensor-native carriers for the selected video mask format."""
+
+    polygon_kind = TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND
+    rle_kind = TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND
 
 
 def extract_box_prompts_tensor(
     boxes_for_image,
 ) -> Tuple[List[Tuple[float, float, float, float]], List[BoxPromptMetadata]]:
-    """Convert tensor-native detections into prompts and metadata."""
+    """Convert tensor-native detections into prompts and metadata.
+
+    Args:
+        boxes_for_image: Detections, a keypoint prediction or None for one frame.
+
+    Returns:
+        XYXY prompts and corresponding metadata, in prediction order.
+
+    Raises:
+        ValueError: If a keypoint prediction has no bounding boxes.
+    """
     if boxes_for_image is None:
         return [], []
+
     _key_points, detections = split_key_point_prediction(boxes_for_image)
     if len(detections) == 0:
         return [], []
 
     boxes_xyxy: List[Tuple[float, float, float, float]] = []
     metadata: List[BoxPromptMetadata] = []
-    for index in range(len(detections)):
-        x1, y1, x2, y2 = detections.xyxy[index].tolist()
+
+    # Read each tensor once to avoid synchronizing CUDA for every box.
+    class_names = (detections.image_metadata or {}).get(CLASS_NAMES_KEY) or {}
+    class_ids = detections.class_id.reshape(-1).tolist()
+    confidences = (
+        detections.confidence.reshape(-1).tolist()
+        if detections.confidence is not None
+        else None
+    )
+
+    for index, (x1, y1, x2, y2) in enumerate(detections.xyxy.tolist()):
+        class_id = int(class_ids[index])
         boxes_xyxy.append((float(x1), float(y1), float(x2), float(y2)))
         bbox_metadata = (
             detections.bboxes_metadata[index]
@@ -60,22 +87,21 @@ def extract_box_prompts_tensor(
             else {}
         )
         parent_id = bbox_metadata.get(DETECTION_ID_KEY)
+        class_name = bbox_metadata.get(CLASS_NAME_KEY)
+        if class_name is None:
+            class_name = class_names.get(class_id, "foreground")
+
         metadata.append(
             BoxPromptMetadata(
-                class_id=int(detections.class_id[index]),
-                class_name=_resolve_prompt_class_name(
-                    detections=detections,
-                    index=index,
-                    bbox_metadata=bbox_metadata,
-                ),
+                class_id=class_id,
+                class_name=str(class_name),
                 confidence=(
-                    float(detections.confidence[index])
-                    if detections.confidence is not None
-                    else 1.0
+                    float(confidences[index]) if confidences is not None else 1.0
                 ),
                 parent_id=str(parent_id) if parent_id is not None else None,
             )
         )
+
     return boxes_xyxy, metadata
 
 
@@ -88,8 +114,26 @@ def masks_to_instance_detections(
     mask_representation: str,
     fallback_class_id: int = 0,
     fallback_class_name: str = "foreground",
+    output_format: VideoMaskFormat = "polygons",
 ) -> InstanceDetections:
-    """Convert tracked masks into tensor-native instance detections."""
+    """Convert tracked masks into tensor-native instance detections.
+
+    Args:
+        masks: Binary ``(N, H, W)`` masks, one per tracked object.
+        obj_ids: Tracker object ids aligned with ``masks``.
+        image: Frame the masks belong to.
+        obj_id_metadata: Prompt metadata (class and confidence) by object id.
+        threshold: Minimum prompt confidence; lower tracks are dropped.
+        mask_representation: ``"rle"`` for compact masks or ``"dense"`` for
+            boolean tensors.
+        fallback_class_id: Class id for objects without prompt metadata.
+        fallback_class_name: Class name for objects without prompt metadata.
+        output_format: ``"polygons"`` or ``"rle"``; selects the prediction type
+            that the serializer reads.
+
+    Returns:
+        Instance detections with empty masks dropped.
+    """
     height, width = image._read_shape_without_materialization()
     xyxy: List[List[float]] = []
     confidences: List[float] = []
@@ -162,7 +206,7 @@ def masks_to_instance_detections(
     detections.image_metadata = build_native_image_metadata(
         image=image,
         class_names=class_names_map,
-        prediction_type=PREDICTION_TYPE,
+        prediction_type=VIDEO_PREDICTION_TYPES[output_format],
         inference_id=str(uuid.uuid4()),
     )
     detections.bboxes_metadata = bboxes_metadata if detection_count else None

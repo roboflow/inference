@@ -61,11 +61,11 @@ flowchart TD
 Use the standard local inference development install from the repository root:
 
 ```bash
-uv venv --python 3.10
+uv venv --python 3.11
 uv pip install -e .
 ```
 
-This developer-only tooling is supported on Python 3.10+ and is excluded from
+This developer-only tooling is supported on Python 3.11+ and is excluded from
 package distribution. After setup, run profiling commands through the `uv`
 environment.
 

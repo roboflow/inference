@@ -53,6 +53,8 @@ def build_streams_configuration() -> StreamsConfiguration:
         enable_tensor_data_representation=tensor_representation_enabled,
         enable_workflows_profiling=configuration.ENABLE_WORKFLOWS_PROFILING,
         workflows_profiler_buffer_size=configuration.WORKFLOWS_PROFILER_BUFFER_SIZE,
+        workflows_block_close_deadline_seconds=configuration.WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS,
+        workflows_profiling_directory=configuration.WORKFLOWS_PROFILING_DIRECTORY,
         predictions_queue_size=configuration.INFERENCE_PIPELINE_PREDICTIONS_QUEUE_SIZE,
         predictions_queue_size_explicit=configuration.INFERENCE_PIPELINE_PREDICTIONS_QUEUE_SIZE_EXPLICIT,
         stream_manager_max_active_pipelines=configuration.STREAM_MANAGER_MAX_ACTIVE_PIPELINES,
@@ -65,6 +67,7 @@ def build_streams_configuration() -> StreamsConfiguration:
         debug_aiortc_queues=configuration.DEBUG_AIORTC_QUEUES,
         debug_webrtc_processing_latency=configuration.DEBUG_WEBRTC_PROCESSING_LATENCY,
         offline_mode=configuration.OFFLINE_MODE,
+        webrtc_modal_function_time_limit=configuration.WEBRTC_MODAL_FUNCTION_TIME_LIMIT,
         webrtc_realtime_processing=configuration.WEBRTC_REALTIME_PROCESSING,
         model_config_defaults=ModelConfigDefaults(
             class_agnostic_nms=configuration.CLASS_AGNOSTIC_NMS,

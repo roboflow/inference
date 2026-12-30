@@ -256,6 +256,7 @@ GAZE_VERSION_ID = os.getenv("GAZE_VERSION_ID", "L2CS")
 GAZE_MODEL_ID = f"gaze/{GAZE_VERSION_ID}"
 
 # OWLv2 version ID, default is "owlv2-large-patch14-ensemble"
+OWLV2_MAX_TEXT_PROMPTS = int(os.getenv("OWLV2_MAX_TEXT_PROMPTS", 200))
 OWLV2_VERSION_ID = os.getenv("OWLV2_VERSION_ID", "owlv2-large-patch14-ensemble")
 
 # OWLv2 image cache size, default is 10000 since each image has max <MAX_DETECTIONS> boxes at ~4kb each
@@ -291,6 +292,11 @@ TINY_CACHE = str2bool(os.getenv("TINY_CACHE", True))
 # Maximum batch size for CLIP, default is 8
 CLIP_MAX_BATCH_SIZE = int(os.getenv("CLIP_MAX_BATCH_SIZE", 8))
 
+# Max images in one POST /infer/embeddings request on GCP Serverless, 0 for no limit.
+SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE = int(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_MAX_BATCH_SIZE", 0)
+)
+
 # Class agnostic NMS flag, default is False
 CLASS_AGNOSTIC_NMS_ENV = "CLASS_AGNOSTIC_NMS"
 DEFAULT_CLASS_AGNOSTIC_NMS = False
@@ -311,6 +317,12 @@ CORE_MODEL_CLIP_ENABLED = str2bool(os.getenv("CORE_MODEL_CLIP_ENABLED", True))
 
 # Flag to enable PE core model, default is True
 CORE_MODEL_PE_ENABLED = str2bool(os.getenv("CORE_MODEL_PE_ENABLED", True))
+
+# Flag to enable pretrained image embedding models (DINOv2, DINOv3, SigLIP2) on
+# /infer/embeddings. They require USE_INFERENCE_MODELS. Default is True
+CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED = str2bool(
+    os.getenv("CORE_MODEL_PRETRAINED_IMAGE_EMBEDDINGS_ENABLED", True)
+)
 
 # Flag to enable SAM core model, default is True
 CORE_MODEL_SAM_ENABLED = str2bool(os.getenv("CORE_MODEL_SAM_ENABLED", True))
@@ -611,6 +623,12 @@ LAMBDA = str2bool(os.getenv("LAMBDA", False))
 # Whether is's GCP serverless service
 GCP_SERVERLESS = str2bool(os.getenv("GCP_SERVERLESS", "False"))
 
+# Serve POST /infer/embeddings on GCP_SERVERLESS deployments, where the other
+# /infer/<task> routes stay off
+SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED = str2bool(
+    os.getenv("SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED", "False")
+)
+
 if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
     # Roboflow-hosted serverless runtimes require API connectivity for auth
     # and usage accounting - OFFLINE_MODE would leave that state undefined
@@ -620,6 +638,29 @@ if OFFLINE_MODE and (LAMBDA or GCP_SERVERLESS):
         "deployments - authentication and usage accounting require API "
         "connectivity. Unset OFFLINE_MODE for serverless runtimes."
     )
+
+# Databricks SQL Image Source block. DATABRICKS_SQL_IMAGE_SOURCE_ENABLED is the
+# rollout switch: unset, the block is enabled on self-hosted servers and
+# disabled on the Roboflow hosted platform (GCP_SERVERLESS / LAMBDA); an
+# explicit value wins everywhere. Like every variable here it is read at
+# startup, so changing it is a redeployment, not a live kill switch. The block
+# refuses warehouse hosts that resolve to non-global addresses unless an
+# operator opts in, and the byte / pixel budgets apply per block invocation.
+DATABRICKS_SQL_IMAGE_SOURCE_ENABLED = str2bool(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_ENABLED", not (GCP_SERVERLESS or LAMBDA))
+)
+ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES = str2bool(
+    os.getenv("ALLOW_DATABRICKS_WORKFLOWS_SOURCE_TO_NON_GLOBAL_ADDRESSES", False)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_RUN_BYTES", 1024 * 1024 * 1024)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_BYTES", 32 * 1024 * 1024)
+)
+DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS = int(
+    os.getenv("DATABRICKS_SQL_IMAGE_SOURCE_MAX_IMAGE_PIXELS", 25_000_000)
+)
 
 # This variable affects extra headers passed to new weights provider created for
 # `inference-models` - only effective when `USE_INFERENCE_MODELS` is True and
@@ -856,6 +897,12 @@ ROBOFLOW_SERVER_UUID = os.getenv("ROBOFLOW_SERVER_UUID", str(uuid.uuid4()))
 
 # Roboflow service secret, default is None
 ROBOFLOW_SERVICE_SECRET = os.getenv("ROBOFLOW_SERVICE_SECRET", None)
+# Optional secondary value accepted alongside ROBOFLOW_SERVICE_SECRET, default is None
+ROBOFLOW_SERVICE_SECRET_SECONDARY = os.getenv("ROBOFLOW_SERVICE_SECRET_SECONDARY", None)
+if ROBOFLOW_SERVICE_SECRET_SECONDARY and not ROBOFLOW_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_SERVICE_SECRET_SECONDARY is set but ROBOFLOW_SERVICE_SECRET is not"
+    )
 
 # Maximum embedding cache size for SAM, default is 10
 SAM_MAX_EMBEDDING_CACHE_SIZE = int(os.getenv("SAM_MAX_EMBEDDING_CACHE_SIZE", 10))
@@ -1079,6 +1126,12 @@ elif (
     )
     WORKFLOWS_STEP_EXECUTION_MODE = "local"
 WORKFLOWS_MAX_CONCURRENT_STEPS = int(os.getenv("WORKFLOWS_MAX_CONCURRENT_STEPS", "8"))
+MAX_CONCURRENT_INFERENCE_REQUESTS = int(
+    os.getenv("MAX_CONCURRENT_INFERENCE_REQUESTS", "0")
+)
+CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT = float(
+    os.getenv("CONCURRENT_INFERENCE_REQUESTS_QUEUE_TIMEOUT", "30")
+)
 WORKFLOWS_MAX_INNER_WORKFLOW_DEPTH = int(
     os.getenv("WORKFLOWS_MAX_INNER_WORKFLOW_DEPTH", "4")
 )
@@ -1276,6 +1329,14 @@ DOCKER_SOCKET_PATH: Optional[str] = os.getenv("DOCKER_SOCKET_PATH")
 
 ENABLE_WORKFLOWS_PROFILING = str2bool(os.getenv("ENABLE_WORKFLOWS_PROFILING", "False"))
 WORKFLOWS_PROFILER_BUFFER_SIZE = int(os.getenv("WORKFLOWS_PROFILER_BUFFER_SIZE", "64"))
+# Seconds a stopping InferencePipeline gives workflow blocks to finish (for example a
+# video clip recorder muxing pending clips) between `prepare_close()` and `close()`.
+WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS = float(
+    os.getenv("WORKFLOWS_BLOCK_CLOSE_DEADLINE_SECONDS", "30.0")
+)
+WORKFLOWS_PROFILING_DIRECTORY = os.getenv(
+    "WORKFLOWS_PROFILING_DIRECTORY", "./inference_profiling"
+)
 WORKFLOWS_DEFINITION_CACHE_EXPIRY = int(
     os.getenv("WORKFLOWS_DEFINITION_CACHE_EXPIRY", 15 * 60)
 )
@@ -1315,6 +1376,15 @@ WORKFLOW_BLOCKS_WRITE_DIRECTORY = os.getenv("WORKFLOW_BLOCKS_WRITE_DIRECTORY")
 DEDICATED_DEPLOYMENT_ID = os.getenv("DEDICATED_DEPLOYMENT_ID")
 
 ROBOFLOW_INTERNAL_SERVICE_SECRET = os.getenv("ROBOFLOW_INTERNAL_SERVICE_SECRET")
+# Optional secondary value accepted alongside ROBOFLOW_INTERNAL_SERVICE_SECRET
+ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY = os.getenv(
+    "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY"
+)
+if ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY and not ROBOFLOW_INTERNAL_SERVICE_SECRET:
+    raise ValueError(
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET_SECONDARY is set but "
+        "ROBOFLOW_INTERNAL_SERVICE_SECRET is not"
+    )
 ROBOFLOW_INTERNAL_SERVICE_NAME = os.getenv("ROBOFLOW_INTERNAL_SERVICE_NAME")
 ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN = os.getenv(
     "ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN"
@@ -1387,6 +1457,19 @@ TRANSIENT_ROBOFLOW_API_ERRORS_RETRY_INTERVAL = int(
 ROBOFLOW_API_REQUEST_TIMEOUT = os.getenv("ROBOFLOW_API_REQUEST_TIMEOUT", "120")
 if ROBOFLOW_API_REQUEST_TIMEOUT:
     ROBOFLOW_API_REQUEST_TIMEOUT = int(ROBOFLOW_API_REQUEST_TIMEOUT)
+# Timeout (seconds) of a POST to the Roboflow API proxy (`apiproxy/...`,
+# `api-proxy/...`), which waits on a third-party model's answer. Unset, it is
+# ROBOFLOW_API_REQUEST_TIMEOUT. A deployment that runs batch jobs on large models
+# can wait longer for those answers than for the rest of the Roboflow API.
+# Empty or blank, it is unset.
+ROBOFLOW_API_PROXY_REQUEST_TIMEOUT = os.getenv(
+    "ROBOFLOW_API_PROXY_REQUEST_TIMEOUT", ""
+).strip()
+ROBOFLOW_API_PROXY_REQUEST_TIMEOUT = (
+    int(ROBOFLOW_API_PROXY_REQUEST_TIMEOUT)
+    if ROBOFLOW_API_PROXY_REQUEST_TIMEOUT
+    else ROBOFLOW_API_REQUEST_TIMEOUT
+)
 
 
 # Control SSL certificate verification for requests to the Roboflow API
@@ -1792,3 +1875,28 @@ if WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION not in {"rle", "dense"}:
         "and 'dense'. Falling back to 'rle'."
     )
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION = "rle"
+
+# Per-model overrides of `inference-models` auto-negotiation - JSON object mapping model ID
+# (or alias) into parameters to apply, for example:
+# {"yolov8n-640": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Supported parameters: `backend`, `quantization`, `model_package_id`. Invalid value stops
+# the server at start, and so do two keys which name the same model with parameters of
+# different meaning. Precedence, weakest first: server-wide defaults (including
+# `DISABLED_INFERENCE_MODELS_BACKENDS`), this variable, explicit arguments of a model load.
+# An override `backend` is used even if that backend is listed in
+# `DISABLED_INFERENCE_MODELS_BACKENDS`. A `model_package_id` override loads exactly that
+# package; `backend`, `quantization` and `DISABLED_INFERENCE_MODELS_BACKENDS` are not
+# checked against it.
+# Keys for Perception Encoder must use `perception-encoder/...` - the `perception_encoder/`
+# prefix is renamed in the adapter, not through the alias table.
+MODELS_AUTO_NEGOTIATION_OVERRIDES = {}
+if os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES"):
+    # Imported only on demand - validation needs `inference-models` enums. Must stay the last
+    # statement of this module: the parser imports `inference.models`, which imports this module.
+    from inference.core.utils.auto_negotiation_overrides import (
+        parse_models_auto_negotiation_overrides,
+    )
+
+    MODELS_AUTO_NEGOTIATION_OVERRIDES = parse_models_auto_negotiation_overrides(
+        value=os.environ["MODELS_AUTO_NEGOTIATION_OVERRIDES"]
+    )

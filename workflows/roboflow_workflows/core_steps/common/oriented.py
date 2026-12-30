@@ -1,0 +1,735 @@
+"""Native OBB Workflow transport. Ordered corners carry the front through warps.
+
+Inside a Workflow the first edge points along the native positive width/front
+axis. Perspective/anisotropic warps retain that order as quadrilaterals; they
+are never silently refitted into native rectangle annotations.
+"""
+
+import math
+from copy import deepcopy
+from dataclasses import replace
+from uuid import uuid4
+
+import cv2
+import numpy as np
+import supervision as sv
+from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.constants import (
+    PERSPECTIVE_TRANSFORM_KEY,
+    ROOT_PARENT_COORDINATES_KEY,
+    ROOT_PARENT_DIMENSIONS_KEY,
+)
+from roboflow_workflows.execution_engine.entities.base import (
+    WorkflowImageData,
+    compose_perspective_transform,
+)
+
+NATIVE_OBB = "native_obb"
+_MAX_TRANSFORM_COEFFICIENT = 1e12
+UNPROJECTABLE_FRAME_ID_KEY = "_native_obb_unprojectable_frame_id"
+CORNERS = "xyxyxyxy"
+_NATIVE_FRAME_KEYS = (
+    "image_dimensions",
+    "parent_id",
+    "parent_coordinates",
+    "parent_dimensions",
+    "root_parent_id",
+    "root_parent_coordinates",
+    "root_parent_dimensions",
+    "scaling_relative_to_parent",
+    "scaling_relative_to_root_parent",
+)
+
+
+def is_native_obb(detections: object, *, include_wire_format: bool = False) -> bool:
+    """Identify native oriented detections, including empty predictions.
+
+    Args:
+        detections: A value that may carry native oriented detections.
+        include_wire_format: Also recognize response dictionaries by their task type.
+
+    Returns:
+        Whether the value carries native oriented detections.
+    """
+    if isinstance(detections, dict):
+        return (
+            include_wire_format
+            and detections.get("task_type") == "oriented-object-detection"
+        )
+
+    if isinstance(detections, sv.Detections):
+        return bool(
+            detections.metadata.get(NATIVE_OBB)
+            or np.any(detections.data.get(NATIVE_OBB, False))
+        )
+
+    from inference_models.models.base.instance_segmentation import InstanceDetections
+    from inference_models.models.base.object_detection import Detections
+
+    return isinstance(detections, (Detections, InstanceDetections)) and (
+        bool((detections.image_metadata or {}).get(NATIVE_OBB))
+        or any(
+            (row or {}).get(NATIVE_OBB, False)
+            for row in (detections.bboxes_metadata or [])
+        )
+    )
+
+
+def _corners(obb):
+    cx, cy, w, h, angle = obb
+    c, s = math.cos(angle), math.sin(angle)
+    local = np.array(
+        [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]]
+    )
+    return local @ np.array([[c, s], [-s, c]]) + [cx, cy]
+
+
+def _rectangle(corners):
+    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+        raise ValueError("Malformed native OBB ordered corners")
+    edges = np.roll(corners, -1, axis=0) - corners
+    next_edges = np.roll(edges, -1, axis=0)
+    turns = edges[:, 0] * next_edges[:, 1] - edges[:, 1] * next_edges[:, 0]
+    if not (np.all(turns > 0) or np.all(turns < 0)):
+        raise ValueError(
+            "Native OBB corners must form a nondegenerate convex footprint"
+        )
+    u, v = corners[1] - corners[0], corners[3] - corners[0]
+    w, h = np.linalg.norm(u), np.linalg.norm(v)
+    if w <= 0 or h <= 0:
+        raise ValueError("Native OBB cannot have a zero side")
+    if (
+        not np.allclose(
+            corners[0] + corners[2], corners[1] + corners[3], atol=1e-5, rtol=1e-6
+        )
+        or abs(np.dot(u, v)) > 1e-6 * w * h
+    ):
+        return None
+    center = corners.mean(0)
+    return [
+        float(center[0]),
+        float(center[1]),
+        float(w),
+        float(h),
+        math.atan2(u[1], u[0]),
+    ]
+
+
+def native_obb_from_inference(response):
+    """Parse native tuples or ordered Workflow quadrilaterals without an AABB cast.
+
+    Args:
+        response: Native inference response dict, including image dimensions.
+
+    Returns:
+        Supervision transport with float ordered corners and class/front metadata.
+
+    Raises:
+        ValueError: If geometry, direction, class semantics or identity are absent.
+    """
+    if response.get("task_type") != "oriented-object-detection":
+        raise ValueError("Native OBB task identity is required")
+    rows = response["predictions"]
+    names, ids, confidences, corners, headings, detection_ids = [], [], [], [], [], []
+    class_heading = response["class_heading"]
+    if not isinstance(class_heading, dict) or any(
+        type(value) is not bool for value in class_heading.values()
+    ):
+        raise ValueError("Native OBB requires frozen boolean class semantics")
+    for row in rows:
+        name = row["class"]
+        if (
+            type(row.get("heading")) is not bool
+            or class_heading.get(name) is not row["heading"]
+        ):
+            raise ValueError("Native OBB heading must match frozen class semantics")
+        if "obb" in row:
+            obb = np.asarray(row["obb"], dtype=float)
+            if obb.shape != (5,) or not np.isfinite(obb).all() or (obb[2:4] <= 0).any():
+                raise ValueError("Malformed native OBB geometry")
+            polygon = _corners(obb)
+        elif row.get("geometry_type") == "quadrilateral":
+            polygon = np.asarray(row["corners"], dtype=float)
+            _rectangle(polygon)
+        else:
+            raise ValueError("Native geometry is required")
+        if not isinstance(row.get("detection_id"), str) or not row["detection_id"]:
+            raise ValueError("Native OBB detection identity is required")
+        names.append(name)
+        ids.append(row["class_id"])
+        confidences.append(row["confidence"])
+        corners.append(polygon)
+        headings.append(row["heading"])
+        detection_ids.append(row["detection_id"])
+    corners = np.asarray(corners, dtype=np.float64).reshape(-1, 4, 2)
+    if not np.isfinite(confidences).all() or any(
+        not 0 <= value <= 1 for value in confidences
+    ):
+        raise ValueError("Native OBB confidence must be finite and in [0,1]")
+    bounds = (
+        np.concatenate((corners.min(1), corners.max(1)), axis=1)
+        if rows
+        else np.empty((0, 4))
+    )
+    height, width = response["image"]["height"], response["image"]["width"]
+    parent_ids = [row.get("parent_id") for row in rows]
+    if any(value is not None for value in parent_ids) and any(
+        not isinstance(value, str) or not value for value in parent_ids
+    ):
+        raise ValueError("Native OBB parent identity must be provided for every row")
+
+    result = sv.Detections(
+        xyxy=bounds,
+        class_id=np.asarray(ids, dtype=int),
+        confidence=np.asarray(confidences, dtype=float),
+        data={
+            CORNERS: corners,
+            "heading": np.asarray(headings, dtype=bool),
+            "class_name": np.asarray(names, dtype=str),
+            "detection_id": np.asarray(detection_ids, dtype=str),
+            NATIVE_OBB: np.ones(len(rows), dtype=bool),
+            "image_dimensions": np.tile([height, width], (len(rows), 1)),
+        },
+        metadata={
+            NATIVE_OBB: True,
+            "class_heading": dict(class_heading),
+            "image_dimensions": [height, width],
+        },
+    )
+    if parent_ids and all(parent_ids):
+        result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
+
+    perspective = response.get(PERSPECTIVE_TRANSFORM_KEY)
+    if PERSPECTIVE_TRANSFORM_KEY in response and perspective is None:
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+        result.metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
+    elif perspective is not None:
+        coefficients = np.asarray(perspective, dtype=np.float64)
+        if coefficients.shape != (9,) or not np.isfinite(coefficients).all():
+            raise ValueError("perspective_transform must contain nine finite numbers.")
+
+        # Bound both the uploaded values and the scale used for subsequent warps.
+        if np.max(np.abs(coefficients)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "perspective_transform coefficients exceed the magnitude limit."
+            )
+
+        transform = compose_perspective_transform(
+            coefficients.reshape(3, 3), previous=None
+        )
+        if np.max(np.abs(transform)) > _MAX_TRANSFORM_COEFFICIENT:
+            raise ValueError(
+                "Normalized perspective_transform exceeds the magnitude limit."
+            )
+
+        # Normalization can underflow a coefficient. Check the matrix we return.
+        # A one-pixel perspective output can be singular and still carry zero boxes.
+        if rows and any(
+            np.linalg.slogdet(np.asarray(matrix).reshape(3, 3))[0] not in (-1, 1)
+            for matrix in (coefficients, transform)
+        ):
+            raise ValueError("perspective_transform must be invertible.")
+        result.metadata[PERSPECTIVE_TRANSFORM_KEY] = transform
+        original = response.get("original_image")
+        if original is not None:
+            if not isinstance(original, dict) or any(
+                type(original.get(key)) is not int or original[key] <= 0
+                for key in ("width", "height")
+            ):
+                raise ValueError(
+                    "original_image.width and original_image.height must be positive integers."
+                )
+            result.metadata["original_image"] = {
+                key: original[key] for key in ("width", "height")
+            }
+
+    result = _native_obb_to_sv(result)
+    return result
+
+
+def serialise_native_obb(detections):
+    """Serialize a native Workflow result from its current ordered corners.
+
+    Args:
+        detections: Native supervision transport after transformations/selection.
+
+    Returns:
+        Native response with the source mapping for crop-local coordinates.
+        Nonrectangular warps explicitly emit quadrilaterals.
+
+    Raises:
+        ValueError: If front metadata or geometry has been dropped.
+    """
+    detections = _native_obb_to_sv(detections)
+    rows = []
+    if not isinstance(detections.metadata.get("class_heading"), dict):
+        raise ValueError("Native OBB frozen class_heading metadata is required")
+    class_heading = dict(detections.metadata["class_heading"])
+    for i in range(len(detections)):
+        data = detections.data
+        if CORNERS not in data or "heading" not in data:
+            raise ValueError("Native OBB corners and heading are required")
+        corners = np.asarray(data[CORNERS][i], dtype=np.float64)
+        rectangle = _rectangle(corners)
+        name = str(data["class_name"][i])
+        if not isinstance(data["heading"][i], (bool, np.bool_)):
+            raise ValueError("Native OBB heading must be boolean")
+        heading = bool(data["heading"][i])
+        if name in class_heading and class_heading[name] != heading:
+            raise ValueError("Conflicting native class heading semantics")
+        class_heading[name] = heading
+        row = {
+            "class": name,
+            "class_id": int(detections.class_id[i]),
+            "confidence": float(detections.confidence[i]),
+            "heading": heading,
+            "detection_id": str(data["detection_id"][i]),
+        }
+        if rectangle is None:
+            row.update(geometry_type="quadrilateral", corners=corners.tolist())
+        else:
+            row["obb"] = rectangle
+        if "parent_id" in data:
+            row["parent_id"] = str(data["parent_id"][i])
+        rows.append(row)
+    dimensions = detections.metadata.get("image_dimensions")
+    if dimensions is None:
+        raise ValueError("Native OBB image dimensions are required")
+    result = {
+        "predictions": rows,
+        "image": {"height": int(dimensions[0]), "width": int(dimensions[1])},
+        "task_type": "oriented-object-detection",
+        "class_heading": class_heading,
+    }
+    if "original_image" in detections.metadata:
+        result["original_image"] = dict(detections.metadata["original_image"])
+    if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:
+        perspective = detections.metadata[PERSPECTIVE_TRANSFORM_KEY]
+        result[PERSPECTIVE_TRANSFORM_KEY] = (
+            None if perspective is None else list(perspective)
+        )
+    elif ROOT_PARENT_DIMENSIONS_KEY in detections.metadata:
+        # A crop at (0, 0) still needs its source size when replayed from JSON.
+        original = _original_image(detections.metadata)
+        if original != result["image"] or any(
+            detections.metadata.get(ROOT_PARENT_COORDINATES_KEY, ())
+        ):
+            result["original_image"] = original
+            result[PERSPECTIVE_TRANSFORM_KEY] = list(
+                _source_projection(detections.metadata)
+            )
+
+    return result
+
+
+def deserialize_native_obb(parameter, detections):
+    """Deserialize a native Workflow input.
+
+    Args:
+        parameter: Workflow parameter name.
+        detections: Native response dict or supervision transport.
+
+    Returns:
+        Validated native supervision transport.
+    """
+    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+    result = (
+        native_obb_from_inference(detections)
+        if isinstance(detections, dict)
+        else _native_obb_to_sv(detections)
+    )
+    if isinstance(detections, dict):
+        # Match ordinary prediction inputs, importing lazily to avoid the
+        # deserializer registry's dependency on this module.
+        from roboflow_workflows.core_steps.common.deserializers import (
+            _attach_parent_coordinates_and_dimensions,
+        )
+
+        rows = detections["predictions"]
+        for prefix in ("parent", "root_parent"):
+            key = f"{prefix}_id"
+            result.data.setdefault(
+                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
+            )
+            _attach_parent_coordinates_and_dimensions(
+                parameter=parameter,
+                raw_detections=rows,
+                parsed_detections=result,
+                origin_key=f"{prefix}_origin",
+                coordinates_key=f"{prefix}_coordinates",
+                dimensions_key=f"{prefix}_dimensions",
+            )
+    result = _native_obb_to_sv(result)
+    serialise_native_obb(result)
+    if ENABLE_TENSOR_DATA_REPRESENTATION:
+        result = native_obb_to_tensor(result)
+    return result
+
+
+def annotate_native_obb(image, detections, *, thickness=2):
+    """Draw each current footprint and the designated front edge.
+
+    Args:
+        image: BGR uint8 HWC image, modified in place.
+        detections: Native transport.
+        thickness: Line width in pixels.
+
+    Returns:
+        Annotated input image.
+    """
+    if not len(detections):
+        return image
+
+    for i, corners in enumerate(detections.data[CORNERS]):
+        points = np.rint(corners).astype(np.int32)
+        cv2.polylines(image, [points], True, (251, 81, 163), thickness)
+        if detections.data["heading"][i]:
+            cv2.line(
+                image, tuple(points[1]), tuple(points[2]), (51, 182, 255), thickness + 1
+            )
+    return image
+
+
+def native_obb_to_tensor(detections):
+    """Convert native corner transport to the standard tensor detection carrier.
+
+    Args:
+        detections: Native supervision detections with image/crop lineage.
+
+    Returns:
+        Tensor detections; ordered corners and heading remain per-row metadata.
+    """
+    import torch
+
+    from inference_models.models.base.object_detection import Detections
+
+    detections = _native_obb_to_sv(detections)
+    metadata = dict(detections.metadata)
+    metadata["class_names"] = (
+        {
+            int(c): str(n)
+            for c, n in zip(detections.class_id, detections.data["class_name"])
+        }
+        if len(detections)
+        else {}
+    )
+    entries = [
+        {key: value[i] for key, value in detections.data.items()}
+        for i in range(len(detections))
+    ]
+    result = Detections(
+        xyxy=torch.as_tensor(detections.xyxy),
+        class_id=torch.as_tensor(detections.class_id),
+        confidence=torch.as_tensor(detections.confidence),
+        image_metadata=metadata,
+        bboxes_metadata=entries,
+    )
+    return result
+
+
+def _native_obb_to_sv(detections):
+    if isinstance(detections, sv.Detections):
+        result = deepcopy(detections)
+    else:
+        from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
+
+        entries = detections.bboxes_metadata or []
+        # Device host mirrors are derived caches, not SV detection columns.
+        keys = set().union(*(e.keys() for e in entries)).difference(HOST_MIRROR_KEYS)
+        result = sv.Detections(
+            xyxy=detections.xyxy.detach().cpu().numpy(),
+            confidence=detections.confidence.detach().cpu().numpy(),
+            class_id=detections.class_id.detach().cpu().numpy(),
+            data={key: np.asarray([e[key] for e in entries]) for key in keys},
+            metadata=deepcopy(detections.image_metadata or {}),
+        )
+    # The image header owns the frame. Rows only fill absent boundary fields;
+    # compatibility copies must follow the header before further transformations.
+    for key in _NATIVE_FRAME_KEYS:
+        if key not in result.metadata and len(result) and key in result.data:
+            value = result.data[key][0]
+            result.metadata[key] = (
+                value.tolist() if isinstance(value, np.ndarray) else value
+            )
+    result = _native_obb_in_frame(result, result.metadata)
+    return result
+
+
+def _native_obb_in_frame(detections, metadata):
+    """Project compatibility columns into an already selected image frame."""
+    # An empty first source can lack a header ID; keep row identity for consensus.
+    data = {
+        key: value
+        for key, value in detections.data.items()
+        if key not in _NATIVE_FRAME_KEYS or (key == "parent_id" and key not in metadata)
+    }
+    for key in _NATIVE_FRAME_KEYS:
+        if key in metadata:
+            data[key] = np.asarray([metadata[key]] * len(detections))
+    result = replace(detections, data=data, metadata=metadata)
+    return result
+
+
+def _move_native_obb_perspective_transform_to_root(
+    metadata: dict, *, shift_x: float, shift_y: float, root_scale: float = 1.0
+) -> None:
+    """Apply the geometry's inverse scale and root offset to its perspective transform."""
+    if UNPROJECTABLE_FRAME_ID_KEY in metadata and (
+        shift_x or shift_y or root_scale != 1.0
+    ):
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
+    previous = metadata.get(PERSPECTIVE_TRANSFORM_KEY)
+    if not metadata.get(NATIVE_OBB) or previous is None:
+        return
+
+    scale = 1.0 / root_scale
+    transform = np.array(
+        [[scale, 0.0, shift_x], [0.0, scale, shift_y], [0.0, 0.0, 1.0]]
+    )
+    metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+        transform, previous=previous
+    )
+
+
+def copy_native_source_projection(metadata: dict, image: WorkflowImageData) -> None:
+    """Carry the image's source mapping into native prediction metadata.
+
+    Args:
+        metadata: Native prediction header to update.
+        image: Image in which the native predictions were computed.
+    """
+    projection = image.perspective_transform
+    if projection is not None and image.projection_root_dimensions is not None:
+        height, width = image.projection_root_dimensions
+        metadata["original_image"] = {"width": width, "height": height}
+    else:
+        metadata.pop("original_image", None)
+    metadata.pop(UNPROJECTABLE_FRAME_ID_KEY, None)
+    if image.unprojectable_frame_id is not None:
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = image.unprojectable_frame_id
+    if projection is not None or image.source_projection_unavailable:
+        metadata[PERSPECTIVE_TRANSFORM_KEY] = projection
+    else:
+        metadata.pop(PERSPECTIVE_TRANSFORM_KEY, None)
+
+
+def _same_projection(a, b) -> bool:
+    # A scaled upload can trigger the near-zero pivot fallback for only one
+    # matrix. Scale the smaller one up so the absolute tolerance stays strict.
+    if a[-1] != b[-1]:
+        scale_a, scale_b = np.max(np.abs(a)), np.max(np.abs(b))
+        if scale_a == 0 or scale_b == 0:
+            return False
+
+        if scale_a < scale_b:
+            a = np.multiply(a, scale_b / scale_a)
+        elif scale_b < scale_a:
+            b = np.multiply(b, scale_a / scale_b)
+
+    # A tie in the largest coefficient can make equivalent normalized
+    # homographies differ by a global sign after floating-point rounding.
+    return np.allclose(a, b, rtol=1e-9, atol=1e-12) or np.allclose(
+        a, np.negative(b), rtol=1e-9, atol=1e-12
+    )
+
+
+def image_with_prediction_projection(
+    image: WorkflowImageData, metadata: dict
+) -> WorkflowImageData:
+    """Restore the source mapping when a Workflow receives pixels and predictions separately.
+
+    Args:
+        image: Processed pixels supplied to the transformation block.
+        metadata: Prediction header in the same pixel coordinates.
+
+    Returns:
+        An image carrying the uploaded mapping, or the original image if it
+        already has an equivalent mapping or no mapping was supplied.
+    """
+    if (
+        not metadata.get(NATIVE_OBB)
+        or PERSPECTIVE_TRANSFORM_KEY not in metadata
+        or image.perspective_transform is not None
+        or image.source_projection_unavailable
+    ):
+        return image
+    projection = metadata[PERSPECTIVE_TRANSFORM_KEY]
+    original = metadata.get("original_image")
+    if projection is not None and original is not None:
+        # Replaying a live crop's own translation must not start a new pixel
+        # grid. A subsequent Dynamic Crop still belongs to the full image.
+        root = image.workflow_root_ancestor_metadata.origin_coordinates
+        size = (root.origin_height, root.origin_width)
+        if (
+            size != image.get_height_and_width()
+            and size == (original["height"], original["width"])
+            and _same_projection(projection, image.compose_source_transform(np.eye(3)))
+        ):
+            return image
+
+    return WorkflowImageData.copy_and_replace(
+        image,
+        perspective_transform=projection,
+        projection_root_dimensions=(
+            (original["height"], original["width"]) if original else None
+        ),
+        source_projection_unavailable=projection is None,
+    )
+
+
+def _source_projection(metadata):
+    if PERSPECTIVE_TRANSFORM_KEY in metadata:
+        return metadata[PERSPECTIVE_TRANSFORM_KEY]
+    # Before the first warp the mapping is implicit in the crop offset.
+    x, y = metadata.get(ROOT_PARENT_COORDINATES_KEY, (0, 0))
+    return compose_perspective_transform(
+        np.array([[1.0, 0.0, -x], [0.0, 1.0, -y], [0.0, 0.0, 1.0]]), previous=None
+    )
+
+
+def _original_image(source: dict):
+    if PERSPECTIVE_TRANSFORM_KEY in source:
+        return source.get("original_image")
+
+    height, width = source.get(ROOT_PARENT_DIMENSIONS_KEY, source["image_dimensions"])
+    return {"height": int(height), "width": int(width)}
+
+
+def set_native_projection(
+    metadata: dict,
+    source: dict,
+    transform: np.ndarray,
+    dimensions: list[int],
+    *,
+    image: WorkflowImageData | None = None,
+) -> None:
+    """Start a warped canvas, preserving the mapping to the original pixels.
+
+    Args:
+        metadata: Destination prediction header to update in place.
+        source: Prediction header before the warp.
+        transform: Homography from current to destination pixels.
+        dimensions: Destination height and width, in that order.
+        image: Source of the mapping for predictions supplied in local pixels.
+    """
+    if (
+        image is not None
+        and PERSPECTIVE_TRANSFORM_KEY not in source
+        and ROOT_PARENT_COORDINATES_KEY not in source
+    ):
+        # An uploaded prediction can describe only the pixels of the supplied image.
+        source = dict(source)
+        copy_native_source_projection(source, image)
+        if PERSPECTIVE_TRANSFORM_KEY not in source:
+            root = image.workflow_root_ancestor_metadata.origin_coordinates
+            source[ROOT_PARENT_COORDINATES_KEY] = [root.left_top_x, root.left_top_y]
+            source[ROOT_PARENT_DIMENSIONS_KEY] = [root.origin_height, root.origin_width]
+
+    metadata["image_dimensions"] = dimensions
+    metadata[ROOT_PARENT_DIMENSIONS_KEY] = dimensions
+    metadata[ROOT_PARENT_COORDINATES_KEY] = [0, 0]
+    previous = _source_projection(source)
+    if previous is None:
+        metadata[PERSPECTIVE_TRANSFORM_KEY] = None
+        metadata[UNPROJECTABLE_FRAME_ID_KEY] = str(uuid4())
+        return
+    original = _original_image(source)
+    if original is not None:
+        metadata["original_image"] = original
+    metadata[PERSPECTIVE_TRANSFORM_KEY] = compose_perspective_transform(
+        transform, previous=previous
+    )
+
+
+def _combined_native_header(first: dict, second: dict, *, class_heading: dict) -> dict:
+    """Keep the first input's lineage and reconcile the shared source dimensions."""
+    header = {**first, "class_heading": class_heading}
+    left, right = _original_image(first), _original_image(second)
+    if left and right and left != right:
+        # Older crop JSON only reported local dimensions. For matching projections
+        # and canvases, use the known source rather than treating that size as a root.
+        if first["image_dimensions"] == second["image_dimensions"]:
+            for local, known in ((first, second), (second, first)):
+                if (
+                    ROOT_PARENT_DIMENSIONS_KEY not in local
+                    and PERSPECTIVE_TRANSFORM_KEY not in local
+                ):
+                    header["original_image"] = _original_image(known)
+                    header[PERSPECTIVE_TRANSFORM_KEY] = _source_projection(known)
+                    return header
+
+        raise RuntimeInputError(
+            public_message="Both sets of oriented detections must have the same original image dimensions.",
+            context="workflow_execution | native_obb",
+        )
+
+    # A crop can carry its offset implicitly while a replay carries the same
+    # mapping explicitly. Keep the explicit mapping for JSON in either order.
+    if PERSPECTIVE_TRANSFORM_KEY in second:
+        header.setdefault(PERSPECTIVE_TRANSFORM_KEY, second[PERSPECTIVE_TRANSFORM_KEY])
+    if header.get(PERSPECTIVE_TRANSFORM_KEY) is not None and (left or right):
+        header["original_image"] = left or right
+    return header
+
+
+def merge_native_semantics(first, second):
+    """Reconcile frozen capabilities before combining native prediction rows.
+
+    Args:
+        first: NumPy or tensor predictions.
+        second: Predictions in the same representation and image frame.
+
+    Returns:
+        Combined frozen class map for native inputs, otherwise None.
+
+    Raises:
+        ValueError: For mixed tasks or conflicting frozen class capabilities.
+        RuntimeInputError: For incompatible image frames.
+    """
+    maps = []
+    native = []
+    headers = []
+    local_frames = []
+    for prediction in (first, second):
+        metadata = (
+            prediction.metadata
+            if isinstance(prediction, sv.Detections)
+            else (prediction.image_metadata or {})
+        )
+        native.append(bool(metadata.get(NATIVE_OBB)))
+        maps.append(metadata.get("class_heading"))
+        headers.append(metadata)
+        local_frames.append(metadata.get(UNPROJECTABLE_FRAME_ID_KEY))
+    if not any(native):
+        return None
+    if not all(native) or any(not isinstance(value, dict) for value in maps):
+        raise ValueError(
+            "Native OBB combination requires frozen native semantics on both inputs"
+        )
+
+    a, b = map(_source_projection, headers)
+    if a is None or b is None:
+        if (
+            a is not None
+            or b is not None
+            or local_frames[0] is None
+            or local_frames[0] != local_frames[1]
+        ):
+            raise RuntimeInputError(
+                public_message="Both sets of oriented detections must use the same image coordinate system. "
+                "The original image coordinates are unavailable for one or both inputs.",
+                context="workflow_execution | native_obb",
+            )
+    elif not _same_projection(a, b):
+        raise RuntimeInputError(
+            public_message="Both sets of oriented detections must use the same image coordinate system.",
+            context="workflow_execution | native_obb",
+        )
+
+    combined = dict(maps[0])
+    for name, heading in maps[1].items():
+        if name in combined and combined[name] is not heading:
+            raise ValueError("Conflicting native class heading semantics")
+        combined[name] = heading
+    return combined

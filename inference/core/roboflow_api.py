@@ -2,6 +2,7 @@ import asyncio
 import base64
 import binascii
 import contextvars
+import functools
 import hashlib
 import hmac
 import json
@@ -54,11 +55,13 @@ from inference.core.env import (
     OFFLINE_MODE,
     RETRY_CONNECTION_ERRORS_TO_ROBOFLOW_API,
     ROBOFLOW_API_EXTRA_HEADERS,
+    ROBOFLOW_API_PROXY_REQUEST_TIMEOUT,
     ROBOFLOW_API_REQUEST_TIMEOUT,
     ROBOFLOW_API_VERIFY_SSL,
     ROBOFLOW_ASSUME_IDENTITY_SERVICE_ACCESS_TOKEN,
     ROBOFLOW_INTERNAL_SERVICE_SECRET,
     ROBOFLOW_SERVICE_SECRET,
+    ROBOFLOW_SERVICE_SECRET_SECONDARY,
     SINGLE_TENANT_WORKFLOW_CACHE,
     TRANSIENT_ROBOFLOW_API_ERRORS,
     TRANSIENT_ROBOFLOW_API_ERRORS_RETRIES,
@@ -81,12 +84,14 @@ from inference.core.exceptions import (
     RoboflowAPIImageUploadUncertainError,
     RoboflowAPINotAuthorizedError,
     RoboflowAPINotNotFoundError,
+    RoboflowAPIRateLimitedError,
     RoboflowAPITimeoutError,
     RoboflowAPIUnsuccessfulRequestError,
     RoboflowAPIUsagePausedError,
     WorkspaceLoadError,
 )
 from inference.core.telemetry import record_api_call, record_error, start_span
+from inference.core.utils.credentials import primary_or_secondary_secret_matches
 from inference.core.utils.file_system import sanitize_path_segment
 from inference.core.utils.requests import (
     api_key_safe_raise_for_status,
@@ -133,21 +138,19 @@ assume_identity_authorised_workspace_db_id: contextvars.ContextVar[
 
 
 def service_secret_is_valid(service_secret: object) -> bool:
-    """Return whether a supplied service secret matches a configured secret."""
+    """Return whether a supplied service secret matches a configured secret.
 
-    if (
-        not isinstance(ROBOFLOW_SERVICE_SECRET, str)
-        or not ROBOFLOW_SERVICE_SECRET
-        or not isinstance(service_secret, str)
-        or not service_secret
-    ):
-        return False
-    try:
-        supplied_secret = service_secret.encode("utf-8")
-        configured_secret = ROBOFLOW_SERVICE_SECRET.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return hmac.compare_digest(supplied_secret, configured_secret)
+    Both ``ROBOFLOW_SERVICE_SECRET`` and the optional
+    ``ROBOFLOW_SERVICE_SECRET_SECONDARY`` are accepted.
+    """
+
+    is_valid = primary_or_secondary_secret_matches(
+        service_secret,
+        primary=ROBOFLOW_SERVICE_SECRET,
+        secondary=ROBOFLOW_SERVICE_SECRET_SECONDARY,
+        credential_name="ROBOFLOW_SERVICE_SECRET",
+    )
+    return is_valid
 
 
 def workspace_id_is_valid(workspace_id: object) -> bool:
@@ -183,6 +186,11 @@ NOT_FOUND_ERROR_MESSAGE = (
 
 ROBOFLOW_INFERENCE_VERSION_HEADER = "X-Roboflow-Inference-Version"
 ALLOW_CHUNKED_RESPONSE_HEADER = "X-Allow-Chunked"
+INTERNAL_SERVICE_SECRET_HEADER = "X-Roboflow-Internal-Service-Secret"
+# Seconds this client waits for an API proxy call. The proxy keeps waiting on the
+# model provider for up to a little less than that, so a deployment that waits
+# longer (ROBOFLOW_API_PROXY_REQUEST_TIMEOUT) gets answers that take longer.
+ROBOFLOW_CLIENT_TIMEOUT_HEADER = "X-Roboflow-Client-Timeout"
 API_PROXY_ENDPOINT_PREFIXES = ("apiproxy", "api-proxy")
 
 
@@ -227,6 +235,11 @@ DEFAULT_ERROR_HANDLERS = {
         RoboflowAPIUsagePausedError,
         "Roboflow API usage is paused. Please contact your workspace administrator to re-enable api keys.",
     ),
+    429: lambda e: raise_from_lambda(
+        e,
+        RoboflowAPIRateLimitedError,
+        "Roboflow API rate limit or usage limit reached for this workspace. Retry later or verify your workspace billing page.",
+    ),
 }
 
 
@@ -247,19 +260,23 @@ def wrap_roboflow_api_errors(
                         return function(*args, **kwargs)
                     except RetryRequestError as error:
                         raise error.inner_error
-                except Timeout as error:
-                    record_error(error)
-                    raise RoboflowAPITimeoutError(
+                except Timeout:
+                    # Transport exceptions can include credentialed URLs. Keep
+                    # their raw messages/chains out of spans and public traces.
+                    safe_error = RoboflowAPITimeoutError(
                         "Timeout when attempting to connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except (
                     requests.exceptions.ConnectionError,
                     ConnectionError,
-                ) as error:
-                    record_error(error)
-                    raise RoboflowAPIConnectionError(
+                ):
+                    safe_error = RoboflowAPIConnectionError(
                         "Could not connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except requests.exceptions.HTTPError as error:
                     record_error(error)
                     user_handler_override = (
@@ -280,6 +297,26 @@ def wrap_roboflow_api_errors(
                     raise MalformedRoboflowAPIResponseError(
                         "Could not decode JSON response from Roboflow API."
                     ) from error
+                except (
+                    requests.exceptions.MissingSchema,
+                    requests.exceptions.InvalidSchema,
+                    requests.exceptions.InvalidURL,
+                ):
+                    # requests puts the whole URL, with api_key and
+                    # service_secret, in the text of these errors.
+                    safe_error = RoboflowAPIConnectionError(
+                        "Could not build a valid Roboflow API URL. Check API_BASE_URL."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
+                except requests.exceptions.InvalidHeader:
+                    # requests puts the header value, which can be the internal
+                    # service secret, in the text of this error.
+                    safe_error = requests.exceptions.InvalidHeader(
+                        "Could not build valid Roboflow API request headers."
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 finally:
                     record_api_call(function.__name__, time.perf_counter() - t_start)
 
@@ -305,16 +342,20 @@ def wrap_roboflow_api_errors_async(
                         return await function(*args, **kwargs)
                     except RetryRequestError as error:
                         raise error.inner_error
-                except asyncio.TimeoutError as error:
-                    record_error(error)
-                    raise RoboflowAPITimeoutError(
+                except asyncio.TimeoutError:
+                    # Match the sync wrapper: neither telemetry nor formatted
+                    # exception chains may contain raw transport credentials.
+                    safe_error = RoboflowAPITimeoutError(
                         "Timeout when attempting to connect to Roboflow API."
-                    ) from error
-                except (aiohttp.ClientConnectionError, ConnectionError) as error:
-                    record_error(error)
-                    raise RoboflowAPIConnectionError(
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
+                except (aiohttp.ClientConnectionError, ConnectionError):
+                    safe_error = RoboflowAPIConnectionError(
                         "Could not connect to Roboflow API."
-                    ) from error
+                    )
+                    record_error(safe_error)
+                    raise safe_error from None
                 except (aiohttp.ContentTypeError, JSONDecodeError) as error:
                     record_error(error)
                     raise MalformedRoboflowAPIResponseError(
@@ -355,10 +396,30 @@ def get_roboflow_workspace(api_key: str) -> WorkspaceID:
         params=[("api_key", api_key), ("nocache", "true")],
     )
     api_key_info = _get_from_url(url=api_url)
-    workspace_id = api_key_info.get("workspace")
+    workspace_id = _workspace_from_api_key_info(api_key_info)
     if not workspace_id_is_valid(workspace_id):
         raise WorkspaceLoadError("Empty workspace encountered, check your API key.")
     return workspace_id
+
+
+def _workspace_from_api_key_info(api_key_info: Any) -> Any:
+    """Read the workspace from the Roboflow API answer to an API key lookup.
+
+    Args:
+        api_key_info: Decoded JSON body of the answer.
+
+    Returns:
+        The ``workspace`` value, or None when the body has none.
+
+    Raises:
+        MalformedRoboflowAPIResponseError: The body is not a JSON object.
+    """
+    if not isinstance(api_key_info, dict):
+        raise MalformedRoboflowAPIResponseError(
+            "Roboflow API answered the API key lookup with something other "
+            "than a JSON object."
+        )
+    return api_key_info.get("workspace")
 
 
 @wrap_roboflow_api_errors_async()
@@ -374,19 +435,23 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
             "Cannot fetch workspace - OFFLINE_MODE is enabled."
         )
     try:
-        headers = build_roboflow_api_headers()
-        full_url = wrap_url(
-            _add_params_to_url(
-                url=f"{API_BASE_URL}/",
-                params=[("api_key", api_key), ("nocache", "true")],
-            )
+        url = _add_params_to_url(
+            url=f"{API_BASE_URL}/",
+            params=[("api_key", api_key), ("nocache", "true")],
         )
+        full_url = wrap_url(url)
+        headers = build_api_key_check_headers(direct_to_api=full_url == url)
+        # A redirect would carry the secret to whatever host it names.
+        follow_redirects = INTERNAL_SERVICE_SECRET_HEADER not in headers
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+                allow_redirects=follow_redirects,
             ) as response:
+                if not follow_redirects:
+                    _raise_for_redirect(response)
                 try:
                     api_key_safe_raise_for_status_aiohttp(response=response)
                 except Exception as error:
@@ -395,8 +460,15 @@ async def get_roboflow_workspace_async(api_key: str) -> WorkspaceID:
                             message=str(error), inner_error=error
                         ) from error
                     raise error
-                response_payload = await response.json()
-                workspace_id = response_payload.get("workspace")
+                try:
+                    response_payload = await response.json()
+                except UnicodeDecodeError:
+                    # A body that is not valid text is a malformed answer,
+                    # like a body that is not valid JSON.
+                    raise MalformedRoboflowAPIResponseError(
+                        "Could not decode JSON response from Roboflow API."
+                    ) from None
+                workspace_id = _workspace_from_api_key_info(response_payload)
                 if not workspace_id_is_valid(workspace_id):
                     raise WorkspaceLoadError(
                         "Empty workspace encountered, check your API key."
@@ -425,19 +497,23 @@ async def get_serverless_usage_check_async(
             "Cannot run serverless usage check - OFFLINE_MODE is enabled."
         )
     try:
-        headers = build_roboflow_api_headers()
-        full_url = wrap_url(
-            _add_params_to_url(
-                url=f"{API_BASE_URL}/serverless/usage-check",
-                params=[("api_key", api_key), ("nocache", "true")],
-            )
+        url = _add_params_to_url(
+            url=f"{API_BASE_URL}/serverless/usage-check",
+            params=[("api_key", api_key), ("nocache", "true")],
         )
+        full_url = wrap_url(url)
+        headers = build_api_key_check_headers(direct_to_api=full_url == url)
+        # A redirect would carry the secret to whatever host it names.
+        follow_redirects = INTERNAL_SERVICE_SECRET_HEADER not in headers
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 URL(full_url, encoded=True),
                 headers=headers,
                 timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
+                allow_redirects=follow_redirects,
             ) as response:
+                if not follow_redirects:
+                    _raise_for_redirect(response)
                 if response.status == 401:
                     return ServerlessUsageCheckResponse(status_code=401)
                 if response.status == 402:
@@ -2137,12 +2213,17 @@ def _add_params_to_url(url: str, params: List[Tuple[str, str]]) -> str:
     return f"{url}?{parameters_string}"
 
 
-def _api_base_url_for_endpoint(endpoint: str) -> str:
+def _is_api_proxy_endpoint(endpoint: str) -> bool:
     endpoint_path = endpoint.strip("/")
-    if any(
+    is_api_proxy_endpoint = any(
         endpoint_path == prefix or endpoint_path.startswith(f"{prefix}/")
         for prefix in API_PROXY_ENDPOINT_PREFIXES
-    ):
+    )
+    return is_api_proxy_endpoint
+
+
+def _api_base_url_for_endpoint(endpoint: str) -> str:
+    if _is_api_proxy_endpoint(endpoint=endpoint):
         return API_PROXY_BASE_URL
     return API_BASE_URL
 
@@ -2171,6 +2252,28 @@ def send_inference_results_to_model_monitoring(
     api_key_safe_raise_for_status(response=response)
 
 
+@functools.lru_cache(maxsize=1)
+def sendable_service_secret(raw_secret: str) -> Optional[str]:
+    """Return the secret without surrounding whitespace, or None if not sendable.
+
+    ``requests`` puts a header value it rejects in the text of its error, and
+    ``inference_models`` chains that error, so the value would reach the logs.
+    """
+    secret = raw_secret.strip()
+    if not secret:
+        return None
+    try:
+        requests.utils.check_header_validity((INTERNAL_SERVICE_SECRET_HEADER, secret))
+        secret.encode("latin-1")
+    except (requests.exceptions.InvalidHeader, UnicodeEncodeError):
+        logger.warning(
+            "ROBOFLOW_INTERNAL_SERVICE_SECRET is not a valid header value and is "
+            "left out of usage and model weights requests"
+        )
+        return None
+    return secret
+
+
 def get_extra_weights_provider_headers(
     countinference: Optional[bool] = None,
     service_secret: Optional[str] = None,
@@ -2182,9 +2285,45 @@ def get_extra_weights_provider_headers(
         skip = countinference is False and service_secret_is_valid(service_secret)
         if not skip:
             headers[ENFORCE_CREDITS_VERIFICATION_HEADER] = "true"
-    if ROBOFLOW_INTERNAL_SERVICE_SECRET:
-        headers["X-Roboflow-Internal-Service-Secret"] = ROBOFLOW_INTERNAL_SERVICE_SECRET
+    internal_secret = sendable_service_secret(ROBOFLOW_INTERNAL_SERVICE_SECRET or "")
+    if internal_secret:
+        headers[INTERNAL_SERVICE_SECRET_HEADER] = internal_secret
     return build_roboflow_api_headers(explicit_headers=headers)
+
+
+def build_api_key_check_headers(
+    direct_to_api: bool,
+) -> Dict[str, Union[str, List[str]]]:
+    """Build the Roboflow API headers for a caller's API key lookup.
+
+    Adds the internal service secret when one is configured and the request
+    goes straight to ``API_BASE_URL``. The secret is never sent through
+    ``SECURE_GATEWAY``.
+
+    Args:
+        direct_to_api: Whether the request goes straight to ``API_BASE_URL``.
+
+    Returns:
+        The Roboflow API headers, with the internal service secret when set.
+    """
+    if not (ROBOFLOW_INTERNAL_SERVICE_SECRET and direct_to_api):
+        return build_roboflow_api_headers()
+    return build_roboflow_api_headers(
+        explicit_headers={
+            INTERNAL_SERVICE_SECRET_HEADER: ROBOFLOW_INTERNAL_SERVICE_SECRET
+        }
+    )
+
+
+def _raise_for_redirect(response: aiohttp.ClientResponse) -> None:
+    """Reject a 3xx answer to a request that does not follow redirects.
+
+    The error text names only the status, never the URL, which holds the key.
+    """
+    if 300 <= response.status < 400:
+        raise RoboflowAPIUnsuccessfulRequestError(
+            f"Unexpected redirect from Roboflow API (status {response.status})."
+        )
 
 
 def build_roboflow_api_headers(
@@ -2201,8 +2340,15 @@ def build_roboflow_api_headers(
         return explicit_headers
     try:
         extra_headers: dict = json.loads(ROBOFLOW_API_EXTRA_HEADERS)
-        if explicit_headers:
-            extra_headers.update(explicit_headers)
+        # Header names are case-insensitive: drop every spelling an explicit
+        # header replaces, or requests could send the extra one instead.
+        explicit_names = {name.lower() for name in explicit_headers}
+        extra_headers = {
+            name: value
+            for name, value in extra_headers.items()
+            if name.lower() not in explicit_names
+        }
+        extra_headers.update(explicit_headers)
         return extra_headers
     except ValueError:
         logger.warning("Could not decode ROBOFLOW_API_EXTRA_HEADERS")
@@ -2218,7 +2364,14 @@ def post_to_roboflow_api(
         Dict[int, Callable[[Union[requests.exceptions.HTTPError]], None]]
     ] = None,
 ) -> dict:
-    """Generic function to make a POST request to the Roboflow API.
+    """Make a JSON POST request to the Roboflow API.
+
+    The OCR proxy retries HTTP 502, 503, and 504 up to three total attempts,
+    waiting one and then two seconds. Other endpoints make one attempt.
+    An attempt on an API proxy endpoint (``apiproxy/...``, ``api-proxy/...``)
+    waits ``ROBOFLOW_API_PROXY_REQUEST_TIMEOUT`` seconds and sends that wait
+    in ``X-Roboflow-Client-Timeout``; any other one waits
+    ``ROBOFLOW_API_REQUEST_TIMEOUT``.
 
     Args:
         endpoint: API endpoint path
@@ -2226,6 +2379,12 @@ def post_to_roboflow_api(
         payload: JSON payload
         params: Additional URL parameters
         http_errors_handlers: Optional custom HTTP error handlers by status code
+
+    Returns:
+        dict: The decoded JSON response.
+
+    Raises:
+        RoboflowAPIRequestError: If the request or response fails.
     """
 
     if OFFLINE_MODE:
@@ -2247,15 +2406,38 @@ def post_to_roboflow_api(
         )
         wrapped_url = wrap_url(full_url)
 
-        headers = build_roboflow_api_headers()
-
-        response = requests.post(
-            url=wrapped_url,
-            json=payload,
-            headers=headers,
-            timeout=ROBOFLOW_API_REQUEST_TIMEOUT,
-            verify=ROBOFLOW_API_VERIFY_SSL,
+        is_api_proxy_endpoint = _is_api_proxy_endpoint(endpoint=endpoint)
+        timeout = (
+            ROBOFLOW_API_PROXY_REQUEST_TIMEOUT
+            if is_api_proxy_endpoint
+            else ROBOFLOW_API_REQUEST_TIMEOUT
         )
+        headers = build_roboflow_api_headers(
+            explicit_headers=(
+                {ROBOFLOW_CLIENT_TIMEOUT_HEADER: str(timeout)}
+                if is_api_proxy_endpoint
+                else None
+            )
+        )
+
+        for attempt in range(3):
+            response = requests.post(
+                url=wrapped_url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+                verify=ROBOFLOW_API_VERIFY_SSL,
+            )
+            if (
+                endpoint.strip("/") != "apiproxy/google_vision_ocr"
+                or response.status_code not in (502, 503, 504)
+                or attempt == 2
+            ):
+                break
+
+            response.close()
+            time.sleep(attempt + 1)
+
         api_key_safe_raise_for_status(response=response)
         return response.json()
 

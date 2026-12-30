@@ -16,6 +16,7 @@ from roboflow_workflows.execution_engine.constants import (
     BOUNDING_RECT_HEIGHT_KEY_IN_SV_DETECTIONS,
     BOUNDING_RECT_RECT_KEY_IN_SV_DETECTIONS,
     BOUNDING_RECT_WIDTH_KEY_IN_SV_DETECTIONS,
+    DETECTION_ID_KEY,
     IMAGE_DIMENSIONS_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
     PATH_DEVIATION_KEY_IN_SV_DETECTIONS,
@@ -41,6 +42,13 @@ class SequenceAggregationMode(Enum):
     LAST = "last"
     MOST_COMMON = "most_common"
     LEAST_COMMON = "least_common"
+
+
+class ActionRecognitionProperty(Enum):
+    TIMELINE = "timeline"
+    ANALYZED_FROM_FRAME = "analyzed_from_frame"
+    ANALYZED_UNTIL_FRAME = "analyzed_until_frame"
+    ERROR_STATUS = "error_status"
 
 
 class ClassificationProperty(Enum):
@@ -83,6 +91,7 @@ class DetectionsProperty(Enum):
     BOUNDING_RECT_ANGLE = BOUNDING_RECT_ANGLE_KEY_IN_SV_DETECTIONS
     AREA = AREA_KEY_IN_SV_DETECTIONS
     AREA_CONVERTED = AREA_CONVERTED_KEY_IN_SV_DETECTIONS
+    DETECTION_ID = DETECTION_ID_KEY
 
 
 class DetectionsSortProperties(Enum):

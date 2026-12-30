@@ -76,6 +76,7 @@ def negotiate_model_packages(
     nms_fusion_preferences: Optional[Union[bool, dict]] = None,
     verbose: bool = False,
     required_capabilities: Optional[List[str]] = None,
+    model_default_quantization: Optional[Quantization] = None,
 ) -> List[ModelPackageMetadata]:
     verbose_info(
         "The following model packages were exposed by weights provider:",
@@ -163,7 +164,11 @@ def negotiate_model_packages(
     default_quantization = False
     if requested_quantization is None:
         default_quantization = True
-        requested_quantization = determine_default_allowed_quantization(device=device)
+        requested_quantization = (
+            determine_default_allowed_quantization(device=device)
+            if model_default_quantization is None
+            else [model_default_quantization]
+        )
     if requested_quantization:
         model_packages, discarded_by_quantization = (
             filter_model_packages_by_requested_quantization(
@@ -171,6 +176,7 @@ def negotiate_model_packages(
                 requested_quantization=requested_quantization,
                 default_quantization_used=default_quantization,
                 verbose=verbose,
+                model_default_quantization=model_default_quantization,
             )
         )
         discarded_packages.extend(discarded_by_quantization)
@@ -439,6 +445,7 @@ def filter_model_packages_by_requested_quantization(
     requested_quantization: Union[str, Quantization, List[Union[str, Quantization]]],
     default_quantization_used: bool,
     verbose: bool = False,
+    model_default_quantization: Optional[Quantization] = None,
 ) -> Tuple[List[ModelPackageMetadata], List[DiscardedPackage]]:
     requested_quantization = parse_requested_quantization(value=requested_quantization)
     requested_quantization_str = [e.value for e in requested_quantization]
@@ -446,14 +453,21 @@ def filter_model_packages_by_requested_quantization(
         message=f"Filtering model packages by quantization - allowed values: {requested_quantization_str}",
         verbose_requested=verbose,
     )
-    default_quantization_used_str = (
-        " (which was selected by default)."
-        if default_quantization_used
-        else " (which was selected by caller)."
+    device_default_used = (
+        default_quantization_used and model_default_quantization is None
     )
+    if not default_quantization_used:
+        default_quantization_used_str = " (which was selected by caller)."
+    elif device_default_used:
+        default_quantization_used_str = " (which was selected by default)."
+    else:
+        default_quantization_used_str = (
+            f" (this model loads {model_default_quantization.value} by default; pass "
+            "`quantization` or `model_package_id` to load another precision)."
+        )
     filtered_packages, discarded_packages = [], []
     for model_package in model_packages:
-        if default_quantization_used and model_package.backend is BackendType.COREML:
+        if device_default_used and model_package.backend is BackendType.COREML:
             # The default allow-list keeps FP16 torch / ONNX packages off the CPU, where they run slowly.
             # Core ML schedules its own compute units, so an FP16 Core ML package runs on the GPU.
             filtered_packages.append(model_package)
@@ -721,7 +735,8 @@ ONNX_RUNTIME_OPSET_COMPATIBILITY = {
     Version("1.19"): 21,
     Version("1.20"): 21,
     Version("1.21"): 22,
-    Version("1.22"): 23,
+    Version("1.22"): 22,
+    Version("1.23"): 23,
 }
 
 
@@ -743,7 +758,7 @@ def onnx_package_matches_runtime_environment(
         )
         return False, (
             "ONNX backend not installed - consider installing relevant ONNX extras: "
-            "`onnx-cpu`, `onnx-cu118`, `onnx-cu12`, `onnx-jp6-cu126` depending on hardware you run `inference-models`"
+            "`onnx-cpu`, `onnx-cu118`, `onnx-cu12`, `onnx-cu13`, `onnx-jp6-cu126` depending on hardware you run `inference-models`"
         )
     if model_package.onnx_package_details is None:
         verbose_info(
@@ -810,6 +825,11 @@ def onnx_package_matches_runtime_environment(
     onnx_runtime_simple_version = Version(
         f"{runtime_x_ray.onnxruntime_version.major}.{runtime_x_ray.onnxruntime_version.minor}"
     )
+    newest_known_onnx_runtime_version = max(ONNX_RUNTIME_OPSET_COMPATIBILITY)
+    if onnx_runtime_simple_version > newest_known_onnx_runtime_version:
+        # onnxruntime keeps backward compatibility for opsets, so a release newer than the
+        # newest entry of the table supports at least the opset of that entry.
+        onnx_runtime_simple_version = newest_known_onnx_runtime_version
     if onnx_runtime_simple_version not in ONNX_RUNTIME_OPSET_COMPATIBILITY:
         if package_opset <= ONNX_RUNTIME_OPSET_COMPATIBILITY[Version("1.15")]:
             return True, None

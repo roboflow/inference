@@ -150,6 +150,53 @@ def test_add_model_skips_online_cache_authorization_in_offline_mode() -> None:
     assert "some/1" in model_manager.models()
 
 
+def test_add_model_releases_cuda_cache_when_model_build_fails() -> None:
+    # given
+    model_registry = MagicMock()
+    model_registry.get_model.return_value = MagicMock(
+        side_effect=RuntimeError("CUDA out of memory")
+    )
+    model_manager = ModelManager(model_registry=model_registry)
+
+    # when
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
+        with pytest.raises(RuntimeError):
+            model_manager.add_model(model_id="some/1", api_key="some_api_key")
+
+    # then
+    release_mock.assert_called_once_with()
+    assert "some/1" not in model_manager.models()
+
+
+def test_add_model_does_not_release_cuda_cache_when_lookup_fails_before_build() -> None:
+    # given
+    model_registry = MagicMock()
+    model_registry.get_model.side_effect = RuntimeError("model not found")
+    model_manager = ModelManager(model_registry=model_registry)
+
+    # when
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
+        with pytest.raises(RuntimeError):
+            model_manager.add_model(model_id="some/1", api_key="some_api_key")
+
+    # then
+    release_mock.assert_not_called()
+    assert "some/1" not in model_manager.models()
+
+
+def test_add_model_does_not_release_cuda_cache_when_model_loads() -> None:
+    # given
+    model_manager = ModelManager(model_registry=MagicMock())
+
+    # when
+    with patch.object(base_module, "try_releasing_cuda_memory") as release_mock:
+        model_manager.add_model(model_id="some/1", api_key="some_api_key")
+
+    # then
+    release_mock.assert_not_called()
+    assert "some/1" in model_manager.models()
+
+
 def test_check_for_model_when_model_loaded() -> None:
     # given
     model_registry = MagicMock()
@@ -1019,3 +1066,19 @@ def test_decorator_forwards_the_new_members() -> None:
     inner.load_action_recognition_model.assert_called_once_with(
         model_id="ar/1", api_key="k"
     )
+
+
+def test_access_denial_does_not_disclose_api_key(monkeypatch) -> None:
+    key = "sentinel-private-key"
+    monkeypatch.setattr(base_module, "MODELS_CACHE_AUTH_ENABLED", True)
+    monkeypatch.setattr(base_module, "OFFLINE_MODE", False)
+    monkeypatch.setattr(
+        base_module, "_check_if_api_key_has_access_to_model", lambda **kwargs: False
+    )
+    manager = ModelManager(model_registry=MagicMock())
+
+    with pytest.raises(base_module.RoboflowAPINotAuthorizedError) as error:
+        manager.add_model(model_id="example/1", api_key=key)
+
+    assert key not in str(error.value)
+    assert "does not have access to model example/1" in str(error.value)

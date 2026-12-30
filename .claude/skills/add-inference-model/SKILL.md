@@ -161,7 +161,7 @@ Once the model has been registered (via the internal tooling, step 7), load it a
 - If surface 3 was built, run the workflow block on a real image or a short MP4 via `InferencePipeline` (e.g. `debugrun.py`).
 - If surface 4 was built, hit `/infer?model_id=<arch>/<variant>`.
 
-**When running `debugrun.py` or the inference server from the repo root**, avoid letting the repo-root `inference_models/` directory shadow the editable-installed `inference_models` package. On newer Python versions that support it, use `PYTHONSAFEPATH=1` (or `python -P`) so Python does not auto-add the script directory to `sys.path`. **Do not rely on `python -P` on Python 3.10.** For Python 3.10, prefer running from an installed environment via `python -m ...` instead of invoking a repo-root script directly, or adjust your `PYTHONPATH` / working directory so the repo-root namespace package is not on `sys.path`.
+**When running `debugrun.py` or the inference server from the repo root**, avoid letting the repo-root `inference_models/` directory shadow the editable-installed `inference_models` package. Use `PYTHONSAFEPATH=1` (or `python -P`) so Python does not auto-add the script directory to `sys.path`.
 
 ## Gotchas (real, collected as hit)
 

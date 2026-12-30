@@ -44,7 +44,7 @@ class TritonUniversalPreprocessor:
                 {
                     "batch": ">=1",
                     "channels": 3,
-                    "source_dimensions": "homogeneous",
+                    "source_dimensions": "bounded distinct shapes per batch",
                     "resize_mode": "stretch",
                 }
             ),

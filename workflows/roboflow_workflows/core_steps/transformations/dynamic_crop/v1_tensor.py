@@ -15,8 +15,15 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 import numpy as np
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import (
+    _NATIVE_FRAME_KEYS,
+    NATIVE_OBB,
+    copy_native_source_projection,
+    image_with_prediction_projection,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     HOST_MIRROR_KEYS,
+    build_native_image_metadata,
     take_prediction_by_indices,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -37,6 +44,7 @@ from roboflow_workflows.execution_engine.entities.tensor_native_types import (
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
     IMAGE_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RGB_COLOR_KIND,
     STRING_KIND,
     Selector,
@@ -133,6 +141,7 @@ class BlockManifest(WorkflowBlockManifest):
     predictions: Selector(
         kind=[
             TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+            ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
             TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
             TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
         ]
@@ -194,6 +203,7 @@ class BlockManifest(WorkflowBlockManifest):
                 name="predictions",
                 kind=[
                     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+                    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
                     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
                     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
                 ],
@@ -219,6 +229,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 
 class DynamicCropBlockV1(WorkflowBlock):
+    include_source = False
 
     @classmethod
     def get_manifest(cls) -> Type[WorkflowBlockManifest]:
@@ -237,6 +248,7 @@ class DynamicCropBlockV1(WorkflowBlock):
                 predictions=detections,
                 mask_opacity=mask_opacity,
                 background_color=background_color,
+                include_source=self.include_source,
             )
             for image, detections in zip(images, predictions)
         ]
@@ -248,10 +260,15 @@ def crop_image(
     mask_opacity: float,
     background_color: Union[str, Tuple[int, int, int]],
     detection_id_key: str = DETECTION_ID_KEY,
+    include_source: bool = False,
 ) -> List[Dict[str, Any]]:
     bbox_detections = _bbox_carrier(predictions)
     if bbox_detections is None or len(bbox_detections) == 0:
         return []
+    input_image = image
+    image = image_with_prediction_projection(
+        image, bbox_detections.image_metadata or {}
+    )
     bboxes_metadata = bbox_detections.bboxes_metadata
     if bboxes_metadata is None or any(
         detection_id_key not in (entry or {}) for entry in bboxes_metadata
@@ -299,16 +316,36 @@ def crop_image(
             background_color=background_color,
         )
         if cropped is None:
-            crops.append({"crops": None, "predictions": None})
+            empty = {"crops": None, "predictions": None}
+            if include_source:
+                empty.update(source_image=None, source_prediction=None)
+            crops.append(empty)
             continue
+        selected_detection = take_prediction_by_indices(
+            prediction=predictions, indices=[idx]
+        )
         translated_prediction = _translate_single_prediction(
-            prediction=predictions,
-            index=idx,
+            single=selected_detection,
             x_min=x_min,
             y_min=y_min,
             x_max=x_max,
             y_max=y_max,
         )
+        if (bbox_detections.image_metadata or {}).get(NATIVE_OBB):
+            translated_prediction.image_metadata.update(
+                build_native_image_metadata(
+                    cropped,
+                    class_names=translated_prediction.image_metadata.get(
+                        "class_names", {}
+                    ),
+                    prediction_type="oriented-object-detection",
+                )
+            )
+            copy_native_source_projection(translated_prediction.image_metadata, cropped)
+            for entry in translated_prediction.bboxes_metadata or []:
+                for key in _NATIVE_FRAME_KEYS:
+                    if key in translated_prediction.image_metadata:
+                        entry[key] = deepcopy(translated_prediction.image_metadata[key])
         crops.append(
             {
                 "crops": cropped,
@@ -316,6 +353,19 @@ def crop_image(
                 "predictions": translated_prediction,
             }
         )
+        if include_source:
+            # Pair this replay with its pixels without changing the shared upload.
+            if (
+                image is not input_image
+                and image.source_projection_unavailable
+                and tuple(selected_detection.image_metadata.get("image_dimensions", ()))
+                == (image_height, image_width)
+            ):
+                selected_detection.image_metadata = (
+                    selected_detection.image_metadata.copy()
+                )
+                copy_native_source_projection(selected_detection.image_metadata, image)
+            crops[-1].update(source_image=image, source_prediction=selected_detection)
     return crops
 
 
@@ -393,19 +443,17 @@ def _bbox_carrier(
 
 
 def _translate_single_prediction(
-    prediction: TensorNativePrediction,
-    index: int,
+    single: TensorNativePrediction,
     x_min: int,
     y_min: int,
     x_max: int,
     y_max: int,
 ) -> TensorNativePrediction:
-    """Slice the prediction down to a single detection ``index`` and translate
+    """Translate the selected detection to the crop by adjusting
     every geometry field into the crop's coordinate frame (offset
     ``(-x_min, -y_min)``): xyxy is shifted, dense / RLE masks are cropped to the
     box, and the flattened ``keypoints_xy`` / ``polygon`` / OBB metadata plus the
     ``KeyPoints.xy`` tensor are offset. Returns the same shape as the input."""
-    single = take_prediction_by_indices(prediction=prediction, indices=[index])
     is_tuple = isinstance(single, tuple)
     key_points = None
     if is_tuple:

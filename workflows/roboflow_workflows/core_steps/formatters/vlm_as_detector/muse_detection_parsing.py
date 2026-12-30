@@ -142,7 +142,7 @@ def parse_muse_object_detection_response(
     """
     entries = extract_muse_detection_entries(parsed_data=parsed_data)
     class_name2id = create_classes_index(classes=classes)
-    image_height, image_width = image.numpy_image.shape[:2]
+    image_height, image_width = image.get_height_and_width()
 
     xyxy, class_id, class_name, confidence = [], [], [], []
     for detection in entries:

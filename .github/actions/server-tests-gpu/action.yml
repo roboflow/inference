@@ -37,6 +37,9 @@ inputs:
   YOLONAS_TEST_API_KEY:
     description: Test credential supplied by the calling workflow
     required: false
+  OBB_API_KEY:
+    description: Test credential supplied by the calling workflow
+    required: false
 runs:
   using: composite
   steps:
@@ -117,6 +120,7 @@ runs:
         coins_xaz9i_API_KEY: ${{ inputs.COINS_XAZ9I_API_KEY }}
         melee_API_KEY: ${{ inputs.MELEE_API_KEY }}
         yolonas_test_API_KEY: ${{ inputs.YOLONAS_TEST_API_KEY }}
+        OBB_API_KEY: ${{ inputs.OBB_API_KEY }}
       shell: ${{ inputs.private_logs == 'true' && 'python3 .github/scripts/ci_private_shell.py {0}' || 'bash' }}
       run: |
         source .venv/bin/activate
@@ -145,6 +149,7 @@ runs:
         coins_xaz9i_API_KEY: ${{ inputs.COINS_XAZ9I_API_KEY }}
         melee_API_KEY: ${{ inputs.MELEE_API_KEY }}
         yolonas_test_API_KEY: ${{ inputs.YOLONAS_TEST_API_KEY }}
+        OBB_API_KEY: ${{ inputs.OBB_API_KEY }}
       shell: ${{ inputs.private_logs == 'true' && 'python3 .github/scripts/ci_private_shell.py {0}' || 'bash' }}
       run: |
         source .venv/bin/activate

@@ -483,7 +483,30 @@ def get_driver_version() -> Optional[Version]:
     # version on those devices.
     if is_running_on_jetson():
         return get_l4t_version()
-    return None
+    # The file is also missing when the kernel module lives outside of the
+    # Linux guest (WSL2, where the GPU is paravirtualised by the Windows
+    # driver). NVML still reports the driver version there.
+    return get_driver_version_from_nvml()
+
+
+def get_driver_version_from_nvml() -> Optional[Version]:
+    library_name = (
+        "nvml.dll" if platform.system().lower() == "windows" else "libnvidia-ml.so.1"
+    )
+    try:
+        nvml = ctypes.CDLL(library_name)
+        if nvml.nvmlInit_v2() != 0:
+            return None
+        try:
+            buffer = ctypes.create_string_buffer(96)
+            status = nvml.nvmlSystemGetDriverVersion(buffer, ctypes.c_uint(len(buffer)))
+            if status != 0:
+                return None
+            return Version(buffer.value.decode("utf-8").strip())
+        finally:
+            nvml.nvmlShutdown()
+    except Exception:
+        return None
 
 
 @cache

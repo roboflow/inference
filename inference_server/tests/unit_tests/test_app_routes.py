@@ -14,6 +14,7 @@ HIDDEN_ON_ANY_HOSTED_FLAG = (
     "/infer/semantic_segmentation",
     "/infer/classification",
     "/infer/embeddings",
+    "/infer/oriented_object_detection",
     "/infer/keypoints_detection",
     "/clear_cache",
     "/start/{dataset_id}/{version_id}",
@@ -94,13 +95,26 @@ def test_hosted_route_matrix(reloaded_app, lambda_flag, gcp_flag, path):
     assert (_openapi_path(path) in _openapi_paths(module.app)) is visible
 
 
+def test_serverless_embeddings_flag_opens_only_the_embedding_route(reloaded_app):
+    module = reloaded_app(
+        GCP_SERVERLESS=True, SERVERLESS_IMAGE_EMBEDDINGS_ENDPOINT_ENABLED=True
+    )
+
+    paths = route_paths(module.app)
+    other_gated_paths = set(HIDDEN_ON_ANY_HOSTED_FLAG) - {"/infer/embeddings"}
+    assert "/infer/embeddings" in paths
+    assert "/infer/embeddings" in _openapi_paths(module.app)
+    assert not other_gated_paths & paths
+
+
 def test_default_configuration_has_no_hosted_middleware(reloaded_app):
     module = reloaded_app()
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
     assert "ServerlessAuthMiddleware" not in names
     assert "DedicatedAuthMiddleware" not in names
-    assert names[:3] == [
+    assert names[:4] == [
+        "_RouteTemplateMiddleware",
         "CorrelationIdMiddleware",
         "ModelLoadHeadersMiddleware",
         "PathAwareCORSMiddleware",
@@ -115,7 +129,8 @@ def test_serverless_middleware_is_outermost_under_gcp_serverless(reloaded_app):
     module = reloaded_app(GCP_SERVERLESS=True)
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[:3] == [
+    assert names[:4] == [
+        "_RouteTemplateMiddleware",
         "CorrelationIdMiddleware",
         "ModelLoadHeadersMiddleware",
         "ServerlessAuthMiddleware",
@@ -134,7 +149,7 @@ def test_dedicated_middleware_added_by_allow_list(reloaded_app, overrides):
     module = reloaded_app(**overrides)
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[2] == "DedicatedAuthMiddleware"
+    assert names[3] == "DedicatedAuthMiddleware"
     assert "ServerlessAuthMiddleware" not in names
 
 
@@ -142,7 +157,7 @@ def test_dedicated_wraps_serverless_when_both_configured(reloaded_app):
     module = reloaded_app(GCP_SERVERLESS=True, DEDICATED_DEPLOYMENT_WORKSPACE_URL="ws")
 
     names = [middleware.cls.__name__ for middleware in module.app.user_middleware]
-    assert names[2:4] == ["DedicatedAuthMiddleware", "ServerlessAuthMiddleware"]
+    assert names[3:5] == ["DedicatedAuthMiddleware", "ServerlessAuthMiddleware"]
 
 
 def test_lambda_alone_adds_no_middleware(reloaded_app):
@@ -167,3 +182,88 @@ def test_serverless_auth_is_wired_end_to_end(reloaded_app, monkeypatch):
 
     assert response.status_code == 401
     assert response.json() == {"status": 401, "message": "Unauthorized api_key"}
+
+
+WEBRTC_WORKER_PATH = "/initialise_webrtc_worker"
+
+
+@pytest.fixture
+def webrtc_app(reloaded_app, monkeypatch):
+    from streamvision.stream.configuration import reset_configuration
+
+    def _reload(**overrides):
+        module = reloaded_app(**overrides)
+        from tests.unit_tests.webrtc_worker.test_modal_worker import (
+            install_fake_platform,
+        )
+
+        return module.app, install_fake_platform(monkeypatch)
+
+    reset_configuration()
+    yield _reload
+    reset_configuration()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_webrtc_worker_route_follows_its_flag(webrtc_app, enabled):
+    app, _ = webrtc_app(WEBRTC_WORKER_ENABLED=enabled)
+
+    assert (WEBRTC_WORKER_PATH in _openapi_paths(app)) is enabled
+
+
+def test_webrtc_worker_is_served_by_the_application(webrtc_app):
+    app, platform = webrtc_app(WEBRTC_WORKER_ENABLED=True)
+    from tests.unit_tests.webrtc_worker.test_modal_worker import request_payload
+
+    with TestClient(app) as client:
+        started = client.post(WEBRTC_WORKER_PATH, json=request_payload())
+        platform.modal.answer = {"exception_type": "Exception", "error_message": "why"}
+        failed = client.post(WEBRTC_WORKER_PATH, json=request_payload())
+
+    assert started.status_code == 200
+    assert started.json()["sdp"] == "answer-sdp"
+    assert started.json()["type"] == "answer"
+    assert failed.status_code == 500
+    assert failed.json() == {"message": "WebRTC worker failed to start."}
+
+
+@pytest.mark.parametrize(
+    "other_routes",
+    [
+        {
+            "LEGACY_ROUTES_ENABLED": True,
+            "DISABLE_WORKFLOW_ENDPOINTS": False,
+            "ENABLE_BUILDER": True,
+            "ENABLE_STREAM_API": True,
+        },
+        {
+            "LEGACY_ROUTES_ENABLED": False,
+            "DISABLE_WORKFLOW_ENDPOINTS": True,
+            "ENABLE_BUILDER": False,
+            "ENABLE_STREAM_API": False,
+        },
+    ],
+    ids=["every-flag", "webrtc-worker-only"],
+)
+def test_webrtc_worker_refuses_an_invalid_body_under_any_flags(
+    webrtc_app, monkeypatch, other_routes
+):
+    from inference_server import configuration
+
+    monkeypatch.setattr(configuration, "MAX_BODY_BYTES", 64)
+    app, _ = webrtc_app(WEBRTC_WORKER_ENABLED=True, **other_routes)
+    client = TestClient(app, raise_server_exceptions=False)
+    oversized = b"x" * 65
+
+    declared = client.post(WEBRTC_WORKER_PATH, content=oversized)
+    streamed = client.post(WEBRTC_WORKER_PATH, content=iter([oversized]))
+    incomplete = client.post(WEBRTC_WORKER_PATH, json={})
+
+    for response in (declared, streamed):
+        assert response.status_code == 413
+        assert response.json() == {"message": "Request payload too large."}
+    assert incomplete.status_code == 422
+    assert [error["loc"] for error in incomplete.json()["detail"]] == [
+        ["body", "workflow_configuration"],
+        ["body", "webrtc_offer"],
+    ]

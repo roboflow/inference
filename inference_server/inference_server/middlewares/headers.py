@@ -1,6 +1,7 @@
 """Response header names shared with the legacy inference server."""
 
 from inference_server import configuration
+from inference_server.errors import REFUSAL_HEADER
 
 PROCESSING_TIME_HEADER = "X-Processing-Time"
 REMOTE_PROCESSING_TIME_HEADER = "X-Remote-Processing-Time"
@@ -28,7 +29,8 @@ CORS_EXPOSE_HEADERS = [
     WORKFLOW_ID_HEADER,
     WORKSPACE_ID_HEADER,
     TRACE_ID_HEADER,
+    REFUSAL_HEADER,
 ]
-if configuration.EXECUTION_ID_HEADER:
+if configuration.EXECUTION_ID_HEADER is not None:
     CORS_EXPOSE_HEADERS.append(configuration.EXECUTION_ID_HEADER)
 CORS_EXPOSE_HEADERS.extend(["traceparent", "tracestate"])

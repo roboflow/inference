@@ -7,8 +7,8 @@ from queue import Queue
 from threading import Thread
 from typing import Dict, List, Tuple
 
+import meteorjson
 import numpy as np
-import orjson
 from redis import ConnectionPool, Redis
 
 from inference.core.entities.requests.inference import (
@@ -146,7 +146,7 @@ def get_batch(redis: Redis, model_names: List[str]) -> Tuple[List[Dict], str]:
     selected_model = model_names[model_index]
     redis.zrem(f"infer:{selected_model}", *[b[0] for b in batch])
     redis.hincrby(f"requests", selected_model, -len(batch))
-    batch = [orjson.loads(b[0]) for b in batch]
+    batch = [meteorjson.loads(b[0]) for b in batch]
     return batch, selected_model
 
 

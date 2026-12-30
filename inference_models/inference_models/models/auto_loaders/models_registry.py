@@ -7,9 +7,14 @@ from inference_models.models.auto_loaders.entities import (
     ModelArchitecture,
     TaskType,
 )
+from inference_models.models.fast_plate_ocr import (
+    DEFAULT_QUANTIZATION as FAST_PLATE_OCR_DEFAULT_QUANTIZATION,
+)
 from inference_models.utils.imports import LazyClass
+from inference_models.weights_providers.entities import Quantization
 
 OBJECT_DETECTION_TASK = "object-detection"
+ORIENTED_OBJECT_DETECTION_TASK = "oriented-object-detection"
 INSTANCE_SEGMENTATION_TASK = "instance-segmentation"
 SEMANTIC_SEGMENTATION_TASK = "semantic-segmentation"
 KEYPOINT_DETECTION_TASK = "keypoint-detection"
@@ -383,6 +388,34 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.perception_encoder.perception_encoder_pytorch",
         class_name="PerceptionEncoderTorch",
     ),
+    ("dinov2", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
+        class_name="PretrainedImageEmbeddingOnnx",
+    ),
+    ("dinov3", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
+        class_name="PretrainedImageEmbeddingOnnx",
+    ),
+    ("siglip2", EMBEDDING_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.pretrained_image_embeddings.pretrained_image_embeddings_onnx",
+        class_name="PretrainedImageEmbeddingOnnx",
+    ),
+    ("rfdetr", ORIENTED_OBJECT_DETECTION_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx",
+        class_name="RFDetrForOrientedObjectDetectionONNX",
+    ),
+    ("rfdetr", "obb-detection", BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_onnx",
+        class_name="RFDetrForOrientedObjectDetectionONNX",
+    ),
+    ("rfdetr", ORIENTED_OBJECT_DETECTION_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_trt",
+        class_name="RFDetrForOrientedObjectDetectionTRT",
+    ),
+    ("rfdetr", "obb-detection", BackendType.TRT): LazyClass(
+        module_name="inference_models.models.rfdetr.rfdetr_oriented_object_detection_trt",
+        class_name="RFDetrForOrientedObjectDetectionTRT",
+    ),
     ("rfdetr", OBJECT_DETECTION_TASK, BackendType.TRT): RegistryEntry(
         model_class=LazyClass(
             module_name="inference_models.models.rfdetr.rfdetr_object_detection_trt",
@@ -591,6 +624,30 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.resnet.resnet_classification_trt",
         class_name="ResNetForMultiLabelClassificationTRT",
     ),
+    ("convnext", CLASSIFICATION_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_onnx",
+        class_name="ConvNeXtForClassificationOnnx",
+    ),
+    ("convnext", MULTI_LABEL_CLASSIFICATION_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_onnx",
+        class_name="ConvNeXtForMultiLabelClassificationOnnx",
+    ),
+    ("convnext", CLASSIFICATION_TASK, BackendType.TORCH): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_torch",
+        class_name="ConvNeXtForClassificationTorch",
+    ),
+    ("convnext", MULTI_LABEL_CLASSIFICATION_TASK, BackendType.TORCH): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_torch",
+        class_name="ConvNeXtForMultiLabelClassificationTorch",
+    ),
+    ("convnext", CLASSIFICATION_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_trt",
+        class_name="ConvNeXtForClassificationTRT",
+    ),
+    ("convnext", MULTI_LABEL_CLASSIFICATION_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.convnext.convnext_classification_trt",
+        class_name="ConvNeXtForMultiLabelClassificationTRT",
+    ),
     ("segment-anything-2-rt", INSTANCE_SEGMENTATION_TASK, BackendType.TORCH): LazyClass(
         module_name="inference_models.models.sam2_rt.sam2_pytorch",
         class_name="SAM2ForStream",
@@ -649,6 +706,14 @@ REGISTERED_MODELS: Dict[
     ("pp-ocrv6-rec", TEXT_ONLY_OCR_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_recognition_onnx",
         class_name="PPOCRv6RecognitionOnnx",
+    ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.ONNX): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_onnx",
+        class_name="FastPlateOCROnnx",
+    ),
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK, BackendType.TRT): LazyClass(
+        module_name="inference_models.models.fast_plate_ocr.fast_plate_ocr_trt",
+        class_name="FastPlateOCRTRT",
     ),
     ("pp-ocrv6-det", OBJECT_DETECTION_TASK, BackendType.ONNX): LazyClass(
         module_name="inference_models.models.pp_ocrv6.pp_ocrv6_detection_onnx",
@@ -754,6 +819,14 @@ REGISTERED_MODELS: Dict[
         module_name="inference_models.models.sam3.sam3_torch",
         class_name="SAM3Torch",
     ),
+}
+
+# Quantization loaded when the caller passes neither `quantization` nor
+# `model_package_id`. Unlisted models use the device defaults.
+REGISTERED_DEFAULT_QUANTIZATION: Dict[
+    Tuple[ModelArchitecture, TaskType], Quantization
+] = {
+    ("fast-plate-ocr", TEXT_ONLY_OCR_TASK): FAST_PLATE_OCR_DEFAULT_QUANTIZATION,
 }
 
 

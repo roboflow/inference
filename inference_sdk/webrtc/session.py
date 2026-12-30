@@ -46,7 +46,7 @@ def _check_webrtc_dependencies():
         raise ImportError(
             "WebRTC dependencies are not installed.\n"
             "Install them with: pip install inference-sdk[webrtc]\n"
-            "Or if installing from source: pip install aiortc>=1.9.0"
+            "Or if installing from source: pip install 'aiortc>=1.14.0,<1.17'"
         ) from e
 
 

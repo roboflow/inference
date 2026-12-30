@@ -4,6 +4,9 @@ import supervision as sv
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
 )
+from roboflow_workflows.core_steps.common.query_language.operations.core import (
+    execute_operations,
+)
 from roboflow_workflows.core_steps.common.query_language.operations.detection.base import (
     extract_detection_property,
 )
@@ -11,6 +14,7 @@ from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 from roboflow_workflows.execution_engine.constants import (
     AREA_CONVERTED_KEY_IN_SV_DETECTIONS,
     AREA_KEY_IN_SV_DETECTIONS,
+    CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
     KEYPOINTS_XY_KEY_IN_SV_DETECTIONS,
     POLYGON_KEY_IN_SV_DETECTIONS,
@@ -37,6 +41,29 @@ _TENSOR_ONLY = pytest.mark.skipif(
     not ENABLE_TENSOR_DATA_REPRESENTATION,
     reason="tensor-native variant; runs only with ENABLE_TENSOR_DATA_REPRESENTATION=True",
 )
+
+
+def _extract_detection_id(detection: tuple):
+    result = execute_operations(
+        detection,
+        operations=[
+            {"type": "ExtractDetectionProperty", "property_name": "detection_id"}
+        ],
+    )
+
+    return result
+
+
+@_NUMPY_ONLY
+@pytest.mark.parametrize("detection_id", ["det-42", None])
+def test_extract_detection_id_from_supervision_detection(detection_id) -> None:
+    detections = sv.Detections(xyxy=np.array([[0.0, 0.0, 50.0, 50.0]]))
+    if detection_id is not None:
+        detections.data["detection_id"] = np.array([detection_id])
+
+    result = _extract_detection_id(next(iter(detections)))
+
+    assert result == detection_id
 
 
 @_NUMPY_ONLY
@@ -182,6 +209,18 @@ def _single_tensor_native_detection() -> tuple:
 
 
 @_TENSOR_ONLY
+@pytest.mark.parametrize("detection_id", ["det-42", None])
+def test_extract_detection_id_tensor_native(detection_id) -> None:
+    detection = _single_tensor_native_detection()
+    if detection_id is not None:
+        detection[5]["detection_id"] = detection_id
+
+    result = _extract_detection_id(detection)
+
+    assert result == detection_id
+
+
+@_TENSOR_ONLY
 @pytest.mark.parametrize("class_name", ["truck", "camión", ""])
 def test_extract_class_name_tensor_native(class_name: str) -> None:
     detection = _single_tensor_native_detection()
@@ -195,6 +234,21 @@ def test_extract_class_name_tensor_native(class_name: str) -> None:
 
     assert result == class_name
     assert type(result) is str
+
+
+@_TENSOR_ONLY
+@pytest.mark.parametrize("row_name", ["left", ""])
+def test_extract_class_name_tensor_native_prefers_row_name(row_name: str) -> None:
+    detection = _single_tensor_native_detection()
+    detection[5][CLASS_NAME_KEY] = row_name
+
+    result = extract_detection_property(
+        value=detection,
+        property_name=DetectionsProperty.CLASS_NAME,
+        execution_context="<test>",
+    )
+
+    assert result == row_name
 
 
 @_TENSOR_ONLY

@@ -67,7 +67,7 @@ See [maintainer setup](.github/maintainer-review-slack.md) for activation and re
 ## :wrench: Development environment
 We recommend creating fresh conda environment:
 ```bash
-conda create -n inference-development python=3.10
+conda create -n inference-development python=3.11
 conda activate inference-development
 ```
 

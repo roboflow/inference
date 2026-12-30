@@ -59,6 +59,38 @@ def test_secure_gateway_with_hosted_remote_target_forces_local(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("mode", ["local", "remote"])
+def test_native_obb_blocks_are_available_in_both_execution_modes(monkeypatch, mode):
+    # The host must install its configuration before the block loader is imported.
+    import inference_server.workflows.host as host
+
+    monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", False)
+    monkeypatch.setattr("inference_server.configuration.SECURE_GATEWAY", None)
+    monkeypatch.setenv("WORKFLOWS_STEP_EXECUTION_MODE", mode)
+    monkeypatch.setenv("WORKFLOW_DISABLED_BLOCK_PATTERNS", "example_disabled")
+    from roboflow_workflows.core_steps import loader
+    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection.v1 import (
+        NativeOBBVisualizationBlockV1,
+        RoboflowOrientedObjectDetectionModelBlockV1,
+    )
+
+    disabled = host.build_workflows_configuration().engine.disabled_block_patterns
+    assert "example_disabled" in disabled
+    monkeypatch.setattr(loader, "WORKFLOW_DISABLED_BLOCK_PATTERNS", disabled)
+    available = loader.load_blocks()
+    for block, section in (
+        (RoboflowOrientedObjectDetectionModelBlockV1, "model"),
+        (NativeOBBVisualizationBlockV1, "visualization"),
+    ):
+        assert block in available
+        schema = block.get_manifest().model_json_schema()
+        assert schema["ui_manifest"]["section"] == section
+        keywords = set(schema["search_keywords"])
+        assert {"obb", "rotated bounding boxes", "oriented bounding boxes"} <= keywords
+        if section == "model":
+            assert {"rfdetr", "rf-detr"} <= keywords
+
+
 def test_offline_modal_execution_is_refused(monkeypatch):
     monkeypatch.setattr("inference_server.configuration.LEGACY_OFFLINE_MODE", True)
     monkeypatch.setenv("WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal")
@@ -149,8 +181,9 @@ def _formatted(error):
         ),
         (
             429,
-            "RoboflowAPIUnsuccessfulRequestError",
-            "Unsuccessful request to Roboflow API with response code: 429",
+            "RoboflowAPIRateLimitedError",
+            "Roboflow API rate limit or usage limit reached for this workspace. "
+            "Retry later or verify your workspace billing page.",
         ),
         (
             500,
@@ -889,6 +922,67 @@ def test_platform_client_post_keeps_other_endpoints_on_the_api_base_url(
         m.post(rm.ANY, json={})
         host.PLATFORM_CLIENT.post(endpoint, api_key="k")
         assert m.last_request.url.startswith(f"https://api.example.com/{endpoint}?")
+
+
+@pytest.mark.parametrize(
+    "endpoint, expected_timeout, expected_client_timeout_header",
+    [
+        ("apiproxy/gemini", 330.0, "330"),
+        ("/api-proxy/x", 330.0, "330"),
+        ("apiproxy", 330.0, "330"),
+        ("dataset/abc/upload", 120.0, None),
+        ("apiproxyfoo", 120.0, None),
+        ("x/apiproxy/y", 120.0, None),
+    ],
+)
+def test_platform_client_post_waits_and_declares_the_proxy_timeout(
+    monkeypatch, endpoint, expected_timeout, expected_client_timeout_header
+):
+    import inference_server.workflows.host as host
+
+    monkeypatch.setattr(host, "API_REQUEST_TIMEOUT_S", 120.0)
+    monkeypatch.setattr(host, "API_PROXY_REQUEST_TIMEOUT_S", 330.0)
+    with rm.Mocker() as m:
+        m.post(rm.ANY, json={})
+        host.PLATFORM_CLIENT.post(endpoint, api_key="k")
+        assert m.last_request.timeout == expected_timeout
+        assert (
+            m.last_request.headers.get("X-Roboflow-Client-Timeout")
+            == expected_client_timeout_header
+        )
+
+
+@pytest.mark.parametrize(
+    "extra_headers",
+    [
+        {"X-Roboflow-Client-Timeout": "10", "x-roboflow-client-timeout": "20"},
+        {"x-roboflow-client-timeout": "20", "X-Roboflow-Client-Timeout": "10"},
+    ],
+)
+def test_platform_client_post_sends_one_client_timeout_whatever_the_extra_headers(
+    monkeypatch, extra_headers
+):
+    import inference_server.workflows.host as host
+
+    monkeypatch.setattr(host, "API_PROXY_REQUEST_TIMEOUT_S", 330.0)
+    monkeypatch.setattr(
+        host.configuration,
+        "ROBOFLOW_API_EXTRA_HEADERS",
+        json.dumps({**extra_headers, "x-allow-chunked": "false", "X-Other": "kept"}),
+    )
+    with rm.Mocker() as m:
+        m.post(rm.ANY, json={})
+        host.PLATFORM_CLIENT.post("apiproxy/gemini", api_key="k")
+        sent_headers = m.last_request.headers
+
+    client_timeouts = [
+        value
+        for name, value in sent_headers.items()
+        if name.lower() == "x-roboflow-client-timeout"
+    ]
+    assert client_timeouts == ["330"]
+    assert sent_headers["X-Allow-Chunked"] == "true"
+    assert sent_headers["X-Other"] == "kept"
 
 
 def test_api_proxy_base_url_defaults_to_the_api_base_url():

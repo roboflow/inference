@@ -10,8 +10,12 @@ call site keeps the ``os.environ.get`` so the read happens at the right
 moment.
 """
 
+import math
 import os
-from typing import Optional
+import warnings
+from typing import Annotated, Any, Dict, List, Optional, Union
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from inference_models.models.auto_loaders.entities import BackendType
 from inference_models.utils.environment import (
@@ -20,10 +24,24 @@ from inference_models.utils.environment import (
     get_integer_from_env,
     parse_comma_separated_values,
 )
+from inference_models.weights_providers.entities import Quantization
+
+
+def _require_finite(name: str, value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value}")
+
+    return value
+
 
 # ── ModelManager (model_manager.py) ─────────────────────────────────────────
+# Thread pool shared by every direct-backend model
 INFERENCE_DIRECT_MAX_WORKERS = get_integer_from_env(
     "INFERENCE_DIRECT_MAX_WORKERS", default=8
+)
+# Per-model in-flight cap; set (e.g. 4) when slow models share the pool with fast ones; 0 disables
+INFERENCE_MAX_INFLIGHT_PER_MODEL = get_integer_from_env(
+    "INFERENCE_MAX_INFLIGHT_PER_MODEL", default=0
 )
 INFERENCE_PROCESS_TIMEOUT_S = get_float_from_env(
     "INFERENCE_PROCESS_TIMEOUT_S", default=300.0
@@ -39,6 +57,11 @@ INFERENCE_MAX_ACTIVE_MODELS = get_integer_from_env(
 INFERENCE_MEMORY_FREE_THRESHOLD = get_float_from_env(
     "INFERENCE_MEMORY_FREE_THRESHOLD", default=0.0
 )
+# Seconds a new model is spared from LRU eviction until its first request runs; 0 off.
+INFERENCE_UNSERVED_MODEL_GRACE_S = _require_finite(
+    "INFERENCE_UNSERVED_MODEL_GRACE_S",
+    get_float_from_env("INFERENCE_UNSERVED_MODEL_GRACE_S", default=30.0),
+)
 
 # ── Model loading (pipelines.py) ───────────────────────────────────────────
 _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(
@@ -47,17 +70,98 @@ _RFDETR_ONNX_MAX_RESOLUTION_RAW = get_integer_from_env(
 RFDETR_ONNX_MAX_RESOLUTION: Optional[int] = (
     _RFDETR_ONNX_MAX_RESOLUTION_RAW if _RFDETR_ONNX_MAX_RESOLUTION_RAW > 0 else None
 )
+ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_UNTRUSTED_PACKAGES", default=False
+)
+ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES = get_boolean_from_env(
+    "ALLOW_INFERENCE_MODELS_DIRECTLY_ACCESS_LOCAL_PACKAGES", default=False
+)
 VALID_INFERENCE_MODELS_BACKENDS = {backend.value for backend in BackendType}
+DEFAULT_INFERENCE_MODELS_BACKENDS = {
+    BackendType.TORCH.value,
+    BackendType.TORCH_SCRIPT.value,
+    BackendType.ONNX.value,
+    BackendType.TRT.value,
+    BackendType.HF.value,
+    BackendType.ULTRALYTICS.value,
+    BackendType.CUSTOM.value,
+}
 DISABLED_INFERENCE_MODELS_BACKENDS = set(
     parse_comma_separated_values(
         values=os.getenv("DISABLED_INFERENCE_MODELS_BACKENDS", "")
     )
 )
+if "mediapipe" in DISABLED_INFERENCE_MODELS_BACKENDS:
+    warnings.warn(
+        "`mediapipe` backend got deprecated and is ignored in "
+        "`DISABLED_INFERENCE_MODELS_BACKENDS` - please remove it from your configuration.",
+        category=FutureWarning,
+        stacklevel=1,
+    )
+    DISABLED_INFERENCE_MODELS_BACKENDS.discard("mediapipe")
 if not DISABLED_INFERENCE_MODELS_BACKENDS.issubset(VALID_INFERENCE_MODELS_BACKENDS):
     raise ValueError(
         "Invalid value of `DISABLED_INFERENCE_MODELS_BACKENDS` variable - each enlisted "
         f"backend must be within {sorted(VALID_INFERENCE_MODELS_BACKENDS)}"
     )
+
+
+# Per-model overrides of inference-models auto-negotiation: a JSON object mapping
+# the model id handed to the model manager into load parameters, e.g.
+# {"coco/3": {"backend": ["onnx"]}, "my-project/3": {"model_package_id": "abc"}}
+# Keys are matched exactly, with no alias resolution: this package has no alias
+# table. inference_server repeats each entry under the registry id of its model
+# before this module is read (`legacy_env.apply_legacy_env`), so alias keys work
+# on its legacy routes, which hand over `coco/3` for `yolov8n-640`.
+# An invalid value fails the import. Precedence, weakest first: load defaults
+# (DISABLED_INFERENCE_MODELS_BACKENDS included), this variable, explicit load kwargs.
+# An override `backend` is used even if that backend is listed in
+# DISABLED_INFERENCE_MODELS_BACKENDS. A `model_package_id` override loads exactly
+# that package; `backend`, `quantization` and DISABLED_INFERENCE_MODELS_BACKENDS
+# are not checked against it.
+class ModelAutoNegotiationOverrides(BaseModel):
+    """Auto-negotiation parameters an operator may set for a single model.
+
+    Field names are ``AutoModel.from_pretrained`` parameter names. To support a
+    new parameter, add a field.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: Optional[
+        Union[BackendType, Annotated[List[BackendType], Field(min_length=1)]]
+    ] = None
+    quantization: Optional[
+        Union[Quantization, Annotated[List[Quantization], Field(min_length=1)]]
+    ] = None
+    model_package_id: Optional[Annotated[str, Field(min_length=1)]] = None
+
+
+_OVERRIDES_ADAPTER = TypeAdapter(
+    Dict[Annotated[str, Field(min_length=1)], ModelAutoNegotiationOverrides]
+)
+
+
+def _parse_models_auto_negotiation_overrides(
+    value: Optional[str],
+) -> Dict[str, Dict[str, Any]]:
+    if not value:
+        return {}
+    try:
+        overrides = _OVERRIDES_ADAPTER.validate_json(value)
+    except ValidationError as error:
+        raise ValueError(
+            f"Invalid value of `MODELS_AUTO_NEGOTIATION_OVERRIDES` variable: {error}"
+        ) from error
+    return {
+        model_id: parameters.model_dump(mode="json", exclude_none=True)
+        for model_id, parameters in overrides.items()
+    }
+
+
+MODELS_AUTO_NEGOTIATION_OVERRIDES = _parse_models_auto_negotiation_overrides(
+    os.getenv("MODELS_AUTO_NEGOTIATION_OVERRIDES")
+)
 
 # ── Decode gate (backends/decode.py) ───────────────────────────────────────
 # Decompression-bomb ceiling: encoded-byte limits say nothing about how much

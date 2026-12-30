@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 from typing import Any, Dict, List, Tuple
 
 import cv2
@@ -11,6 +12,7 @@ from pydantic import BaseModel
 from inference_server.legacy.bridge import Route
 from inference_server.legacy.common import ImagePayload, image_load_error
 from inference_server.legacy.errors import LegacyHTTPError
+from inference_server.legacy.translation import project_mask_grid_to_original
 
 DEFAULT_COLOR_PALETTE = [
     "#4892EA",
@@ -25,6 +27,8 @@ DEFAULT_COLOR_PALETTE = [
 ]
 
 _FALLBACK_COLOR = "#4892EA"
+_OBB_OUTLINE_COLOR = "#A351FB"
+_OBB_HEADING_COLOR = "#FFB633"
 _JPEG_QUALITY = 90
 _NPY_MAGIC = b"\x93NUMPY"
 _IMAGE_ERROR = "Malformed base64 input image."
@@ -43,11 +47,11 @@ def render_visualization(
     route: Route, request: Any, response: BaseModel, payload: ImagePayload
 ) -> bytes:
     colors = class_colors(route)
-    stroke_width = getattr(request, "visualization_stroke_width", None) or 1
+    stroke_width = getattr(request, "visualization_stroke_width", 1)
     if route.task_type in _DETECTION_TASK_TYPES:
         return draw_detection_predictions(
             image=payload_to_rgb(payload),
-            predictions=response.predictions,
+            predictions=_predictions_on_original_image(response),
             colors=colors,
             thickness=stroke_width,
             labels=bool(getattr(request, "visualization_labels", False)),
@@ -57,12 +61,28 @@ def render_visualization(
             image=payload_to_rgb(payload),
             predictions=response.predictions,
             colors=colors,
-            thickness=stroke_width,
+            thickness=1 if stroke_width is None else stroke_width,
+        )
+    if route.task_type == "oriented-object-detection":
+        return draw_oriented_predictions(
+            image=payload_to_rgb(payload), predictions=response.predictions
         )
     raise LegacyHTTPError(
         501,
         f"Visualization is not supported for task type '{route.task_type}'.",
     )
+
+
+def _predictions_on_original_image(response: BaseModel) -> List[Any]:
+    if getattr(response, "mask_metadata", None) is None:
+        return response.predictions
+
+    projected = project_mask_grid_to_original(
+        response.model_dump(by_alias=True), rle_to_polygons=False
+    )
+    predictions = type(response).model_validate(projected).predictions
+
+    return predictions
 
 
 def class_colors(route: Route) -> Dict[str, str]:
@@ -121,6 +141,42 @@ def draw_detection_predictions(
     return encode_image_to_jpeg_bytes(image=image[:, :, ::-1])
 
 
+def draw_oriented_predictions(image: np.ndarray, predictions: List[Any]) -> bytes:
+    """Draw native oriented boxes and their fronts on an RGB image.
+
+    Args:
+        image: RGB image the predictions refer to.
+        predictions: Oriented predictions with ``obb`` and ``heading``.
+
+    Returns:
+        JPEG-encoded image with the rotated outlines drawn.
+    """
+    canvas = Image.fromarray(image)
+    draw = ImageDraw.Draw(canvas)
+    for prediction in predictions:
+        cx, cy, width, height, angle = prediction.obb
+        cos, sin = math.cos(angle), math.sin(angle)
+        corners = [
+            (cx + x * cos - y * sin, cy + x * sin + y * cos)
+            for x, y in (
+                (-width / 2, -height / 2),
+                (width / 2, -height / 2),
+                (width / 2, height / 2),
+                (-width / 2, height / 2),
+            )
+        ]
+        draw.line(corners + [corners[0]], fill=_OBB_OUTLINE_COLOR, width=2)
+        if prediction.heading:
+            front = (cx + cos * width / 2, cy + sin * width / 2)
+            draw.line([(cx, cy), front], fill=_OBB_HEADING_COLOR, width=3)
+
+    output = io.BytesIO()
+    canvas.save(output, format="JPEG")
+    encoded = output.getvalue()
+
+    return encoded
+
+
 def draw_bbox(
     image: np.ndarray, box: Any, color: Tuple[int, ...], thickness: int
 ) -> np.ndarray:
@@ -170,9 +226,7 @@ def draw_labels(image: np.ndarray, box: Any, color: Tuple[int, ...]) -> np.ndarr
         text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
     )
     button_size = (text_width + 20, text_height + 20)
-    button_img = np.full(
-        (button_size[1], button_size[0], 3), color[::-1], dtype=np.uint8
-    )
+    button_img = np.full((button_size[1], button_size[0], 3), color, dtype=np.uint8)
     cv2.putText(
         button_img,
         text,

@@ -279,6 +279,48 @@ def attempt_loading_image_from_string(
         ) from error
 
 
+_PAM_MAGIC = b"P7"
+_PAM_ALPHA_COLOR_FLAGS = frozenset(
+    (cv2.IMREAD_COLOR, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+)
+
+
+def _imdecode_without_uninitialised_alpha(
+    image_np: np.ndarray, cv_imread_flags: int
+) -> Optional[np.ndarray]:
+    """``cv2.imdecode`` that does not leak uninitialised memory for alpha PAM.
+
+    OpenCV's ``IMREAD_COLOR`` leaves part of the image uninitialised when a PAM
+    (NetPBM ``P7``) carries an alpha channel, so arbitrary process memory can
+    reach the decoded image. Such a PAM is read with ``IMREAD_UNCHANGED`` and
+    its alpha dropped, matching the pixels ``IMREAD_COLOR`` returns for the same
+    image without alpha. Every other input is decoded unchanged.
+    """
+    if (
+        cv_imread_flags in _PAM_ALPHA_COLOR_FLAGS
+        and image_np[:2].tobytes() == _PAM_MAGIC
+    ):
+        unchanged = cv2.imdecode(image_np, cv2.IMREAD_UNCHANGED)
+        if (
+            unchanged is not None
+            and unchanged.ndim == 3
+            and unchanged.shape[2] in (2, 4)
+        ):
+            if unchanged.shape[2] == 2:
+                samples = np.repeat(unchanged[:, :, :1], 3, axis=2)
+            else:
+                samples = unchanged[:, :, :3]
+            if samples.dtype == np.uint16:
+                samples = (samples >> 8).astype(np.uint8)
+            repaired = np.ascontiguousarray(samples)
+
+            return repaired
+
+    result = cv2.imdecode(image_np, cv_imread_flags)
+
+    return result
+
+
 def load_image_base64(
     value: Union[str, bytes], cv_imread_flags=cv2.IMREAD_COLOR
 ) -> np.ndarray:
@@ -313,7 +355,7 @@ def load_image_base64(
             public_message="Empty image payload.",
         )
     image_np = np.frombuffer(value, np.uint8)
-    result = cv2.imdecode(image_np, cv_imread_flags)
+    result = _imdecode_without_uninitialised_alpha(image_np, cv_imread_flags)
     if result is None:
         raise InputImageLoadError(
             message="Could not load valid image from base64 string.",
@@ -336,7 +378,7 @@ def load_image_from_buffer(
     """
     value.seek(0)
     image_np = np.frombuffer(value.read(), np.uint8)
-    result = cv2.imdecode(image_np, cv_imread_flags)
+    result = _imdecode_without_uninitialised_alpha(image_np, cv_imread_flags)
     if result is None:
         raise InputImageLoadError(
             message="Could not load valid image from buffer.",
@@ -605,7 +647,7 @@ def load_image_from_encoded_bytes(
         np.ndarray: The loaded image as a numpy array.
     """
     image_np = np.asarray(bytearray(value), dtype=np.uint8)
-    image = cv2.imdecode(image_np, cv_imread_flags)
+    image = _imdecode_without_uninitialised_alpha(image_np, cv_imread_flags)
     if image is None:
         raise InputImageLoadError(
             message=f"Could not decode bytes as image.",

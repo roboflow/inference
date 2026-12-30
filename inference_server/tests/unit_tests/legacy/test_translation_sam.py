@@ -15,6 +15,7 @@ from inference_server.legacy.entities import (
     Sam2SegmentationRequest,
     Sam3Prompt,
     Sam3SegmentationRequest,
+    SamEmbeddingRequest,
     SamSegmentationRequest,
 )
 from inference_server.legacy.errors import LegacyHTTPError
@@ -45,6 +46,11 @@ def test_embed_params_generate_namespaced_id_when_missing():
     assert len(params["image_hashes"]) == 1
     generated = params["image_hashes"][0]
     assert generated.startswith(f"{tenant_namespace('key')}:")
+
+
+def test_sam1_embed_without_image_id_leaves_the_cache_key_to_the_image_content():
+    req = SamEmbeddingRequest(image=IMG)
+    assert build_interactive_segmentation_params("embed", req, "key") == {}
 
 
 def test_embed_generated_id_round_trips_to_segment():
@@ -145,7 +151,7 @@ def test_sam1_mask_input_without_has_mask_input_is_passed_through():
     mask = np.zeros((256, 256), dtype=float).tolist()
     req = SamSegmentationRequest(image=IMG, mask_input=mask)
     params = build_interactive_segmentation_params("segment", req, None)
-    assert params["mask_input"] == [mask]
+    assert params["mask_input"] == mask
     assert "enforce_mask_input" not in params
 
 

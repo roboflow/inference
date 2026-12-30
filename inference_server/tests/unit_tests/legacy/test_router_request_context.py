@@ -53,7 +53,7 @@ class ProbeBackend:
         pass
 
 
-REQUEST_ID = "0123456789abcdef0123456789abcdef"
+REQUEST_ID = "0123456789ab4def8123456789abcdef"
 
 
 def test_lmm_model_call_sees_the_request_correlation_id(legacy_client, fake_stat):

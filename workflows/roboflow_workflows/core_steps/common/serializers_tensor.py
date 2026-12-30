@@ -21,6 +21,7 @@ from roboflow_workflows.core_steps.common.serializers import (
 )
 from roboflow_workflows.core_steps.common.serializers import (
     serialize_action_recognition_prediction_kind,
+    serialize_action_recognition_result_kind,
     serialize_timestamp,
 )
 from roboflow_workflows.execution_engine.constants import (
@@ -87,6 +88,7 @@ from roboflow_workflows.execution_engine.constants import (
 )
 from roboflow_workflows.execution_engine.entities.base import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
     WorkflowImageData,
 )
 
@@ -124,6 +126,13 @@ def serialise_sv_detections(
     despite the ``sv`` prefix it now consumes native tensor objects, not
     ``sv.Detections``.
     """
+    if (detections.image_metadata or {}).get("native_obb") or any(
+        (entry or {}).get("native_obb") for entry in (detections.bboxes_metadata or [])
+    ):
+        from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
+
+        return serialise_native_obb(detections)
+
     serialized_image_metadata, serialized_detections, _ = _serialise_sv_detections(
         detections=detections
     )
@@ -844,6 +853,8 @@ def serialize_wildcard_kind(value: Any) -> Any:
         # Without this the model reaches clients by field name, so the
         # timeline arrives as "class_name" where the kind declares "class".
         return serialize_action_recognition_prediction_kind(value=[value])[0]
+    if isinstance(value, ActionRecognitionResult):
+        return serialize_action_recognition_result_kind(value=value)
     if isinstance(value, datetime):
         return serialize_timestamp(timestamp=value)
     return value

@@ -4,8 +4,8 @@ run-name: 'Claude review PR #${{ github.event.pull_request.number || inputs.pr_n
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
+  issues: read # gate reads PR comments for the review-start marker
+  pull-requests: read # gate reads PR state and labels
 
 on:
   # Always use the default-branch definition. Forks are excluded before any job
@@ -148,12 +148,16 @@ jobs:
     if: needs.gate.outputs.should_review == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write # posts the review-start marker and consumes the re-review label
+      pull-requests: write # the review action publishes PR comments
     outputs:
       verdict: ${{ steps.claude.outputs.structured_output }}
 
     steps:
       - name: Checkout trusted base branch
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.gate.outputs.base_sha }}
           fetch-depth: 1
@@ -212,7 +216,7 @@ jobs:
       # Keep the agent's working directory and configuration on the trusted base.
       # PR source is data in a subdirectory, never a shell/action working directory.
       - name: Checkout PR source for static reading
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.gate.outputs.head_sha }}
           path: review-source
@@ -290,7 +294,7 @@ jobs:
     steps:
       # A fresh runner, trusted base code, and NO Slack credentials. The agent's
       # workspace and processes cannot affect this collector.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.gate.outputs.base_sha }}
           persist-credentials: false
@@ -314,7 +318,7 @@ jobs:
         run: '"$RUNNER_TEMP/maintainer-review/bin/python" .github/scripts/maintainer_review.py collect'
       - name: Publish handoff data
         if: steps.result.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: maintainer-review-result-${{ github.run_attempt }}
           path: ${{ runner.temp }}/result.json

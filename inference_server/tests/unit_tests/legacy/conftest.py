@@ -5,6 +5,8 @@ from typing import Optional
 
 import pytest
 
+from inference_model_manager.errors import ModelNotLoadedError
+
 
 class FakeGateway:
     """Minimal duck-surface gateway; records calls, returns canned predictions."""
@@ -85,6 +87,18 @@ class FakeGateway:
         return None
 
 
+class FailingUnloadGateway(FakeGateway):
+    """Gateway whose unload of the listed models fails after dropping them."""
+
+    def __init__(self, failing, **kwargs):
+        super().__init__(**kwargs)
+        self.failing = failing
+
+    async def unload(self, model_id):
+        result = await super().unload(model_id)
+        return ("error", 5) if model_id in self.failing else result
+
+
 class EvictedModelManager:
     def __init__(self, reload_error: Optional[BaseException] = None):
         self.reload_error = reload_error
@@ -119,7 +133,7 @@ class EvictedModelManager:
     async def process_async(self, key, **kwargs):
         self.process_calls += 1
         self.loaded.discard(key)
-        raise KeyError(key)
+        raise ModelNotLoadedError(f"Model '{key}' is not loaded")
 
 
 def route_paths(app) -> set[str]:
@@ -170,6 +184,7 @@ def fake_stat(monkeypatch):
         return meta
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return table
 
 
@@ -194,6 +209,7 @@ def key_gated_stat(monkeypatch):
         return SimpleNamespace(task_type=gate.task_type)
 
     monkeypatch.setattr(model_stat, "get_one_page_of_model_metadata", _metadata)
+    monkeypatch.setattr(model_stat, "_get_model_stat", _metadata)
     return gate
 
 

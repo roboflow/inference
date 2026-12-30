@@ -15,6 +15,7 @@ from typing import (
     TypeVar,
     Union,
 )
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -22,6 +23,7 @@ import torch
 from pydantic import BaseModel, ConfigDict, Field
 from roboflow_workflows.core_steps.models.roboflow.action_recognition.entities import (
     ActionRecognitionPrediction,
+    ActionRecognitionResult,
 )
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
@@ -280,6 +282,49 @@ class ImageParentMetadata:
     origin_coordinates: Optional[OriginCoordinatesSystem] = None
 
 
+def pixel_edges_transform(transform: np.ndarray) -> np.ndarray:
+    """Convert a pixel-index homography to the edge coordinates used by boxes.
+
+    Args:
+        transform: Matrix mapping pixel centers indexed from zero.
+
+    Returns:
+        A homography where the first pixel center is (0.5, 0.5).
+    """
+    shift = np.eye(3)
+    shift[:2, 2] = 0.5
+    inverse = np.eye(3)
+    inverse[:2, 2] = -0.5
+    edge_transform = shift @ transform @ inverse
+    return edge_transform
+
+
+def compose_perspective_transform(
+    transform: np.ndarray, *, previous: Optional[Tuple[float, ...]]
+) -> Tuple[float, ...]:
+    """Combine a new image transform with its existing perspective lineage.
+
+    Args:
+        transform: Matrix mapping the current coordinates to the new frame.
+        previous: Previous transform, recorded as nine row-major coefficients.
+
+    Returns:
+        Immutable coefficients for the composed projective transform.
+    """
+    if previous is not None:
+        transform = transform @ np.asarray(previous).reshape(3, 3)
+
+    coefficients = transform.ravel()
+    pivot = coefficients[-1]
+    if abs(pivot) < 1e-12:
+        pivot = coefficients[np.argmax(np.abs(coefficients))]
+
+    if pivot:
+        coefficients = coefficients / pivot
+
+    return tuple(coefficients.tolist())
+
+
 class WorkflowImageData:
     """Container hosting the image in one of several representations, materialised
     lazily on access.
@@ -290,6 +335,11 @@ class WorkflowImageData:
       * ``tensor_image``: CHW uint8 RGB on ``WORKFLOWS_IMAGE_TENSOR_DEVICE``;
         ``(1, H, W)`` for single-channel images. Single-channel data carries no
         BGR/RGB semantics, so it is never channel-reversed in either direction.
+
+    Geometry contract: a block that moves pixels must pass the composed
+    perspective_transform to copy_and_replace or explicitly set
+    source_projection_unavailable=True. A new canvas can have the same
+    dimensions as the original, so shape alone cannot establish alignment.
 
     Mutation contract: representations may be cached simultaneously (fan-out
     readers alternate between them for free) and are exposed as the raw mutable
@@ -316,6 +366,10 @@ class WorkflowImageData:
         numpy_image: Optional[np.ndarray] = None,
         video_metadata: Optional[VideoMetadata] = None,
         tensor_image: Optional[torch.Tensor] = None,
+        perspective_transform: Optional[Tuple[float, ...]] = None,
+        source_projection_unavailable: bool = False,
+        projection_root_dimensions: Optional[Tuple[int, int]] = None,
+        projected_crop: Optional[OriginCoordinatesSystem] = None,
     ):
         if (
             not base64_image
@@ -339,6 +393,14 @@ class WorkflowImageData:
             else None
         )
         self._video_metadata = video_metadata
+        self._unprojectable_frame_id = (
+            str(uuid4()) if source_projection_unavailable else None
+        )
+        self._projection_root_dimensions = projection_root_dimensions
+        self._projected_crop = projected_crop
+        self._perspective_transform = (
+            None if source_projection_unavailable else perspective_transform
+        )
         # Flipped by declare_*_image_mutated(): once an in-place mutation is
         # declared, the original base64/reference sources no longer describe
         # the pixels and must never be decoded again (see the guard in the
@@ -360,6 +422,9 @@ class WorkflowImageData:
         * numpy_image
         * tensor_image
         * video_metadata
+        * perspective_transform
+        * projection_root_dimensions
+        * source_projection_unavailable
 
         When more than one from ["numpy_image", "base64_image", "image_reference", "tensor_image"]
         args are given, they MUST be compliant.
@@ -391,7 +456,47 @@ class WorkflowImageData:
             workflow_root_ancestor_metadata = kwargs["workflow_root_ancestor_metadata"]
         if "video_metadata" in kwargs:
             video_metadata = kwargs["video_metadata"]
-        return cls(
+
+        inherit_frame = (
+            "perspective_transform" not in kwargs
+            and "source_projection_unavailable" not in kwargs
+        )
+        if inherit_frame:
+            shape = None
+            if kwargs.get("numpy_image") is not None:
+                shape = numpy_image.shape[:2]
+            elif kwargs.get("tensor_image") is not None:
+                shape = tuple(tensor_image.shape[-2:])
+
+            # Checking the grid must not fetch or decode an unread source.
+            origin_shape = None
+            if origin_image_data._numpy_image is not None:
+                origin_shape = origin_image_data._numpy_image.shape[:2]
+            elif origin_image_data._tensor_image is not None:
+                origin_shape = tuple(origin_image_data._tensor_image.shape[-2:])
+
+            if shape is not None and origin_shape is not None and shape != origin_shape:
+                kwargs["source_projection_unavailable"] = True
+                inherit_frame = False
+
+        projection = kwargs.get(
+            "perspective_transform", origin_image_data.perspective_transform
+        )
+        # Reading the lazy root property here would pin ordinary segmentation
+        # masks to the pre-resize canvas. Only projected detections need that size.
+        dimensions = origin_image_data._projection_root_dimensions
+        if "projection_root_dimensions" in kwargs:
+            # A replay can supply a mapping without knowing the original size.
+            dimensions = kwargs["projection_root_dimensions"]
+        elif projection is not None and origin_image_data.perspective_transform is None:
+            root = workflow_root_ancestor_metadata.origin_coordinates
+            dimensions = (
+                (root.origin_height, root.origin_width)
+                if root is not None
+                else origin_image_data._read_shape_without_materialization()
+            )
+
+        result = cls(
             parent_metadata=parent_metadata,
             workflow_root_ancestor_metadata=workflow_root_ancestor_metadata,
             image_reference=image_reference,
@@ -399,7 +504,23 @@ class WorkflowImageData:
             numpy_image=numpy_image,
             tensor_image=tensor_image,
             video_metadata=video_metadata,
+            perspective_transform=projection,
+            projection_root_dimensions=dimensions,
+            projected_crop=(
+                origin_image_data._projected_crop
+                if "perspective_transform" not in kwargs
+                and not kwargs.get("source_projection_unavailable", False)
+                else None
+            ),
+            source_projection_unavailable=kwargs.get(
+                "source_projection_unavailable",
+                origin_image_data.source_projection_unavailable,
+            ),
         )
+        if inherit_frame and origin_image_data.source_projection_unavailable:
+            result._unprojectable_frame_id = origin_image_data.unprojectable_frame_id
+
+        return result
 
     @classmethod
     def create_crop(
@@ -422,13 +543,14 @@ class WorkflowImageData:
         frame for crops of a fixed region, so blocks keeping per-video state see one
         video instead of a new one per frame.
         """
+        origin_height, origin_width = origin_image_data.get_height_and_width()
         parent_metadata = ImageParentMetadata(
             parent_id=crop_identifier,
             origin_coordinates=OriginCoordinatesSystem(
                 left_top_x=offset_x,
                 left_top_y=offset_y,
-                origin_width=origin_image_data.numpy_image.shape[1],
-                origin_height=origin_image_data.numpy_image.shape[0],
+                origin_width=origin_width,
+                origin_height=origin_height,
             ),
         )
         workflow_root_ancestor_coordinates = replace(
@@ -454,6 +576,12 @@ class WorkflowImageData:
             workflow_root_ancestor_metadata=workflow_root_ancestor_metadata,
             numpy_image=cropped_image,
             video_metadata=video_metadata,
+            projection_root_dimensions=origin_image_data._projection_root_dimensions,
+            projected_crop=origin_image_data._projected_crop_after(offset_x, offset_y),
+            perspective_transform=origin_image_data._perspective_transform_after_crop(
+                offset_x=offset_x, offset_y=offset_y
+            ),
+            source_projection_unavailable=origin_image_data.source_projection_unavailable,
         )
 
     @classmethod
@@ -504,7 +632,115 @@ class WorkflowImageData:
             workflow_root_ancestor_metadata=workflow_root_ancestor_metadata,
             tensor_image=cropped_tensor_image,
             video_metadata=video_metadata,
+            projection_root_dimensions=origin_image_data._projection_root_dimensions,
+            projected_crop=origin_image_data._projected_crop_after(offset_x, offset_y),
+            perspective_transform=origin_image_data._perspective_transform_after_crop(
+                offset_x=offset_x, offset_y=offset_y
+            ),
+            source_projection_unavailable=origin_image_data.source_projection_unavailable,
         )
+
+    @property
+    def perspective_transform(self) -> Optional[Tuple[float, ...]]:
+        """Return the immutable transform for this image's perspective frame."""
+        return self._perspective_transform
+
+    @property
+    def projection_root_dimensions(self) -> Optional[Tuple[int, int]]:
+        """Source height and width before the first projection."""
+        return self._projection_root_dimensions
+
+    @property
+    def projected_root_metadata(self) -> ImageParentMetadata:
+        """A warp starts a new pixel grid even when the source mapping is unavailable."""
+        root = self.workflow_root_ancestor_metadata
+        if (
+            self.perspective_transform is None
+            and not self.source_projection_unavailable
+        ):
+            return root
+        coordinates = self._projected_crop
+        if coordinates is None:
+            height, width = self._read_shape_without_materialization()
+            coordinates = OriginCoordinatesSystem(0, 0, width, height)
+        return replace(root, origin_coordinates=coordinates)
+
+    def _projected_crop_after(
+        self, offset_x: int, offset_y: int
+    ) -> Optional[OriginCoordinatesSystem]:
+        if (
+            self.perspective_transform is None
+            and not self.source_projection_unavailable
+        ):
+            return None
+        frame = self.projected_root_metadata.origin_coordinates
+        return replace(
+            frame,
+            left_top_x=frame.left_top_x + offset_x,
+            left_top_y=frame.left_top_y + offset_y,
+        )
+
+    @property
+    def source_projection_unavailable(self) -> bool:
+        """Report whether root input pixels can no longer be mapped projectively."""
+        return self._unprojectable_frame_id is not None
+
+    @property
+    def unprojectable_frame_id(self) -> Optional[str]:
+        """Identify this carrier's local frame when source projection is unavailable.
+
+        Returns:
+            An ephemeral identity shared by predictions from this carrier, or None.
+        """
+        return self._unprojectable_frame_id
+
+    def compose_source_transform(
+        self, transform: np.ndarray
+    ) -> Optional[Tuple[float, ...]]:
+        """Compose a known root-to-image mapping with a new image transform.
+
+        Args:
+            transform: Pixel-index matrix mapping this image to the new frame.
+
+        Returns:
+            Root-to-new-frame coefficients, or None if the mapping is unavailable.
+        """
+        if self.source_projection_unavailable:
+            return None
+
+        transform = pixel_edges_transform(transform)
+        previous = self.perspective_transform
+        if previous is None:
+            root = self._workflow_root_ancestor_metadata.origin_coordinates
+            if root is None:
+                return compose_perspective_transform(transform, previous=None)
+
+            previous = (
+                1.0,
+                0.0,
+                -root.left_top_x,
+                0.0,
+                1.0,
+                -root.left_top_y,
+                0.0,
+                0.0,
+                1.0,
+            )
+        return compose_perspective_transform(transform, previous=previous)
+
+    def _perspective_transform_after_crop(
+        self, *, offset_x: int, offset_y: int
+    ) -> Optional[Tuple[float, ...]]:
+        if self.perspective_transform is None:
+            return None
+
+        translation = np.array(
+            [[1.0, 0.0, -offset_x], [0.0, 1.0, -offset_y], [0.0, 0.0, 1.0]]
+        )
+        transform = compose_perspective_transform(
+            translation, previous=self.perspective_transform
+        )
+        return transform
 
     @property
     def parent_metadata(self) -> ImageParentMetadata:
@@ -536,6 +772,38 @@ class WorkflowImageData:
                 origin_coordinates=origin_coordinates,
             )
         return self._workflow_root_ancestor_metadata
+
+    def get_height_and_width(self) -> Tuple[int, int]:
+        """Read the image size without converting between representations.
+
+        Use this instead of ``numpy_image.shape`` when only the size is needed.
+        On an image held as a tensor, ``numpy_image`` copies every pixel to host
+        memory, and once more to reverse the channels, before it can answer.
+
+        The size is read from the numpy array when one is cached, otherwise from
+        the tensor when one is cached. An image that holds only its source (a
+        base64 string, a file or a URL) is decoded through ``numpy_image``, as a
+        ``numpy_image.shape`` read would do, so switching such a read to this
+        method never changes which representation the image ends up holding.
+        Tensor-native blocks that read ``tensor_image`` next use
+        ``_read_shape_without_materialization()`` instead, which decodes a
+        source-only image into the tensor under
+        ``ENABLE_TENSOR_DATA_REPRESENTATION``.
+
+        Returns:
+            Tuple of ``(height, width)`` in pixels, equal to
+            ``numpy_image.shape[:2]``.
+        """
+        if self._numpy_image is None and self._tensor_image is not None:
+            # tensor_image is CHW -> H=shape[1], W=shape[2]
+            height = int(self._tensor_image.shape[1])
+            width = int(self._tensor_image.shape[2])
+            return height, width
+
+        numpy_image = self.numpy_image
+        height, width = numpy_image.shape[0], numpy_image.shape[1]
+
+        return height, width
 
     def _read_shape_without_materialization(self) -> Tuple[int, int]:
         """Returns (height, width). Prefers whichever representation is already
@@ -573,9 +841,10 @@ class WorkflowImageData:
                     self._tensor_image.detach().squeeze(0).to("cpu").numpy().copy()
                 )
             else:
-                # CHW RGB -> HWC (permute on-device before host transfer) -> BGR
-                hwc_rgb = self._tensor_image.detach().permute(1, 2, 0).to("cpu").numpy()
-                self._numpy_image = hwc_rgb[:, :, ::-1].copy()
+                # CHW RGB -> HWC BGR
+                self._numpy_image = _chw_tensor_to_hwc_numpy_with_reversed_channels(
+                    self._tensor_image
+                )
             return self._numpy_image
         if self._base64_image:
             # Post-mutation this can only be a RE-DERIVED base64 (the declare
@@ -742,6 +1011,16 @@ class WorkflowImageData:
         ).decode("ascii")
         return self._base64_image
 
+    def has_video_metadata(self) -> bool:
+        """Whether the image carries video metadata supplied by its producer.
+
+        ``video_metadata`` never fails: for an image without metadata (a still image,
+        or a step output built without copying the origin's metadata) it synthesises
+        a placeholder with ``frame_number=0`` and ``fps=30``. Blocks that derive time
+        from video metadata use this check to tell the placeholder from a real frame.
+        """
+        return self._video_metadata is not None
+
     @property
     def video_metadata(self) -> VideoMetadata:
         if self._video_metadata is not None:
@@ -766,3 +1045,51 @@ class WorkflowImageData:
         if self._base64_image:
             return {"type": "base64", "value": self.base64_image}
         return {"type": "numpy_object", "value": self.numpy_image}
+
+
+def _chw_tensor_to_hwc_numpy_with_reversed_channels(
+    chw_tensor: torch.Tensor,
+) -> np.ndarray:
+    """Copy a CHW tensor to host memory as an HWC array with the channels reversed.
+
+    This is the CHW RGB -> HWC BGR step behind ``WorkflowImageData.numpy_image``.
+    The tensor is copied to host memory as it is, plane after plane, and OpenCV
+    then interleaves the planes in reversed order. Letting numpy do that last
+    step (``hwc[:, :, ::-1].copy()`` on the permuted array) gives the same bytes
+    but walks the image three bytes at a time, which is many times slower.
+
+    Args:
+        chw_tensor: Image tensor in ``(C, H, W)`` layout with more than one
+            channel, on any device.
+
+    Returns:
+        A new C-contiguous, writeable ``(H, W, C)`` array that owns its memory
+        and holds the channels of ``chw_tensor`` in reversed order. It never
+        shares memory with the tensor, also when the tensor lives on the CPU.
+    """
+    is_ordinary_image = (
+        chw_tensor.dim() == 3
+        and chw_tensor.dtype == torch.uint8
+        and 2 <= int(chw_tensor.shape[0]) <= 4
+        and chw_tensor.numel() > 0
+    )
+    if not is_ordinary_image:
+        # Shapes and types OpenCV may not interleave keep the generic numpy
+        # route, so they behave exactly as they always did.
+        hwc = chw_tensor.detach().permute(1, 2, 0).to("cpu").numpy()
+        reversed_hwc = hwc[:, :, ::-1].copy()
+
+        return reversed_hwc
+
+    # For a CPU tensor this array is a view of the tensor's own memory - it is
+    # only read below; `cv2.merge` writes into a new array.
+    chw = chw_tensor.detach().to("cpu").numpy()
+    # A plane of a strided tensor (a crop or a permuted view) is not contiguous;
+    # for an ordinary tensor `np.ascontiguousarray` returns the plane untouched.
+    reversed_planes = [
+        np.ascontiguousarray(chw[channel_index])
+        for channel_index in range(chw.shape[0] - 1, -1, -1)
+    ]
+    reversed_hwc = cv2.merge(reversed_planes)
+
+    return reversed_hwc
