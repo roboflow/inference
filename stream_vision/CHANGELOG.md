@@ -4,6 +4,8 @@ This is the canonical changelog for the `streamvision` package.
 
 ## Unreleased
 
+## `0.2.5`
+
 ### Fixed
 
 - The video track of a WebRTC session shows single-channel images, such as the output of
