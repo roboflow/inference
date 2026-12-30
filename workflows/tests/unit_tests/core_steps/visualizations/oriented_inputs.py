@@ -25,7 +25,6 @@ import pycocotools.mask as mask_utils
 import supervision as sv
 from pydantic_core import PydanticUndefined
 from roboflow_workflows.core_steps.common.oriented import (
-    assert_native_invariants,
     native_obb_from_inference,
     native_obb_to_tensor,
     serialise_native_obb,
@@ -49,6 +48,8 @@ from roboflow_workflows.execution_engine.entities.types import (
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
+
+from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 HEIGHT, WIDTH = 300, 400
