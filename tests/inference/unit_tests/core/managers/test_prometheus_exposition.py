@@ -22,7 +22,8 @@ APP_SCRIPT = """
 import json
 import sys
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
+from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 
 import inference.core.managers.sam3_metrics  # registers a counter at import
@@ -49,7 +50,19 @@ def healthz():
     return {"status": "ok"}
 
 
+# As in the server: the builder is an included router, and the landing page is
+# mounted at "/" after every route, so it serves the paths no route claims.
+builder_router = APIRouter()
+
+
+@builder_router.get("/edit/{workflow_id}")
+def edit_workflow(workflow_id: str):
+    return {"workflow_id": workflow_id}
+
+
+app.include_router(builder_router, prefix="/build")
 InferenceInstrumentator(app, model_manager=_NoModels(), endpoint="/metrics")
+app.mount("/", PlainTextResponse("landing page"), name="root")
 
 with TestClient(app) as client:
     for path in requests_to_send:
@@ -119,6 +132,23 @@ def test_single_process_exposes_new_counter_with_route_templates() -> None:
     counts = _requests_by_handler(exposition, "inference_http_requests_total")
 
     assert counts == {"/items/{item_id}": 2.0, "none": 1.0}
+
+
+def test_included_router_is_counted_by_route_template() -> None:
+    exposition = _run_app(["/build/edit/abc", "/build/edit/def"], scrape=True)
+
+    counts = _requests_by_handler(exposition, "inference_http_requests_total")
+
+    assert counts == {"/build/edit/{workflow_id}": 2.0}
+
+
+def test_requests_served_by_the_landing_page_are_grouped_under_none() -> None:
+    # /readiness has no route here. A probe is not counted even then.
+    exposition = _run_app(["/", "/not-a-route", "/readiness"], scrape=True)
+
+    counts = _requests_by_handler(exposition, "inference_http_requests_total")
+
+    assert counts == {"none": 2.0}
 
 
 def test_single_process_keeps_previous_names_and_process_metrics() -> None:
