@@ -16,7 +16,6 @@ from roboflow_workflows.core_steps.common.oriented import (
     native_corners,
     serialise_native_obb,
 )
-from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.core_steps._oriented_tracking_helpers import (
@@ -51,8 +50,37 @@ PREVIOUS, CURRENT = (
 )
 OUTPUT = "tracked_detections"
 QUICK_LOCK = {"min_votes": 2, "lead_margin": 1, "vote_confidence": 0.5}
+FORKLIFT = dict(class_id=0, class_name="forklift", detection_id="forklift-0")
 TRUCK = dict(class_id=2, class_name="truck", detection_id="truck-0")
 PALLET = dict(class_id=1, class_name="pallet", detection_id="pallet-0")
+# "forklift" and "truck" have a front, "pallet" has none (see CLASS_HEADING).
+SECOND_BOX = dict(cx=90.0, cy=60.0, width=60.0, height=30.0)
+TRACKER_AND_LOCK_WORKFLOW = {
+    "version": "1.0",
+    "inputs": ORIENTED_WORKFLOW_INPUTS,
+    "steps": [
+        {
+            "type": "roboflow_core/trackers_bytetrack@v2",
+            "name": "tracker",
+            "image": "$inputs.image",
+            "detections": "$inputs.predictions",
+        },
+        {
+            "type": "roboflow_core/track_class_lock@v2",
+            "name": "lock",
+            "image": "$inputs.image",
+            "detections": "$steps.tracker.tracked_detections",
+            **QUICK_LOCK,
+        },
+    ],
+    "outputs": [
+        {
+            "type": "JsonField",
+            "name": "result",
+            "selector": "$steps.lock.tracked_detections",
+        }
+    ],
+}
 
 
 def _lock(path: str, frames: list, **parameters) -> list:
@@ -79,6 +107,33 @@ def _names(output) -> list:
 
 def _locked(output) -> list:
     return [bool(value) for value in rows_of(output, "class_locked")]
+
+
+def _votes(instance) -> dict:
+    """Read the voting state of every track of the video, without the last box."""
+    return {
+        tracker_id: {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in state.items()
+            if key != "last_xyxy"
+        }
+        for tracker_id, state in instance._per_video_state["video"]["tracks"].items()
+    }
+
+
+def _workflow_results(payloads: list) -> tuple:
+    """Run the tracker and the lock over the frames: (Workflow JSON, carriers)."""
+    serialized, carriers = [], []
+    for serialize, results in ((True, serialized), (False, carriers)):
+        engine = ExecutionEngine.init(workflow_definition=TRACKER_AND_LOCK_WORKFLOW)
+        try:
+            for payload in payloads:
+                results.append(
+                    run_workflow(engine, payload, serialize=serialize)["result"]
+                )
+        finally:
+            engine.close()
+    return serialized, carriers
 
 
 def _upright_frames(kind: str) -> list:
@@ -204,28 +259,225 @@ def test_class_lock_v2_writes_the_locked_class_into_the_tilted_box() -> None:
         }
 
 
-def test_class_lock_v2_raises_when_the_locked_class_and_the_row_disagree_on_a_front() -> (
+@pytest.mark.parametrize(
+    "locked_row, detected_row", [(FORKLIFT, PALLET), (PALLET, FORKLIFT)]
+)
+def test_class_lock_v2_keeps_the_detected_row_when_the_locked_class_and_the_row_disagree_on_a_front(
+    locked_row: dict, detected_row: dict
+) -> None:
+    # Track 7 is locked on a class by two votes at 0.9. Then the detector names
+    # the other class at 0.6: one of the two classes has a front, the other has
+    # none, and the row keeps its own flag.
+    locked_name, detected_name = locked_row["class_name"], detected_row["class_name"]
+    instance = block(CURRENT)
+    locking = oriented(oriented_row(**locked_row), tracker_ids=[7])
+    detected = oriented(oriented_row(confidence=0.6, **detected_row), tracker_ids=[7])
+    for frame in range(2):
+        run(instance, image=image(frame), detections=locking, **QUICK_LOCK)
+    untouched = deepcopy(detected)
+
+    output = run(instance, image=image(2), detections=detected, **QUICK_LOCK)[OUTPUT]
+
+    assert differences(detected, untouched) == []
+    assert_native_invariants(output)
+    # The row is the row of the detector, not marked as locked.
+    assert (_names(output), _locked(output)) == ([detected_name], [False])
+    assert numbers_of(output, "class_id") == [detected_row["class_id"]]
+    assert numbers_of(output, "confidence") == pytest.approx([0.6])
+    assert [bool(value) for value in rows_of(output, "heading")] == [
+        CLASS_HEADING[detected_name]
+    ]
+    assert [str(value) for value in rows_of(output, "detection_id")] == [
+        detected_row["detection_id"]
+    ]
+    np.testing.assert_allclose(native_corners(output), [TILTED_CORNERS], atol=1e-6)
+    assert tracker_ids_of(output) == [7]
+    assert header_of(output)["class_heading"] == CLASS_HEADING
+    # It is, value for value, what a block without a lock returns for the frame.
+    unlocked = run(block(CURRENT), image=image(2), detections=detected, **QUICK_LOCK)
+    assert differences(output, unlocked[OUTPUT]) == []
+    # The votes are those of any frame that contradicts the lock: the lock
+    # holds, and the detected class starts a streak of one frame at 0.6.
+    state = _votes(instance)[7]
+    assert state["locked"] == locked_name
+    assert (state["votes"], state["conf_sum"]) == (
+        {locked_name: 2},
+        {locked_name: pytest.approx(1.8)},
+    )
+    assert (state["challenger"], state["streak"]) == (detected_name, 1)
+    assert state["streak_conf"] == pytest.approx(0.6)
+    assert state["class_ids"] == {
+        locked_name: locked_row["class_id"],
+        detected_name: detected_row["class_id"],
+    }
+
+    # The lock is still in force on the next frame.
+    output = run(instance, image=image(3), detections=locking, **QUICK_LOCK)[OUTPUT]
+    assert_native_invariants(output)
+    assert (_names(output), _locked(output)) == ([locked_name], [True])
+    assert numbers_of(output, "class_id") == [locked_row["class_id"]]
+    assert numbers_of(output, "confidence") == pytest.approx([0.9])
+
+
+def test_class_lock_v2_renames_the_other_rows_of_a_frame_with_a_kept_row() -> None:
+    # Tracks 7 and 8 are locked on "forklift". Then track 7 is detected as
+    # "pallet" (no front) and track 8 as "truck" (a front, as "forklift").
+    instance = block(CURRENT)
+    locking = oriented(
+        oriented_row(),
+        oriented_row(**SECOND_BOX, **dict(FORKLIFT, detection_id="forklift-1")),
+        tracker_ids=[7, 8],
+    )
+    for frame in range(2):
+        run(instance, image=image(frame), detections=locking, **QUICK_LOCK)
+    detected = oriented(
+        oriented_row(confidence=0.6, **PALLET),
+        oriented_row(confidence=0.7, **SECOND_BOX, **TRUCK),
+        tracker_ids=[7, 8],
+    )
+
+    output = run(instance, image=image(2), detections=detected, **QUICK_LOCK)[OUTPUT]
+
+    assert_native_invariants(output)
+    # Row 0 is the row of the detector. Row 1 gets the locked class, its class
+    # id and the mean of the two counted votes.
+    assert (_names(output), _locked(output)) == (["pallet", "forklift"], [False, True])
+    assert numbers_of(output, "class_id") == [1, 0]
+    assert numbers_of(output, "confidence") == pytest.approx([0.6, 0.9])
+    assert [bool(value) for value in rows_of(output, "heading")] == [False, True]
+    assert [str(value) for value in rows_of(output, "detection_id")] == [
+        "pallet-0",
+        "truck-0",
+    ]
+    np.testing.assert_allclose(
+        native_corners(output), native_corners(detected), atol=1e-9
+    )
+    assert tracker_ids_of(output) == [7, 8]
+    # Only row 1 was renamed, away from "truck": that entry is gone.
+    assert header_of(output)["class_heading"] == {"forklift": True, "pallet": False}
+    assert {key: state["locked"] for key, state in _votes(instance).items()} == {
+        7: "forklift",
+        8: "forklift",
+    }
+
+
+def test_class_lock_v2_follows_the_class_table_when_another_row_leaves_the_locked_class() -> (
     None
 ):
-    # "forklift" has a front, "pallet" has none. A row detected as "pallet"
-    # keeps its own flag (no front), so it cannot be named "forklift".
+    # Track 7 is locked on "truck", track 8 on "forklift". Then track 7 is
+    # detected as "forklift" and track 8 as "pallet" (no front).
     instance = block(CURRENT)
-    forklift = oriented(oriented_row(), tracker_ids=[7])
+    locking = oriented(
+        oriented_row(**TRUCK),
+        oriented_row(**SECOND_BOX, **dict(FORKLIFT, detection_id="forklift-1")),
+        tracker_ids=[7, 8],
+    )
     for frame in range(2):
-        run(instance, image=image(frame), detections=forklift, **QUICK_LOCK)
+        run(instance, image=image(frame), detections=locking, **QUICK_LOCK)
+    detected = oriented(
+        oriented_row(confidence=0.6),
+        oriented_row(confidence=0.7, **SECOND_BOX, **PALLET),
+        tracker_ids=[7, 8],
+    )
 
-    with pytest.raises(RuntimeInputError, match="Cannot assign class 'forklift'"):
-        run(
-            instance,
-            image=image(2),
-            detections=oriented(oriented_row(**PALLET), tracker_ids=[7]),
-            **QUICK_LOCK,
-        )
+    output = run(instance, image=image(2), detections=detected, **QUICK_LOCK)[OUTPUT]
 
-    # The lock is still in place on the next frame.
-    output = run(instance, image=image(3), detections=forklift, **QUICK_LOCK)[OUTPUT]
     assert_native_invariants(output)
-    assert (_names(output), _locked(output)) == (["forklift"], [True])
+    # Row 0 becomes a "truck", so no row is a "forklift" any more. The class
+    # table of the frame still says that "forklift" has a front: row 1 has
+    # none and keeps its detected class.
+    assert (_names(output), _locked(output)) == (["truck", "pallet"], [True, False])
+    assert numbers_of(output, "class_id") == [2, 1]
+    assert numbers_of(output, "confidence") == pytest.approx([0.9, 0.7])
+    assert [bool(value) for value in rows_of(output, "heading")] == [True, False]
+    assert header_of(output)["class_heading"] == {"pallet": False, "truck": True}
+
+
+def test_class_lock_v2_takes_the_front_of_a_class_outside_the_class_table_from_its_first_row() -> (
+    None
+):
+    # Tracks 7 and 8 are locked on "forklift". The class table of the next
+    # frame does not list "forklift"; track 7 is detected as "pallet" (no
+    # front) and track 8 as "truck" (a front).
+    instance = block(CURRENT)
+    locking = oriented(
+        oriented_row(),
+        oriented_row(**SECOND_BOX, **dict(FORKLIFT, detection_id="forklift-1")),
+        tracker_ids=[7, 8],
+    )
+    for frame in range(2):
+        run(instance, image=image(frame), detections=locking, **QUICK_LOCK)
+    detected = oriented(
+        oriented_row(confidence=0.6, **PALLET),
+        oriented_row(confidence=0.7, **SECOND_BOX, **TRUCK),
+        tracker_ids=[7, 8],
+        class_heading={"pallet": False, "truck": True},
+    )
+
+    output = run(instance, image=image(2), detections=detected, **QUICK_LOCK)[OUTPUT]
+
+    assert_native_invariants(output)
+    # Row 0 is renamed and "forklift" enters the class table without a front.
+    # Row 1 has a front, so it keeps its detected class.
+    assert (_names(output), _locked(output)) == (["forklift", "truck"], [True, False])
+    assert numbers_of(output, "class_id") == [0, 2]
+    assert numbers_of(output, "confidence") == pytest.approx([0.9, 0.7])
+    assert [bool(value) for value in rows_of(output, "heading")] == [False, True]
+    assert header_of(output)["class_heading"] == {"forklift": False, "truck": True}
+
+
+def test_class_lock_v2_counts_votes_for_kept_rows_as_for_upright_rows() -> None:
+    # One track, the same classes and confidences as an oriented and as an
+    # upright prediction. "forklift" locks after two frames; "pallet" then
+    # holds for three frames and takes the lock (switch_after=3); the last
+    # frame says "forklift" again. The oriented rows of frames 2, 3 and 5
+    # disagree with the locked class on a front.
+    names = ["forklift"] * 2 + ["pallet"] * 3 + ["forklift"]
+    confidences = [0.75, 0.875, 0.625, 0.75, 0.5, 0.875]
+    rows = {"forklift": FORKLIFT, "pallet": PALLET}
+    parameters = dict(QUICK_LOCK, switch_after=3)
+    instance, twin = block(CURRENT), block(CURRENT)
+
+    outputs = []
+    for frame, (name, confidence) in enumerate(zip(names, confidences)):
+        outputs.append(
+            run(
+                instance,
+                image=image(frame),
+                detections=oriented(
+                    oriented_row(confidence=confidence, **rows[name]),
+                    tracker_ids=[7],
+                ),
+                **parameters,
+            )[OUTPUT]
+        )
+        run(
+            twin,
+            image=image(frame),
+            detections=upright(
+                [TILTED_BOUNDS.tolist()],
+                class_names=[name],
+                confidence=[confidence],
+                tracker_ids=[7],
+            ),
+            **parameters,
+        )
+        assert_native_invariants(outputs[-1])
+        assert _votes(instance) == _votes(twin)
+
+    assert [_names(output)[0] for output in outputs] == names
+    assert [_locked(output)[0] for output in outputs] == [
+        False,
+        True,
+        False,
+        False,
+        True,
+        False,
+    ]
+    # Frame 4: the lock moved to "pallet"; the confidence is the mean of the
+    # three votes of the streak, (0.625 + 0.75 + 0.5) / 3.
+    assert numbers_of(outputs[4], "confidence") == pytest.approx([0.625])
+    assert _votes(instance)[7]["locked"] == "pallet"
 
 
 def test_class_lock_v2_switches_the_lock_of_an_oriented_track() -> None:
@@ -424,3 +676,35 @@ def test_class_lock_v2_in_a_workflow_with_oriented_input() -> None:
     assert serialized[3]["class_heading"] == {"forklift": True, "pallet": False}
     assert serialized[4]["predictions"] == []
     assert serialized[4]["class_heading"] == CLASS_HEADING
+
+
+def test_class_lock_v2_in_a_workflow_keeps_a_row_that_disagrees_with_the_lock_on_a_front() -> (
+    None
+):
+    # Three frames of "forklift" (a front) lock the class; then the detector
+    # says "pallet" (no front) once at 0.6, and "forklift" again.
+    payloads = (
+        [oriented_response(oriented_row())] * 3
+        + [oriented_response(oriented_row(confidence=0.6, **PALLET))]
+        + [oriented_response(oriented_row())]
+    )
+
+    serialized, carriers = _workflow_results(payloads)
+
+    for carrier in carriers:
+        assert_native_invariants(carrier)
+    # Frame 3: the row of the detector, on the track that holds the lock.
+    assert (_names(carriers[3]), _locked(carriers[3])) == (["pallet"], [False])
+    assert tracker_ids_of(carriers[3]) == tracker_ids_of(carriers[2])
+    row = serialized[3]["predictions"][0]
+    assert (row["class"], row["class_id"], row["heading"]) == ("pallet", 1, False)
+    assert row["obb"] == pytest.approx([200.0, 150.0, 120.0, 40.0, np.pi / 6])
+    assert row["confidence"] == pytest.approx(0.6)
+    assert row["detection_id"] == "pallet-0"
+    assert serialized[3]["class_heading"] == CLASS_HEADING
+    # Frame 4: the lock is in force.
+    assert (_names(carriers[4]), _locked(carriers[4])) == (["forklift"], [True])
+    assert tracker_ids_of(carriers[4]) == tracker_ids_of(carriers[2])
+    row = serialized[4]["predictions"][0]
+    assert (row["class"], row["class_id"], row["heading"]) == ("forklift", 0, True)
+    assert row["confidence"] == pytest.approx(0.9)

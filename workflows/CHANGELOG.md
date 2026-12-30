@@ -38,9 +38,11 @@ for contributor and maintainer responsibilities.
     frame is returned without smoothing.
   - `roboflow_core/track_class_lock@v2` writes the locked class into an
     oriented detection and rebuilds the class table (`class_heading`). The
-    detection keeps its own `heading`. When the locked class and the detected
-    class disagree on having a front, the step fails with an input error:
-    a class has a front for all of its detections or for none.
+    detection keeps its own `heading`. A class has a front for all of its
+    detections or for none. When the class table says that the locked class
+    has a front and the detection has none, or the reverse, the detection is
+    returned as it came in on that frame, with `class_locked` set to False.
+    Votes and the lock are not affected.
   The Workflow JSON of tracked oriented detections states the tracker id in
   `tracker_id`, as for other detections (see "Changed" below).
 

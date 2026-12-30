@@ -17,7 +17,9 @@ survive. Instance-segmentation masks are carried through unchanged.
 Oriented detections arrive as a native ``Detections`` whose corners, ``heading``
 and ``class_name`` live in ``bboxes_metadata``. Their class names are read from
 the per-row ``class_name`` and the locked classes are written back through
-``relabel_native`` (see ``_repack_oriented``).
+``relabel_native`` (see ``_repack_oriented``). A row whose locked class
+disagrees with its ``heading`` keeps its detected class (see
+``_rows_keeping_detected_class``).
 
 This file is self-contained: the manifest and the state-machine helpers are
 defined here and not imported from the NumPy sibling.
@@ -150,8 +152,13 @@ locked class is written into an oriented detection, the detection keeps its box 
 its own front: a box that has a front keeps it, a box without a front stays without
 one. The class table of the prediction, which says for every class whether it has a
 front, is rebuilt from the detections. A class either has a front for all of its
-detections or for none, so the block raises an error when the locked class and the
-detected class disagree on having a front. Re-attachment (reattach_iou) compares the
+detections or for none. When the class table says that the locked class has a front
+and the detection has none, or the reverse, the locked class is not written into
+that detection on that frame: the detection is returned as it came in, with
+`class_locked` set to False. Votes and the lock are not affected, and the other
+detections of the frame get their locked class as usual. A locked class that the
+class table of the frame does not list takes the value of the first detection of
+the frame that is given that class. Re-attachment (reattach_iou) compares the
 upright bounds of oriented boxes.
 
 ## Requirements
@@ -549,6 +556,49 @@ def _oriented_class_names(detections: Detections) -> np.ndarray:
     return np.array(names, dtype=object)
 
 
+def _rows_keeping_detected_class(
+    detected_names: List[str],
+    locked_names: List[str],
+    headings: List[bool],
+    class_heading: dict,
+) -> List[int]:
+    """Rows of an oriented frame that must not get their locked class.
+
+    A class has a front for all of its rows or for none, and a row keeps its
+    own ``heading`` when it is renamed. A row is listed here when its locked
+    class differs from its detected class and ``heading`` of the row differs
+    from the value of the locked class. That value is, in this order:
+
+    1. the entry of the class in ``class_heading``, the class table of the
+       frame;
+    2. for a class that the table does not list: ``heading`` of the first row
+       that came in with that class;
+    3. otherwise: ``heading`` of the first row, in row order, that the lock
+       gives that class. That row is renamed and the class enters the class
+       table with its value.
+
+    Args:
+        detected_names: Class name of every row as it came in.
+        locked_names: Class name of every row after the lock was applied.
+        headings: ``heading`` of every row.
+        class_heading: The class table of the frame.
+
+    Returns:
+        Row indices, in row order.
+    """
+    has_front = {name: bool(value) for name, value in class_heading.items()}
+    for name, heading in zip(detected_names, headings):
+        has_front.setdefault(name, bool(heading))
+    return [
+        index
+        for index, (detected, locked, heading) in enumerate(
+            zip(detected_names, locked_names, headings)
+        )
+        if locked != detected
+        and has_front.setdefault(locked, bool(heading)) != bool(heading)
+    ]
+
+
 def _repack_oriented(
     detections: Detections,
     class_names: np.ndarray,
@@ -562,9 +612,32 @@ def _repack_oriented(
     An oriented prediction also states, per class, whether it has a front, so
     the new classes go through ``relabel_native``: every row keeps its corners
     and its own ``heading``, the per-row ``class_name``, the ``class_heading``
-    table and the ``class_names`` map are rebuilt, the per-box host mirror is
-    dropped, and a class that would stand for rows with and without a front
-    raises ``RuntimeInputError``."""
+    table and the ``class_names`` map are rebuilt, and the per-box host mirror
+    is dropped. ``relabel_native`` raises when a class would stand for rows
+    with and without a front, so a row whose locked class disagrees with its
+    ``heading`` is first set back to what came in and leaves the block as the
+    row of a track without a lock. The voting state is not touched: the lock
+    stays in force."""
+    entries = detections.bboxes_metadata or []
+    class_heading = (detections.image_metadata or {}).get("class_heading")
+    if isinstance(class_heading, dict) and all(
+        "heading" in (entry or {}) for entry in entries
+    ):
+        detected_names = _oriented_class_names(detections)
+        kept_rows = _rows_keeping_detected_class(
+            detected_names=[str(name) for name in detected_names],
+            locked_names=[str(name) for name in class_names],
+            headings=[entry["heading"] for entry in entries],
+            class_heading=class_heading,
+        )
+        if kept_rows:
+            detected_class_id = detections.class_id.detach().to("cpu").numpy()
+            detected_confidence = detections.confidence.detach().to("cpu").numpy()
+            for i in kept_rows:
+                class_names[i] = detected_names[i]
+                class_id[i] = detected_class_id[i]
+                confidence[i] = detected_confidence[i]
+                locked_flags[i] = False
     result = relabel_native(
         detections,
         [str(name) for name in class_names],
