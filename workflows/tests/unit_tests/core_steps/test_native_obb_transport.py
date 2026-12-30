@@ -1,22 +1,36 @@
+import importlib
 import json
 import math
 from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import numpy as np
 import pytest
 import supervision as sv
+import torch
+from pydantic import ValidationError
+from roboflow_workflows import environment
+from roboflow_workflows.core_steps.common import serializers, serializers_tensor
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     SOURCE_DETECTION_ID_KEY,
+    _native_obb_to_sv,
     annotate_native_obb,
+    deserialize_native_obb,
     native_corners,
     native_obb_from_inference,
     native_obb_to_sv,
     native_obb_to_tensor,
     replace_native_corners,
     serialise_native_obb,
+)
+from roboflow_workflows.core_steps.common.oriented_entities import (
+    OrientedObjectDetectionPrediction,
+    OrientedQuadrilateralPrediction,
+    OrientedWorkflowInferenceResponse,
+    OrientedWorkflowRectanglePrediction,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import grow_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
@@ -27,6 +41,21 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
     scale_sv_detections,
     sv_detections_to_root_coordinates,
+)
+from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
+    decode_oriented_detections,
+)
+from roboflow_workflows.core_steps.fusion.detections_consensus import (
+    v1 as detections_consensus_v1,
+)
+from roboflow_workflows.core_steps.fusion.detections_stitch import (
+    v1 as detections_stitch_v1,
+)
+from roboflow_workflows.core_steps.models.roboflow.object_detection import (
+    v1 as object_detection_v1,
+)
+from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
+    v1 as oriented_object_detection_v1,
 )
 from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
     v1 as custom_metadata_v1,
@@ -46,10 +75,32 @@ from roboflow_workflows.core_steps.transformations.detections_combine import (
 from roboflow_workflows.core_steps.transformations.detections_combine import (
     v1_tensor as detections_combine_v1_tensor,
 )
+from roboflow_workflows.core_steps.transformations.detections_filter import (
+    v1 as detections_filter_v1,
+)
+from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+    v1 as dynamic_crop_v1,
+)
+from roboflow_workflows.core_steps.transformations.dynamic_crop import (
+    v1_tensor as dynamic_crop_v1_tensor,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction import (
+    v1 as perspective_correction_v1,
+)
+from roboflow_workflows.core_steps.transformations.perspective_correction import (
+    v1_tensor as perspective_correction_v1_tensor,
+)
+from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError, WorkflowError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
-from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.execution_engine.entities.base import (
+    Batch,
+    ImageParentMetadata,
+    WorkflowImageData,
+)
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
 
+from inference_models.models.base.object_detection import Detections
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 
@@ -2324,16 +2375,6 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
     does not call the changed converter; its behaviour is unchanged and is not
     pinned here.
     """
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
-    from roboflow_workflows.core_steps.models.roboflow.object_detection import v1
-    from roboflow_workflows.errors import RuntimeInputError, WorkflowError
-    from roboflow_workflows.execution_engine.entities.base import (
-        Batch,
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
 
     payload = response()
     if empty:
@@ -2344,7 +2385,7 @@ def test_object_detection_block_reports_an_oriented_model_as_input_error(empty):
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
     )
-    block = v1.RoboflowObjectDetectionModelBlockV1(
+    block = object_detection_v1.RoboflowObjectDetectionModelBlockV1(
         model_manager=model_manager,
         api_key="key",
         step_execution_mode=StepExecutionMode.LOCAL,
@@ -2408,11 +2449,6 @@ LINEAGE = {
 
 
 def _workflow_image(parent_id="image"):
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
-
     return WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id=parent_id),
         numpy_image=np.zeros((79, 101, 3), dtype=np.uint8),
@@ -2421,9 +2457,6 @@ def _workflow_image(parent_id="image"):
 
 def _model_prediction(*, rows=slice(None), inference_id="inference-1"):
     """Build what the Oriented Object Detection Model block builds, as NumPy."""
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
-    )
 
     payload = {**response(), "inference_id": inference_id}
     payload["predictions"] = payload["predictions"][rows]
@@ -2480,16 +2513,13 @@ def _row_values(carrier, key):
 
 
 def _is_fresh_id(value):
-    from uuid import UUID
-
     return str(UUID(value)) == value
 
 
 def _stitch(first, second):
     """Run Detections Stitch v1, which calls ``sv.Detections.merge`` on its inputs."""
-    from roboflow_workflows.core_steps.fusion.detections_stitch import v1 as stitch
 
-    return stitch.DetectionsStitchBlockV1().run(
+    return detections_stitch_v1.DetectionsStitchBlockV1().run(
         reference_image=_workflow_image(),
         predictions=[first, second],
         overlap_filtering_strategy="none",
@@ -2499,11 +2529,8 @@ def _stitch(first, second):
 
 def _consensus(first, second):
     """Run Detections Consensus v1, which merges the detections that agree."""
-    from roboflow_workflows.core_steps.fusion.detections_consensus import (
-        v1 as consensus,
-    )
 
-    [agreed] = consensus.DetectionsConsensusBlockV1().run(
+    [agreed] = detections_consensus_v1.DetectionsConsensusBlockV1().run(
         predictions_batches=[[first], [second]],
         required_votes=2,
         class_aware=True,
@@ -2511,10 +2538,10 @@ def _consensus(first, second):
         confidence=0.0,
         classes_to_consider=None,
         required_objects=None,
-        presence_confidence_aggregation=consensus.AggregationMode.MAX,
-        detections_merge_confidence_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_coordinates_aggregation=consensus.AggregationMode.AVERAGE,
-        detections_merge_mask_aggregation=consensus.MaskAggregationMode.UNION,
+        presence_confidence_aggregation=detections_consensus_v1.AggregationMode.MAX,
+        detections_merge_confidence_aggregation=detections_consensus_v1.AggregationMode.AVERAGE,
+        detections_merge_coordinates_aggregation=detections_consensus_v1.AggregationMode.AVERAGE,
+        detections_merge_mask_aggregation=detections_consensus_v1.MaskAggregationMode.UNION,
     )
     return agreed["predictions"]
 
@@ -2577,11 +2604,6 @@ def test_parsed_response_without_an_inference_id_gets_a_fresh_one(without):
 
 
 def test_model_block_output_states_type_and_inference_id(monkeypatch):
-    from roboflow_workflows.core_steps.common.entities import StepExecutionMode
-    from roboflow_workflows.core_steps.models.roboflow.oriented_object_detection import (
-        v1,
-    )
-
     class FakeClient:
         def __init__(self, api_url, api_key):
             pass
@@ -2601,8 +2623,8 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
                 {**response(), "inference_id": "inference-2", "predictions": []},
             ]
 
-    monkeypatch.setattr(v1, "InferenceHTTPClient", FakeClient)
-    block = v1.RoboflowOrientedObjectDetectionModelBlockV1(
+    monkeypatch.setattr(oriented_object_detection_v1, "InferenceHTTPClient", FakeClient)
+    block = oriented_object_detection_v1.RoboflowOrientedObjectDetectionModelBlockV1(
         model_manager=None, api_key="key", step_execution_mode=StepExecutionMode.REMOTE
     )
 
@@ -2616,7 +2638,7 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
 
     assert [set(output) for output in outputs] == [{"predictions"}] * 2
     full, empty = (output["predictions"] for output in outputs)
-    if v1.ENABLE_TENSOR_DATA_REPRESENTATION:
+    if oriented_object_detection_v1.ENABLE_TENSOR_DATA_REPRESENTATION:
         assert set(full.image_metadata) == TENSOR_HEADER | LINEAGE | {"inference_id"}
         assert full.image_metadata["prediction_type"] == ORIENTED
         assert full.image_metadata["inference_id"] == "inference-1"
@@ -2642,9 +2664,6 @@ def test_model_block_output_states_type_and_inference_id(monkeypatch):
 def test_workflow_input_states_type_and_inference_id(
     monkeypatch, tensor, empty, supplied
 ):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
     payload = response()
     if empty:
@@ -2684,8 +2703,6 @@ def test_workflow_input_states_type_and_inference_id(
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_tensor_conversion_states_both_in_the_header_and_keeps_the_rows(empty):
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-
     source = _model_prediction(rows=slice(0) if empty else slice(None))
 
     carrier = native_obb_to_tensor(source)
@@ -2721,8 +2738,6 @@ def test_tensor_carriers_read_as_numpy_inputs_keep_no_header_copy(monkeypatch):
     """Two tensor carriers hold two inference ids in their headers. Read with
     the NumPy representation they must still merge, as on main, so the
     deserializer drops the header copies; the data columns state both."""
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
     first = native_obb_to_tensor(_model_prediction(inference_id="inference-1"))
@@ -2747,9 +2762,6 @@ def test_tensor_carriers_read_as_numpy_inputs_keep_no_header_copy(monkeypatch):
 @pytest.mark.parametrize("empty", [False, True])
 def test_serialized_output_is_what_it_was_before_the_two_columns(tensor, empty):
     """Nothing changes on the wire: the serializer does not write the two columns."""
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
 
     payload = response()
     if empty:
@@ -2807,9 +2819,6 @@ def test_hand_built_carrier_without_the_two_columns_does_not_merge_directly(
 def test_hand_built_carrier_that_states_both_merges_directly(
     monkeypatch, hand_built_first, repaired_by
 ):
-    from roboflow_workflows import environment
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
     monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", False)
     hand_built = _hand_built_carrier()
     fresh = _same_box(hand_built)
@@ -2848,20 +2857,11 @@ def test_hand_built_carrier_combines_with_a_model_prediction(
     tensor, hand_built_first, converted
 ):
     """Detections Combine keeps working for a carrier without the two columns."""
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1,
-        v1_tensor,
-    )
-
-    from inference_models.models.base.object_detection import Detections
 
     hand_built, fresh = _hand_built_carrier(), _model_prediction()
-    module = v1
+    module = detections_combine_v1
     if tensor:
-        import torch
-
-        module, fresh = v1_tensor, native_obb_to_tensor(fresh)
+        module, fresh = detections_combine_v1_tensor, native_obb_to_tensor(fresh)
         if converted:
             hand_built = native_obb_to_tensor(hand_built)
         else:
@@ -2900,20 +2900,12 @@ def test_hand_built_carrier_combines_with_a_model_prediction(
 
 def test_model_prediction_and_vlm_prediction_have_the_same_layout():
     """Every producer builds the same columns, so their outputs keep combining."""
-    from roboflow_workflows.core_steps.common.vlm_decoding.oriented_detection import (
-        decode_oriented_detections,
-    )
-    from roboflow_workflows.core_steps.transformations.detections_combine import (
-        v1,
-        v1_tensor,
-    )
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
     model = _model_prediction()
-    module = v1
+    module = detections_combine_v1
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         model = native_obb_to_tensor(model)
-        module = v1_tensor
+        module = detections_combine_v1_tensor
     answer = json.dumps(
         {
             "oriented_detections": [
@@ -2959,28 +2951,17 @@ def test_model_prediction_and_vlm_prediction_have_the_same_layout():
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_type_and_inference_id_survive_filter_crop_and_perspective_correction(tensor):
-    from roboflow_workflows.core_steps.common.oriented import _native_obb_to_sv
-    from roboflow_workflows.core_steps.transformations.dynamic_crop import v1 as crop
-    from roboflow_workflows.core_steps.transformations.dynamic_crop import (
-        v1_tensor as crop_tensor,
-    )
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1 as correction,
-    )
-    from roboflow_workflows.core_steps.transformations.perspective_correction import (
-        v1_tensor as correction_tensor,
-    )
-
     image = _workflow_image()
     source = _model_prediction()
+    correction = perspective_correction_v1
     if tensor:
         source = native_obb_to_tensor(source)
         selected = take_detections_by_indices(source, [1])
-        cropped = crop_tensor.crop_image(image, source, 0, "black")
-        correction = correction_tensor
+        cropped = dynamic_crop_v1_tensor.crop_image(image, source, 0, "black")
+        correction = perspective_correction_v1_tensor
     else:
         selected = source[[1]]
-        cropped = crop.crop_image(
+        cropped = dynamic_crop_v1.crop_image(
             image, source, mask_opacity=0, background_color="black"
         )
     warped = correction.PerspectiveCorrectionBlockV1().run(
@@ -3022,19 +3003,13 @@ class _DictCache:
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_custom_metadata_receives_the_inference_id_of_an_oriented_prediction(tensor):
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.sinks.roboflow.custom_metadata import (
-        v1,
-        v1_tensor,
-    )
-
     predictions = _model_prediction(inference_id="inference-1")
     if tensor:
         predictions = native_obb_to_tensor(predictions)
     platform_client = MagicMock()
     platform_client.get_roboflow_workspace.return_value = "workspace"
-    block = (v1_tensor if tensor else v1).RoboflowCustomMetadataBlockV1(
+    module = custom_metadata_v1_tensor if tensor else custom_metadata_v1
+    block = module.RoboflowCustomMetadataBlockV1(
         cache=_DictCache(),
         api_key="key",
         background_tasks=None,
@@ -3065,20 +3040,14 @@ def test_custom_metadata_receives_the_inference_id_of_an_oriented_prediction(ten
 
 @pytest.mark.parametrize("tensor", [False, True])
 def test_model_monitoring_receives_model_type_and_inference_id(tensor):
-    from unittest.mock import MagicMock
-
-    from roboflow_workflows.core_steps.sinks.roboflow.model_monitoring_inference_aggregator import (
-        v1,
-        v1_tensor,
-    )
-
     predictions = _model_prediction(inference_id="inference-1")
     if tensor:
         predictions = native_obb_to_tensor(predictions)
     platform_client = MagicMock()
     platform_client.get_roboflow_workspace.return_value = "workspace"
     platform_client.get_system_info.return_value = {}
-    block = (v1_tensor if tensor else v1).ModelMonitoringInferenceAggregatorBlockV1(
+    module = model_monitoring_v1_tensor if tensor else model_monitoring_v1
+    block = module.ModelMonitoringInferenceAggregatorBlockV1(
         cache=_DictCache(),
         api_key="key",
         background_tasks=None,
@@ -3462,14 +3431,12 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
     # `== "oriented-object-detection"` kept no row and `!=` kept every row.
     # The block follows the data representation of the test run: it reads the
     # row column in NumPy mode and the header in tensor mode.
-    from roboflow_workflows.core_steps.transformations.detections_filter import v1
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
     predictions = _model_prediction()
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         predictions = native_obb_to_tensor(predictions)
     before = serialise_native_obb(predictions)
-    manifest = v1.BlockManifest.model_validate(
+    manifest = detections_filter_v1.BlockManifest.model_validate(
         {
             "type": "roboflow_core/detections_filter@v1",
             "name": "filter",
@@ -3504,7 +3471,7 @@ def test_detections_filter_reads_the_prediction_type_of_an_oriented_prediction(
         }
     )
 
-    [result] = v1.DetectionsFilterBlockV1().run(
+    [result] = detections_filter_v1.DetectionsFilterBlockV1().run(
         predictions=[predictions],
         operations=manifest.operations,
         operations_parameters={},
@@ -3582,12 +3549,6 @@ def _assert_same_payload(first, second):
 @pytest.mark.parametrize("tensor", [False, True])
 @pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
 def test_optional_row_values_survive_the_wire_round_trip(tensor, geometry):
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedQuadrilateralPrediction,
-        OrientedWorkflowInferenceResponse,
-        OrientedWorkflowRectanglePrediction,
-    )
-
     payload = _payload_with_optional_values(geometry)
     first = serialise_native_obb(_carrier_from(payload, tensor))
 
@@ -3620,7 +3581,6 @@ def test_optional_row_values_survive_the_wire_round_trip(tensor, geometry):
 @pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
 def test_optional_row_values_survive_a_workflow_input(geometry):
     """Workflow output sent as a Workflow input, in the configured representation."""
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     payload = _payload_with_optional_values(geometry)
 
@@ -3674,7 +3634,6 @@ def test_carrier_without_optional_values_serializes_as_before(tensor):
 
 def _upright_rows_with_optional_values(tensor, tracker_ids):
     """Serialize ordinary detections that hold the same optional values."""
-    from roboflow_workflows.core_steps.common import serializers, serializers_tensor
 
     values = {
         key: value for key, value in OPTIONAL_VALUES.items() if key != "tracker_id"
@@ -3692,10 +3651,6 @@ def _upright_rows_with_optional_values(tensor, tracker_ids):
             },
         )
         return serializers.serialise_sv_detections(detections)["predictions"]
-
-    import torch
-
-    from inference_models.models.base.object_detection import Detections
 
     detections = Detections(
         xyxy=torch.tensor([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 20.0, 20.0]]),
@@ -3733,7 +3688,6 @@ def test_optional_row_values_use_the_keys_and_values_of_ordinary_detections(tens
 @pytest.mark.parametrize("tensor", [False, True])
 def test_tracker_id_of_some_rows_is_written_as_for_ordinary_detections(tensor):
     """One tracked row and one untracked row in the same carrier."""
-    from dataclasses import replace
 
     carrier = _carrier_from(response(), tensor)
     if tensor:
@@ -3775,7 +3729,6 @@ def test_no_target_distance_is_written_as_null_as_for_ordinary_detections(tensor
 
 def test_workflow_input_with_optional_values_in_some_rows():
     """A row without a value gets none; the other rows keep theirs."""
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     payload = _payload_with_optional_values(only_rows=(1,))
     # These three are stated in every row or in none (see the tests below).
@@ -3791,7 +3744,6 @@ def test_workflow_input_with_optional_values_in_some_rows():
 
 def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none():
     """null means "no target", so a row without the key cannot be read back."""
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     def distances(payload):
         serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
@@ -3825,7 +3777,6 @@ def test_workflow_input_states_a_vector_value_in_every_row_or_in_none(key):
     Property Definition and Detections Filter would read such a row as having
     a value, so the input is refused.
     """
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
 
     def vectors(payload):
         serialized = serialise_native_obb(deserialize_native_obb("upload", payload))
@@ -3852,10 +3803,6 @@ def test_workflow_input_states_a_vector_value_in_every_row_or_in_none(key):
 @pytest.mark.parametrize("order", ["some_rows_first", "every_row_first"])
 def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
     """`sv.Detections.merge` joins the two columns; before, their shapes differed."""
-    from roboflow_workflows.core_steps.common.oriented import (
-        deserialize_native_obb,
-        native_obb_to_sv,
-    )
 
     some_rows, every_row = response(), response()
     for row, value in zip(some_rows["predictions"], ([1.0, -2.0], [9.0, 9.0])):
@@ -3893,8 +3840,6 @@ def test_merge_of_a_vector_value_in_some_rows_with_one_in_every_row(key, order):
 
 
 def test_workflow_input_rejects_a_tracker_id_that_is_not_a_number():
-    from roboflow_workflows.core_steps.common.oriented import deserialize_native_obb
-
     payload = response()
     for row in payload["predictions"]:
         row["tracker_id"] = "left"
@@ -3905,12 +3850,6 @@ def test_workflow_input_rejects_a_tracker_id_that_is_not_a_number():
 
 def test_model_response_row_has_none_of_the_optional_fields():
     """The model response (HTTP and SDK) is not the Workflow row and stays as it was."""
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedObjectDetectionPrediction,
-        OrientedQuadrilateralPrediction,
-        OrientedWorkflowInferenceResponse,
-        OrientedWorkflowRectanglePrediction,
-    )
 
     assert list(OrientedObjectDetectionPrediction.model_fields) == [
         "obb",
@@ -3945,11 +3884,6 @@ def test_model_response_row_has_none_of_the_optional_fields():
 
 @pytest.mark.parametrize("geometry", ["rectangle", "quadrilateral"])
 def test_workflow_schema_rejects_an_optional_value_of_the_wrong_type(geometry):
-    from pydantic import ValidationError
-    from roboflow_workflows.core_steps.common.oriented_entities import (
-        OrientedWorkflowInferenceResponse,
-    )
-
     payload = _payload_with_optional_values(geometry)
     payload["predictions"][0]["tracker_id"] = "left"
 
@@ -3958,24 +3892,12 @@ def test_workflow_schema_rejects_an_optional_value_of_the_wrong_type(geometry):
 
 
 def _block_module(path):
-    import importlib
-
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-
     suffix = "_tensor" if ENABLE_TENSOR_DATA_REPRESENTATION else ""
     return importlib.import_module(f"roboflow_workflows.core_steps.{path}{suffix}")
 
 
 def _model_output(payload=None):
     """Build what the Oriented Object Detection Model block emits."""
-    from roboflow_workflows.core_steps.common.utils import (
-        attach_parents_coordinates_to_sv_detections,
-    )
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-    from roboflow_workflows.execution_engine.entities.base import (
-        ImageParentMetadata,
-        WorkflowImageData,
-    )
 
     image = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="image"),
@@ -4024,10 +3946,6 @@ def test_tracker_output_serializes_its_tracker_ids():
 
 @pytest.mark.parametrize("tracked", ["both", "neither", "first"])
 def test_detections_combine_of_tracked_and_untracked_oriented_detections(tracked):
-    from dataclasses import replace
-
-    from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-
     def track(carrier, tracker_ids):
         if isinstance(carrier, sv.Detections):
             carrier.tracker_id = np.array(tracker_ids)

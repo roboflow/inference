@@ -13,8 +13,8 @@ Conventions
   are NumPy ``float64`` arrays or masks. Inputs are never modified.
 * ``N == 0`` (any array with zero elements) is accepted everywhere and gives an
   empty result of the documented shape. Any other shape raises ``ValueError``.
-* Only public ``supervision`` names are used. ``shapely`` (a declared
-  dependency) is imported by the two functions that need it.
+* Only public ``supervision`` names are used. ``shapely`` is a declared
+  dependency.
 
 Supported input domain
 ----------------------

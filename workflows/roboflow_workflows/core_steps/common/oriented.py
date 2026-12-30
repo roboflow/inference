@@ -13,6 +13,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 import supervision as sv
+import torch
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     _as_corners,
     corners_to_xyxy,
@@ -1179,7 +1180,7 @@ def replace_native_corners(detections, corners):
         result.xyxy = bounds.astype(np.promote_types(result.xyxy.dtype, np.float32))
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(detections, dropped=HOST_MIRROR_KEYS)
@@ -1368,7 +1369,7 @@ def relabel_native(detections, new_names, *, new_class_ids=None):
             result.metadata["class_names"] = class_names
         return result
 
-    import torch
+    # Imported here: `common/tensor_native.py` imports this module (a cycle).
     from roboflow_workflows.core_steps.common.tensor_native import HOST_MIRROR_KEYS
 
     entries = _copied_rows(
