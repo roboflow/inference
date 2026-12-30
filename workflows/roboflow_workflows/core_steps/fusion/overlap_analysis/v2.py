@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 import numpy as np
+import shapely
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import is_native_obb, native_corners
@@ -32,6 +33,8 @@ from shapely.geometry import Polygon, box
 # The value of `supervision.config.CLASS_NAME_DATA_FIELD`, which `supervision`
 # does not export from its top-level package.
 CLASS_NAME_DATA_FIELD = "class_name"
+# `shapely.intersection` grid for oriented boxes, in pixels: as in `oriented_iou`.
+ORIENTED_INTERSECTION_GRID = 1e-9
 
 LONG_DESCRIPTION = """
 Compute pairwise geometric overlap between two sets of detections.
@@ -197,8 +200,23 @@ class OverlapAnalysisBlockV2(WorkflowBlock):
                 cand_poly = cand_polys[j]
                 if ref_poly.area <= 0:
                     continue
-                intersection_area = ref_poly.intersection(cand_poly).area
-                overlap_ratio = intersection_area / ref_poly.area
+                if reference_corners is None and candidate_corners is None:
+                    intersection_area = ref_poly.intersection(cand_poly).area
+                    overlap_ratio = intersection_area / ref_poly.area
+                elif (
+                    reference_corners is not None
+                    and candidate_corners is not None
+                    and np.array_equal(reference_corners[i], candidate_corners[j])
+                ):
+                    # The same oriented box on both sides: exactly 1.0.
+                    overlap_ratio = 1.0
+                else:
+                    # Without the grid GEOS can find no shared area for two
+                    # boxes that differ by float rounding only.
+                    intersection_area = shapely.intersection(
+                        ref_poly, cand_poly, grid_size=ORIENTED_INTERSECTION_GRID
+                    ).area
+                    overlap_ratio = min(intersection_area / ref_poly.area, 1.0)
                 if overlap_ratio < min_overlap:
                     continue
                 record: Dict[str, Any] = {

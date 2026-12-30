@@ -326,7 +326,11 @@ def _iter_boxes_with_class_names(
     per-box label (``bboxes_metadata[i][CLASS_NAME_KEY]``, set by producers such as
     vlm_as_detector / google_vision_ocr) and falling back to ``class_id`` indexed
     into ``image_metadata[CLASS_NAMES_KEY]``.
+
+    Oriented detections name the class in each row (``class_name``); that name
+    is used first, because their class-names map holds one name per class id only.
     """
+    oriented = is_native_obb(detections)
     xyxy = detections.xyxy.detach().to("cpu").numpy().round().astype(dtype=int)
     class_ids = detections.class_id.detach().to("cpu").numpy()
     class_names_map = (detections.image_metadata or {}).get(CLASS_NAMES_KEY) or {}
@@ -342,6 +346,8 @@ def _iter_boxes_with_class_names(
         per_box_name = None
         if index < len(bboxes_metadata):
             per_box_name = bboxes_metadata[index].get(CLASS_NAME_KEY)
+            if oriented and "class_name" in bboxes_metadata[index]:
+                per_box_name = bboxes_metadata[index]["class_name"]
         if per_box_name is not None:
             class_name = str(per_box_name)
         else:

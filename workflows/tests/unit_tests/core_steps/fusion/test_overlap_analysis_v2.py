@@ -16,6 +16,7 @@ from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     HEIGHT,
+    SHARED_CLASS_ID_ROWS,
     TILTED,
     TILTED_BOUNDS,
     TRAPEZOID,
@@ -25,6 +26,7 @@ from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     filter_step,
     kind_names,
     oriented,
+    oriented_from_radians,
     oriented_payload,
     oriented_quadrilateral,
     run_oriented_workflow,
@@ -317,6 +319,71 @@ def test_only_pairs_above_the_threshold_are_reported(tensor: bool) -> None:
     ]
     assert _ratios(at_half) == pytest.approx([0.5, 1.0], abs=1e-9)
     assert [record["candidate_detection_id"] for record in above_half] == ["forklift-2"]
+
+
+@BOTH_REPRESENTATIONS
+def test_boxes_equal_up_to_float_rounding_overlap_fully(tensor: bool) -> None:
+    # Without a grid GEOS 3.11.4 finds no shared area for this pair.
+    reference = oriented_from_radians(
+        ([50.0, 50.0, 120.0, 40.0, 0.6403], "forklift", 0), tensor=tensor
+    )
+    candidates = oriented_from_radians(
+        ([50.00000000000001, 50.00000000000001, 120.0, 40.0, 0.6403], "forklift", 0),
+        tensor=tensor,
+    )
+
+    overlaps = _run_v2(tensor, reference, candidates, 0.1)
+
+    assert _ratios(overlaps) == pytest.approx([1.0], abs=1e-6)
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("radians", [math.pi / 36, math.pi / 180])
+def test_oriented_box_against_itself_overlaps_by_exactly_one(
+    radians: float, tensor: bool
+) -> None:
+    # Without the check for equal corners the first angle gives
+    # 0.9999999999999998 and the second 1.0000000000000002.
+    box = oriented_from_radians(
+        ([200.0, 150.0, 120.0, 40.0, radians], "forklift", 0), tensor=tensor
+    )
+
+    overlaps = _run_v2(tensor, box, box, 1.0)
+
+    assert _ratios(overlaps) == [1.0]
+
+
+@BOTH_REPRESENTATIONS
+def test_ratio_of_a_covered_oriented_box_does_not_exceed_one(tensor: bool) -> None:
+    # The candidate is the whole image. At 14 degrees the shared area comes out
+    # larger than the area of the box by float rounding.
+    reference = oriented_from_radians(
+        ([200.0, 150.0, 120.0, 40.0, math.radians(14.0)], "forklift", 0),
+        tensor=tensor,
+    )
+    candidates = upright([[0, 0, WIDTH, HEIGHT]], tensor=tensor)
+
+    (ratio,) = _ratios(_run_v2(tensor, reference, candidates, 0.1))
+
+    assert ratio <= 1.0
+    assert ratio == pytest.approx(1.0, abs=1e-6)
+
+
+@BOTH_REPRESENTATIONS
+def test_oriented_detections_keep_their_own_class_name(tensor: bool) -> None:
+    # "A" and "B" share class id 0; the boxes do not touch each other.
+    predictions = oriented_from_radians(*SHARED_CLASS_ID_ROWS, tensor=tensor)
+
+    overlaps = _run_v2(tensor, predictions, predictions, 0.1)
+
+    assert [
+        (
+            record["reference_detection_id"],
+            record["reference_class"],
+            record["candidate_class"],
+        )
+        for record in overlaps
+    ] == [("A-0", "A", "A"), ("B-1", "B", "B"), ("C-2", "C", "C")]
 
 
 @BOTH_REPRESENTATIONS

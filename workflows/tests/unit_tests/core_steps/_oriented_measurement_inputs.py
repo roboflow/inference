@@ -44,6 +44,13 @@ TILTED_BOUNDS = [138.038, 102.679, 261.962, 197.321]
 # Parallel sides of 100 and 60 px, 40 px apart: area 3200 px2; the smallest
 # rotated rectangle around it is upright, 100 x 40 px.
 TRAPEZOID = [[100.0, 100.0], [200.0, 100.0], [180.0, 140.0], [120.0, 140.0]]
+# Rows for ``oriented_from_radians``: three boxes of 10 x 10 px, 20 px apart
+# along x. The class names "A" and "B" share class id 0.
+SHARED_CLASS_ID_ROWS = (
+    ([20.0, 20.0, 10.0, 10.0, 0.0], "A", 0),
+    ([50.0, 20.0, 10.0, 10.0, 0.0], "B", 0),
+    ([80.0, 20.0, 10.0, 10.0, 0.0], "C", 1),
+)
 
 
 def block_module(path: str, *, tensor: bool):
@@ -80,12 +87,44 @@ def oriented(*rows, tensor: bool):
             confidence, class name)``; none gives an empty prediction.
         tensor: Build the tensor carrier instead of ``sv.Detections``.
     """
+    return _from_payload(oriented_payload(*rows), tensor=tensor)
+
+
+def oriented_from_radians(*rows, tensor: bool):
+    """Build oriented detections from boxes given exactly as a model reports them.
+
+    Args:
+        rows: ``(obb, class name, class id)`` per box, where ``obb`` is
+            ``[centre x, centre y, width, height, radians]`` and is passed on
+            digit for digit. Two class names can share one class id.
+        tensor: Build the tensor carrier instead of ``sv.Detections``.
+    """
+    payload = {
+        "task_type": "oriented-object-detection",
+        "image": {"width": WIDTH, "height": HEIGHT},
+        "class_heading": {name: False for _, name, _ in rows},
+        "predictions": [
+            {
+                "obb": list(obb),
+                "confidence": 0.9,
+                "class_id": class_id,
+                "heading": False,
+                "detection_id": f"{name}-{index}",
+                "class": name,
+            }
+            for index, (obb, name, class_id) in enumerate(rows)
+        ],
+    }
+    return _from_payload(payload, tensor=tensor)
+
+
+def _from_payload(payload: dict, *, tensor: bool):
     image = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
     )
     detections = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(oriented_payload(*rows)), image
+        native_obb_from_inference(payload), image
     )
     return native_obb_to_tensor(detections) if tensor else detections
 

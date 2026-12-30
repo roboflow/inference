@@ -19,6 +19,7 @@ from roboflow_workflows.core_steps.common.oriented import (
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
+    SHARED_CLASS_ID_ROWS,
     TILTED,
     TRAPEZOID,
     block_module,
@@ -26,6 +27,7 @@ from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     filter_step,
     kind_names,
     oriented,
+    oriented_from_radians,
     oriented_payload,
     run_oriented_workflow,
     upright,
@@ -355,6 +357,29 @@ def test_first_detection_of_the_reference_class_is_used(tensor: bool) -> None:
     result = _run_v2(tensor, oriented(TILTED, PALLET, CARD, larger_card, tensor=tensor))
 
     assert result["distance_cm"] == pytest.approx(1.5, abs=1e-9)
+
+
+@BOTH_REPRESENTATIONS
+def test_oriented_class_names_that_share_a_class_id_are_told_apart(
+    tensor: bool,
+) -> None:
+    # given: "A" (x 15..25) and "B" (x 45..55) share class id 0; "C" is the
+    # reference object, 10 x 10 px for 1 x 1 cm
+    predictions = oriented_from_radians(*SHARED_CLASS_ID_ROWS, tensor=tensor)
+
+    result = _run_v2(
+        tensor,
+        predictions,
+        object_1_class_name="A",
+        object_2_class_name="B",
+        reference_object_class_name="C",
+        reference_width=1.0,
+        reference_height=1.0,
+    )
+
+    # then: 45 - 25 = 20 px, at 10 px per cm
+    assert result["distance_pixel"] == 20
+    assert result["distance_cm"] == pytest.approx(2.0, abs=1e-9)
 
 
 @BOTH_REPRESENTATIONS

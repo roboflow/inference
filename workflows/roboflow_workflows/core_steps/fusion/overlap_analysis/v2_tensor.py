@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 import numpy as np
+import shapely
 import supervision as sv
 import torch
 from pydantic import ConfigDict, Field
@@ -39,6 +40,9 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.object_detection import Detections
 from inference_models.models.base.types import InstancesRLEMasks
 from inference_models.models.common.rle_utils import coco_rle_masks_to_numpy_mask
+
+# `shapely.intersection` grid for oriented boxes, in pixels: as in `oriented_iou`.
+ORIENTED_INTERSECTION_GRID = 1e-9
 
 LONG_DESCRIPTION = """
 Compute pairwise geometric overlap between two sets of detections.
@@ -283,8 +287,23 @@ class OverlapAnalysisBlockV2(WorkflowBlock):
                 cand_poly = cand_polys[j]
                 if ref_poly.area <= 0:
                     continue
-                intersection_area = ref_poly.intersection(cand_poly).area
-                overlap_ratio = intersection_area / ref_poly.area
+                if upright_inputs:
+                    intersection_area = ref_poly.intersection(cand_poly).area
+                    overlap_ratio = intersection_area / ref_poly.area
+                elif (
+                    reference_corners is not None
+                    and candidate_corners is not None
+                    and np.array_equal(reference_corners[i], candidate_corners[j])
+                ):
+                    # The same oriented box on both sides: exactly 1.0.
+                    overlap_ratio = 1.0
+                else:
+                    # Without the grid GEOS can find no shared area for two
+                    # boxes that differ by float rounding only.
+                    intersection_area = shapely.intersection(
+                        ref_poly, cand_poly, grid_size=ORIENTED_INTERSECTION_GRID
+                    ).area
+                    overlap_ratio = min(intersection_area / ref_poly.area, 1.0)
                 if overlap_ratio < min_overlap:
                     continue
                 results.append(
@@ -407,13 +426,21 @@ def _class_names(
 ) -> List[Optional[str]]:
     """Resolve the per-detection class name from the `image_metadata` class-names
     map (the tensor-native equivalent of the numpy block's
-    `detections.data.get(CLASS_NAME_DATA_FIELD)`)."""
+    `detections.data.get(CLASS_NAME_DATA_FIELD)`).
+
+    Oriented detections name the class in each row (`class_name`); that name is
+    used, because their class-names map holds one name per class id only."""
     class_names_map = (detections.image_metadata or {}).get(CLASS_NAMES_KEY) or {}
     class_ids = detections.class_id.detach().to("cpu").numpy()
-    return [
+    class_names = [
         class_names_map.get(int(class_id), f"class_{int(class_id)}")
         for class_id in class_ids
     ]
+    if is_native_obb(detections):
+        for index, row in enumerate(detections.bboxes_metadata or []):
+            if "class_name" in row:
+                class_names[index] = str(row["class_name"])
+    return class_names
 
 
 def _detection_to_shapely(
