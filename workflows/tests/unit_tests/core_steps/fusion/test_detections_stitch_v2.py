@@ -354,6 +354,29 @@ def test_kept_rows_still_name_their_source_detection(
     assert [row["parent_id"] for row in serialized_rows(result)] == expected
 
 
+@pytest.mark.parametrize("raw_first", [True, False])
+def test_crop_with_grown_rows_stitches_with_a_crop_without_them(
+    raw_first: bool,
+) -> None:
+    # given: the left crop holds a model row only; the right crop holds a
+    # model row and its grown copy, joined as Detections Combine v1 does
+    combine = block_module("transformations.detections_combine.v1")
+    raw_right = oriented(AGAIN_IN_RIGHT, image=RIGHT)
+    with_grown = combine.DetectionsCombineBlockV1().run(
+        prediction_one=raw_right, prediction_two=grown(raw_right)
+    )["predictions"]
+    predictions = [oriented(IN_LEFT, image=LEFT), with_grown]
+    if not raw_first:
+        predictions.reverse()
+
+    # when
+    result = _run(predictions, "none")
+
+    # then: no row is lost; the grown row names its source, the model rows the frame
+    parents = [row["parent_id"] for row in serialized_rows(result)]
+    assert parents == (["image", "image", "b"] if raw_first else ["image", "b", "image"])
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_merge_mode_rejects_oriented_detections(empty: bool) -> None:
     # given

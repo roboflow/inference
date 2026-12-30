@@ -8,6 +8,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     CORNERS as ORIENTED_BOX_COORDINATES,
 )
 from roboflow_workflows.core_steps.common.oriented import (
+    SOURCE_DETECTION_ID_KEY,
     is_native_obb,
     native_corners,
     native_obb_in_frame,
@@ -691,6 +692,17 @@ def stitch_oriented_detections(
     re_aligned_predictions = [
         native_obb_in_frame(detections, header) for detections in re_aligned_predictions
     ]
+    if any(
+        SOURCE_DETECTION_ID_KEY in detections.data
+        for detections in re_aligned_predictions
+    ):
+        # The header comes from crop 0 only. Give every crop the column, so
+        # that `sv.Detections.merge` can join crops that lack it.
+        for detections in re_aligned_predictions:
+            if SOURCE_DETECTION_ID_KEY not in detections.data:
+                detections.data[SOURCE_DETECTION_ID_KEY] = np.full(
+                    len(detections), None, dtype=object
+                )
     merged = re_aligned_predictions[0]
     if any(len(detections) > 0 for detections in re_aligned_predictions):
         merged = sv.Detections.merge(detections_list=re_aligned_predictions)
