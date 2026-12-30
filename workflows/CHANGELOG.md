@@ -95,6 +95,9 @@ for contributor and maintainer responsibilities.
 
 ### Execution engine
 
+- Share one anonymous source across batch positions and runs for V2 Delta
+  Filter, per-source Rate Limiter and delayed Continue If. Supply explicit
+  source IDs to preserve independent histories for separate cameras.
 - Skip API key validation for V2 Dataset Upload and Asset Library Attributes
   when the step sets `disable_sink=true`. Enabled calls still require a key.
 - Reduce worst-case comparisons in V2 OCR stitching's `collimate` mode

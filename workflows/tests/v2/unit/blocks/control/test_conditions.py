@@ -290,7 +290,7 @@ def test_a_temporal_span_is_timed_by_its_end() -> None:
     assert isinstance(decision, Stop)
 
 
-def test_without_source_each_batch_position_is_its_own_lane() -> None:
+def test_anonymous_positions_share_a_hold_only_at_later_times() -> None:
     block = ContinueIfQueryBlock()
 
     first_run = [
@@ -303,7 +303,7 @@ def test_without_source_each_batch_position_is_its_own_lane() -> None:
     ]
 
     assert first_run == [True, False, True]
-    assert second_run == [True, False, True]
+    assert second_run == [True, True, True]
 
 
 def test_without_temporal_context_one_run_is_one_moment() -> None:

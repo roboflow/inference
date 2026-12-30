@@ -348,8 +348,9 @@ def test_delta_filter_follows_each_camera_and_reset_forgets(mode: str) -> None:
     assert changed([MID, BRIGHT], 3) == [True, True]
 
 
-def test_delta_filter_without_video_metadata_keys_by_batch_position() -> None:
-    session = _compile(_class_changes()).create_session(
+@pytest.mark.parametrize("mode", MODES)
+def test_delta_filter_shares_anonymous_history_in_batch_order(mode: str) -> None:
+    session = _compile(_class_changes(), mode=mode).create_session(
         {"models": {"cls": Classifier(), "detector": NmsDetector()}}
     )
 
@@ -358,8 +359,8 @@ def test_delta_filter_without_video_metadata_keys_by_batch_position() -> None:
 
         return _ran(session.run({"image": images}).rows(), "detections")
 
-    assert changed([DARK, DARK]) == [True, True]
-    assert changed([DARK, MID]) == [False, True]
+    assert changed([DARK, DARK, MID]) == [True, False, True]
+    assert changed([MID, DARK]) == [False, True]
 
 
 def test_delta_filter_crops_of_a_frame_share_its_video_lane() -> None:
@@ -493,6 +494,22 @@ def test_each_camera_has_its_own_cooldown_on_observed_time(
     session.update(plan, reset=True)
 
     assert allowed([("a", 1.1), ("b", 1.7)]) == [True, True]
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_one_anonymous_cooldown_for_a_large_batch(mode: str, version: str) -> None:
+    definition = _throttled(
+        type=f"roboflow_core/rate_limiter@{version}", scope="source", max_sources=1
+    )
+    session = _compile(definition, mode=mode).create_session(
+        {"models": {"cls": Classifier(), "detector": NmsDetector()}}
+    )
+    images = [_image(MID, name=f"p{n}") for n in range(300)]
+
+    rows = session.run({"image": images}).rows()
+
+    assert _ran(rows, "detections") == [True] + [False] * 299
 
 
 def test_global_scope_shares_one_cooldown_like_v1() -> None:

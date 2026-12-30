@@ -36,7 +36,7 @@ class RateLimiterBlock(Block):
 
     The lane field is ``video_reference_image``, or ``depends_on`` when that
     is unset. Its ``video_identifier`` (an image with video metadata), else
-    its source, else its batch position names the stream (lane).
+    its source, else the shared anonymous lane identifies the stream.
 
     By default, all cameras share one cooldown, as in V1. A reference image
     uses frame number divided by fps for files and live streams. Use a
@@ -93,9 +93,9 @@ class RateLimiterBlock(Block):
         scope: Literal["source", "global"] = Field(
             default="global",
             description=(
-                "'source': each video stream, source or batch position has its "
-                "own cooldown. 'global': one cooldown shared by all sources "
-                "on a common timeline (V1 default)."
+                "'source' gives each video stream or source its own cooldown. "
+                "Anonymous inputs share one. 'global' shares one cooldown "
+                "across all sources on a common timeline (V1 default)."
             ),
             examples=["source"],
         )

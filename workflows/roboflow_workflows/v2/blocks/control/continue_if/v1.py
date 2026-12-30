@@ -13,7 +13,7 @@
 Lanes, observation time and their limits:
 
     lane = ("source", SampleContext.source_id)  if the call's index has a source
-           ("position", index[:1])               otherwise (passive fallback)
+           ("anonymous",)                        otherwise (passive fallback)
     time = TemporalContext.observed_coverage     (a span: its end)
            one engine_observation() per run      without temporal context
 
@@ -27,10 +27,9 @@ Lanes, observation time and their limits:
   lengthens a hold. Active runs stamp every pulse with its source and its
   observation time on the engine's monotonic clock, so each source has its
   own hold. V1 kept one timer per block; one camera's true kept all open.
-* Passive fallback: a plain ``session.run`` carries neither. Each top-level
-  batch position is then one lane across runs, and a run is one moment.
-  Images of one batch never hold each other open; a single-image run behaves
-  like V1. Inputs given ``InputValue`` sample/temporal metadata use them.
+* Passive fallback: all anonymous inputs share one lane across runs.
+  Without timestamps a run is one moment, so a true condition starts
+  holding other positions open only on a later run.
 * Order: every call with ``stop_delay > 0``, true or false, must use its
   lane's clock and a time no earlier than the lane's last one; otherwise it
   fails with ``ObservationOrderError`` and changes nothing. Engine-stamped
@@ -72,6 +71,7 @@ from pydantic import (
     model_validator,
 )
 from roboflow_workflows.v2.blocks import workload as work
+from roboflow_workflows.v2.blocks.control._shared.routing import ANONYMOUS_LANE
 from roboflow_workflows.v2.blocks.query import (
     CompiledCondition,
     StatementGroup,
@@ -180,7 +180,7 @@ class ContinueIfQueryBlock(Block):
                 "condition, measured between observation times (V1 measures "
                 "processing time). 0 closes at once and keeps no state. Above "
                 "0, each source's times must not go backward. Without source "
-                "metadata each batch position has its own hold."
+                "metadata all positions share one hold."
             ),
             examples=[0, 5],
         )
@@ -188,7 +188,7 @@ class ContinueIfQueryBlock(Block):
             default=DEFAULT_MAX_SOURCES,
             ge=1,
             description=(
-                "Most sources (or batch positions) the gate tracks with a "
+                "Most sources (including one anonymous source) tracked with a "
                 "nonzero stop_delay. Each keeps a record for the step's "
                 "lifetime, even after its hold expires; one more fails with "
                 "HoldCapacityError until a processing reset."
@@ -306,7 +306,8 @@ class ContinueIfQueryBlock(Block):
         if sample is not None:
             lane = ("source", sample.source_id)
         else:
-            lane = ("position", index[:1])
+            lane = ANONYMOUS_LANE
+
         if temporal is None:
             return lane, self._moment_of_run(context.run_id)
 
@@ -433,7 +434,7 @@ class _LaneRecords:
                 f"roboflow_core/continue_if@v1: lane {lane!r} would be lane "
                 f"{len(self._lanes) + 1} of max_sources={max_sources}. With "
                 "stop_delay > 0 the gate keeps one record (clock and last "
-                "observation time) per source, or per batch position without "
+                "observation time) per source, with one shared record without "
                 "a source, for the step's lifetime, even after its hold "
                 "expires. Raise max_sources, or reset processing to drop the "
                 "records."

@@ -323,15 +323,17 @@ def test_delta_keeps_one_value_per_video_and_interleaves_freely() -> None:
     ]
 
 
-def test_delta_without_video_metadata_uses_the_source_then_the_position() -> None:
+def test_delta_without_video_metadata_uses_source_then_one_anonymous_lane() -> None:
     block = DeltaFilterBlock()
     plain = _frame()
 
-    by_source = [_changed(block, 1, plain, source=s) for s in ("x", "y", "x")]
+    by_source = [
+        _changed(block, 1, plain, source=s) for s in ("anonymous", "y", "anonymous")
+    ]
     by_position = [_changed(block, 1, plain, index=(n,)) for n in (0, 1, 0)]
 
     assert by_source == [True, True, False]
-    assert by_position == [True, True, False]
+    assert by_position == [True, False, False]
 
 
 def test_delta_reads_the_source_of_the_image_not_of_the_whole_call() -> None:
@@ -543,7 +545,7 @@ def test_without_temporal_context_one_run_is_one_moment() -> None:
     other_position = _allowed(block, index=(1,), run_id="r1")
 
     assert same_run == [True, False]
-    assert other_position is True
+    assert other_position is False
 
 
 def test_a_temporal_span_is_timed_by_its_end() -> None:

@@ -190,6 +190,26 @@ Observers receive `on_alignment_lifecycle`. Inspect the operator, generation,
 leader, timestamp source, clock and reason to distinguish a camera returning
 from a clock change.
 
+## Source identity in passive batches
+
+In a reused session, `delta_filter`, `rate_limiter` with `scope="source"`
+and `continue_if` with positive `stop_delay` each keep one shared history
+for inputs without a source identity. These inputs count once toward
+`max_sources`, regardless of batch size. A source literally named
+`anonymous` still has its own history.
+
+For example, a fresh delta filter passes the first and third values in
+`["car", "car", "truck"]`. The next batch starts with `"truck"` as the
+previous value. Without timestamps, a plain image batch shares one
+observation time. A positive cooldown admits only the first eligible item.
+A true condition can hold the gate open for a later observation, never for
+a false condition at that same time.
+
+To keep cameras independent, supply stable `SampleContext.source_id`
+values through `InputValue` metadata. The delta filter and rate limiter
+prefer the video identifier when available. Continue If uses the source
+of the combined call. Keep timestamps in order for each delayed gate.
+
 ## Limit how often downstream steps run
 
 Use `roboflow_core/rate_limiter@v2` to let the first item through and then

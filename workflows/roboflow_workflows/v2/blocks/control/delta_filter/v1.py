@@ -30,7 +30,7 @@ class DeltaFilterBlock(Block):
     """Continue to ``next_steps`` only when the stream's value changed.
 
     A stream (lane) is the image's ``video_identifier``, else its source, else
-    its batch position; crops use their frame's lane.
+    the shared anonymous lane. Crops use their frame's lane.
 
     Example: bound to a per-frame object count of one camera, ``3, 3, 4, 4``
     continues on the first and third frame. Equality is Python ``==``, so
@@ -60,8 +60,8 @@ class DeltaFilterBlock(Block):
         image: Ref(IMAGE_KIND) = Field(
             description=(
                 "Frame whose video_metadata.video_identifier names the lane. "
-                "Without video metadata: this frame's source, else its batch "
-                "position. The value's own source is not read."
+                "Without video metadata use the frame's source, else one "
+                "shared anonymous lane. The value's own source is not read."
             ),
             examples=["$inputs.image"],
         )
@@ -80,7 +80,7 @@ class DeltaFilterBlock(Block):
             default=DEFAULT_MAX_SOURCES,
             ge=1,
             description=(
-                "Most lanes (video streams, sources or batch positions) the "
+                "Most lanes (including the shared anonymous lane) the "
                 "block remembers a value for. One more fails with "
                 "SourceCapacityError until a processing reset."
             ),

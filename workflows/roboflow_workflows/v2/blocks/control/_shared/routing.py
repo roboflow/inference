@@ -8,15 +8,15 @@ The two stateful blocks keep one record per lane::
 
     lane = ("video", video_metadata.video_identifier)  image with video metadata
            ("source", SampleContext.source_id)          else, lane field's source
-           ("position", index[:1])                      else (passive fallback)
+           ("anonymous",)                               else (passive fallback)
 
 * The lane field is ``image`` for delta_filter, and ``video_reference_image``
   (else ``depends_on``) for rate_limiter. Only that field's source and time
   count, not the whole call's: a context-free value next to an image with a
   source still uses the image's source.
 * Crops keep their frame's video metadata, so crops of one frame share the
-  frame's lane. A plain ``session.run`` without metadata gives each top-level
-  batch position its own lane across runs; a one-image run behaves like V1.
+  frame's lane. Without source metadata, all positions share a single
+  anonymous lane within and across runs of this step.
 * Order comes from the engine, not from the lock. One run calls a step's
   invocations one after another in index order; pipelined runs keep pulse
   order within a domain. Calls of different domains may overlap: one lock per
@@ -44,6 +44,7 @@ from roboflow_workflows.v2.engine.declaration import Block
 DEFAULT_MAX_SOURCES = 256
 
 Lane = Tuple[Hashable, ...]
+ANONYMOUS_LANE: Lane = ("anonymous",)
 
 class SourceCapacityError(RuntimeError):
     """A new lane's record would exceed the block's ``max_sources``."""
@@ -134,16 +135,14 @@ def _lane_of(image: Optional[ImageData], *, block: Block, field: str) -> Lane:
         return ("video", metadata.video_identifier)
 
     # The field's own source: the whole call's merge is None when another
-    # argument carries no context, which would collapse sources to positions.
+    # argument carries no context, which would merge distinct sources.
     context = block.execution_context
     index = context.indices[0]
     sample = context.sample_at(index, field=field)
     if sample is not None:
         return ("source", sample.source_id)
 
-    lane = ("position", index[:1])
-
-    return lane
+    return ANONYMOUS_LANE
 
 def _video_time_of(image: Optional[ImageData]) -> Optional[Tuple[str, Fraction]]:
     metadata = image.video_metadata if image is not None else None
@@ -175,7 +174,7 @@ def _check_capacity(
         raise SourceCapacityError(
             f"{block.type}: lane {lane!r} would be lane {len(records) + 1} of "
             f"max_sources={limit}. The block keeps one record per video "
-            "stream, source or batch position for the step's lifetime; none "
+            "stream, source or anonymous lane for the step's lifetime; none "
             "is dropped by time. Raise max_sources, or reset processing to "
             "drop the records."
         )
