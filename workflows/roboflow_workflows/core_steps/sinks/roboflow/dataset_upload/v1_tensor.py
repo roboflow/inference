@@ -30,6 +30,7 @@ import numpy as np
 import supervision as sv
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.query_language.operations.classification_results.base import (
     extract_top_class_tensor_native,
 )
@@ -51,6 +52,7 @@ from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.active_learning
     return_strategy_credit,
     use_credit_of_matching_strategy,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
     INFERENCE_ID_KEY,
@@ -406,6 +408,12 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         result = []
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
+        reject_downscaled_oriented_predictions(
+            images=images,
+            predictions=predictions,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
         for image, prediction, img_name in zip(images, predictions, image_names):
             error_status, message = register_datapoint_at_roboflow(
                 image=image,
@@ -431,6 +439,48 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
             )
             result.append({"error_status": error_status, "message": message})
         return result
+
+
+def reject_downscaled_oriented_predictions(
+    images: List[WorkflowImageData],
+    predictions: List[Optional[TensorNativePrediction]],
+    persist_predictions: bool,
+    max_image_size: Tuple[int, int],
+) -> None:
+    """Reject oriented detections whose image is downscaled before the upload.
+
+    `scale_tensor_native_prediction` scales `xyxy` and the image size, but not
+    the corners of oriented boxes. The uploaded annotation would state the
+    downscaled image size and keep the boxes in the coordinates of the
+    original image.
+
+    Args:
+        images: Images of the batch.
+        predictions: Predictions of the batch, aligned with `images`.
+        persist_predictions: Whether the block uploads the predictions.
+        max_image_size: `(width, height)` an uploaded image must fit within.
+
+    Raises:
+        RuntimeInputError: If a non-empty oriented prediction would be uploaded
+            for an image larger than `max_image_size`.
+    """
+    if not persist_predictions:
+        return
+    for image, prediction in zip(images, predictions):
+        if not is_native_obb(prediction) or len(prediction) == 0:
+            continue
+        height, width = image.numpy_image.shape[:2]
+        if width > max_image_size[0] or height > max_image_size[1]:
+            raise RuntimeInputError(
+                public_message="The Roboflow Dataset Upload block cannot upload "
+                f"oriented detections for an image of size {width}x{height}, "
+                f"larger than `max_image_size` {tuple(max_image_size)}, when the "
+                "tensor data representation is enabled: the image would be "
+                "downscaled and the oriented boxes would not, so the annotation "
+                "would not match the stored image. Raise `max_image_size` to "
+                "the image size or set `persist_predictions` to False.",
+                context="workflow_execution | step_execution",
+            )
 
 
 def register_datapoint_at_roboflow(

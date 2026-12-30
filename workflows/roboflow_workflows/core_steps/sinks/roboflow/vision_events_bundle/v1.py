@@ -20,6 +20,7 @@ from pydantic import (
     NonNegativeInt,
     field_validator,
 )
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.workload_presets import (
     COOLDOWN_ACTUAL_RESTRICTION,
     LOCAL_FILE_SINK_RESTRICTIONS,
@@ -40,6 +41,7 @@ from roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1 import (
     _normalize_value_base_units,
 )
 from roboflow_workflows.environment import ALLOW_WORKFLOW_BLOCKS_ACCESSING_LOCAL_STORAGE
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -664,6 +666,14 @@ class VisionEventBundleSinkBlockV1(WorkflowBlock):
         file_name: Optional[str] = None,
         value_base_units: Optional[Union[int, float]] = None,
     ) -> BlockResult:
+        if is_native_obb(predictions):
+            raise RuntimeInputError(
+                public_message="The Write Vision Event Bundle block (`roboflow_core/vision_event_bundle@v1`) does not "
+                "support oriented detections: it would record the upright "
+                "bounds instead of the oriented boxes. Remove the oriented "
+                "predictions from the `predictions` input of this step.",
+                context="workflow_execution | step_execution",
+            )
         if self._disable_sinks or disable_sink:
             return {
                 "error_status": False,

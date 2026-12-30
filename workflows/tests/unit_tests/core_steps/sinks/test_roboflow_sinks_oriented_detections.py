@@ -1,0 +1,786 @@
+"""Roboflow sinks and oriented detections.
+
+* Vision Events and Vision Event Bundle reject oriented detections.
+* Dataset Upload v1 and v2 upload the oriented box. The tensor blocks reject
+  one case: a non-empty oriented prediction for an image larger than
+  ``max_image_size``, because they downscale the image and not the box.
+* Custom Metadata and Model Monitoring Inference Aggregator accept the output
+  of the Oriented Object Detection Model block directly.
+
+The fixture is one 120x40 px box turned by 30 degrees, centred at (200, 150)
+in a 400x300 px image. Every test runs in the representation selected by
+``ENABLE_TENSOR_DATA_REPRESENTATION``.
+"""
+
+import importlib
+import json
+import math
+import tarfile
+from datetime import datetime, timedelta
+from unittest import mock
+
+import numpy as np
+import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.common.oriented import (
+    assert_native_invariants,
+    is_native_obb,
+    native_obb_from_inference,
+    native_obb_to_tensor,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
+from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.entities.base import (
+    ImageParentMetadata,
+    WorkflowImageData,
+)
+from roboflow_workflows.execution_engine.entities.tensor_native_types import (
+    TENSOR_NATIVE_CLASSIFICATION_PREDICTION_KIND,
+    TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+)
+from roboflow_workflows.execution_engine.entities.types import (
+    BOOLEAN_KIND,
+    CLASSIFICATION_PREDICTION_KIND,
+    INSTANCE_SEGMENTATION_PREDICTION_KIND,
+    KEYPOINT_DETECTION_PREDICTION_KIND,
+    OBJECT_DETECTION_PREDICTION_KIND,
+    ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+    STRING_KIND,
+)
+from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+
+TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
+WIDTH, HEIGHT = 400, 300
+# centre x, centre y, width, height, angle
+TILTED_OBB = [200.0, 150.0, 120.0, 40.0, math.radians(30)]
+# The same box in the image downscaled by 2 to 200x150 px.
+HALVED_OBB = [100.0, 75.0, 60.0, 20.0, math.radians(30)]
+# Upright bounds of the tilted box: half extents 61.962 x 47.321 px.
+TILTED_BOUNDS = [138.038, 102.679, 261.962, 197.321]
+INFERENCE_ID = "inference-1"
+SINKS = "roboflow_workflows.core_steps.sinks.roboflow"
+
+
+def _module(path: str):
+    return importlib.import_module(f"{SINKS}.{path}" + ("_tensor" if TENSOR else ""))
+
+
+def _response(empty: bool = False) -> dict:
+    return {
+        "task_type": "oriented-object-detection",
+        "inference_id": INFERENCE_ID,
+        "image": {"width": WIDTH, "height": HEIGHT},
+        "class_heading": {"forklift": True},
+        "predictions": (
+            []
+            if empty
+            else [
+                {
+                    "obb": list(TILTED_OBB),
+                    "confidence": 0.9,
+                    "class_id": 0,
+                    "heading": True,
+                    "detection_id": "forklift-0",
+                    "class": "forklift",
+                }
+            ]
+        ),
+    }
+
+
+def _image(width: int = WIDTH, height: int = HEIGHT) -> WorkflowImageData:
+    return WorkflowImageData(
+        parent_metadata=ImageParentMetadata(parent_id="image"),
+        numpy_image=np.zeros((height, width, 3), dtype=np.uint8),
+    )
+
+
+def _oriented(empty: bool = False):
+    """Build the carrier the Oriented Object Detection Model block emits."""
+    detections = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(_response(empty=empty)), _image()
+    )
+    detections = native_obb_to_tensor(detections) if TENSOR else detections
+    assert is_native_obb(detections)
+    assert_native_invariants(detections)
+    return detections
+
+
+def _upright():
+    """Build an ordinary detection whose box is the bounds of the tilted box."""
+    if not TENSOR:
+        return sv.Detections(
+            xyxy=np.array([TILTED_BOUNDS]),
+            class_id=np.array([0]),
+            confidence=np.array([0.9]),
+            data={
+                "class_name": np.array(["forklift"]),
+                "detection_id": np.array(["forklift-0"]),
+                "inference_id": np.array([INFERENCE_ID]),
+                "prediction_type": np.array(["object-detection"]),
+                "image_dimensions": np.array([[HEIGHT, WIDTH]]),
+            },
+        )
+    import torch
+
+    from inference_models.models.base.object_detection import Detections
+
+    return Detections(
+        xyxy=torch.tensor([TILTED_BOUNDS]),
+        class_id=torch.tensor([0]),
+        confidence=torch.tensor([0.9]),
+        image_metadata={
+            "class_names": {0: "forklift"},
+            "inference_id": INFERENCE_ID,
+            "prediction_type": "object-detection",
+            "image_dimensions": np.array([HEIGHT, WIDTH]),
+        },
+        bboxes_metadata=[{"detection_id": "forklift-0"}],
+    )
+
+
+def _platform_client() -> mock.MagicMock:
+    client = mock.MagicMock()
+    client.get_roboflow_workspace.return_value = "workspace"
+    client.register_image_at_roboflow.return_value = {"id": "image-1"}
+    client.get_device_id.return_value = "device"
+    client.get_server_version.return_value = "version"
+    client.get_system_info.return_value = {}
+    return client
+
+
+class _OrientedModel:
+    """Stands in for the model manager behind the oriented model block."""
+
+    def __init__(self, empty: bool = False):
+        self._empty = empty
+
+    def add_model(self, **_):
+        pass
+
+    def run_oriented_object_detection(self, **_):
+        return [_response(empty=self._empty)]
+
+
+_DETECT = {
+    "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+    "name": "detect",
+    "images": "$inputs.image",
+    "model_id": "forklifts/1",
+}
+# A pass-through block: its output keeps the oriented carrier and is accepted
+# by sinks that do not list the oriented kind.
+_FILTER = {
+    "type": "roboflow_core/detections_filter@v1",
+    "name": "filter",
+    "predictions": "$steps.detect.predictions",
+    "operations": [
+        {
+            "type": "DetectionsFilter",
+            "filter_operation": {
+                "type": "StatementGroup",
+                "statements": [
+                    {
+                        "type": "BinaryStatement",
+                        "left_operand": {
+                            "type": "DynamicOperand",
+                            "operations": [
+                                {
+                                    "type": "ExtractDetectionProperty",
+                                    "property_name": "confidence",
+                                }
+                            ],
+                        },
+                        "comparator": {"type": "(Number) >="},
+                        "right_operand": {"type": "StaticOperand", "value": 0.1},
+                    }
+                ],
+            },
+        }
+    ],
+}
+
+
+def _run_workflow(
+    steps: list,
+    client: mock.MagicMock,
+    *,
+    empty: bool = False,
+    cache: InMemoryWorkflowsCache = None,
+    image_size: tuple = (WIDTH, HEIGHT),
+    init_parameters: dict = None,
+) -> dict:
+    """Compile and run `image -> steps` and return the outputs of the last step."""
+    sink = steps[-1]["name"]
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {"type": "WorkflowParameter", "name": "model_id"},
+            ],
+            "steps": steps,
+            "outputs": [
+                {"type": "JsonField", "name": "sink", "selector": f"$steps.{sink}.*"}
+            ],
+        },
+        init_parameters={
+            "workflows_core.model_manager": _OrientedModel(empty=empty),
+            "workflows_core.api_key": "key",
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+            "workflows_core.platform_client": client,
+            "workflows_core.cache": cache or InMemoryWorkflowsCache(),
+            **(init_parameters or {}),
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={
+                "image": np.zeros((image_size[1], image_size[0], 3), dtype=np.uint8),
+                "model_id": "forklifts/1",
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+    return result["sink"]
+
+
+# --------------------------------------------------------------------------
+# Vision Events and Vision Event Bundle: oriented detections are rejected
+# --------------------------------------------------------------------------
+
+
+def _vision_events_block():
+    module = _module("vision_events.v1")
+    return module, module.RoboflowVisionEventsBlockV1(
+        api_key="key", background_tasks=None, thread_pool_executor=None
+    )
+
+
+def _run_vision_events(block, predictions, disable_sink: bool):
+    return block.run(
+        input_image=_image(),
+        output_image=None,
+        predictions=predictions,
+        event_type="quality_check",
+        solution="solution",
+        custom_metadata={},
+        fire_and_forget=False,
+        disable_sink=disable_sink,
+        cooldown_seconds=0,
+        qc_result="pass",
+    )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("disable_sink", [False, True])
+def test_vision_events_rejects_oriented_detections(empty, disable_sink) -> None:
+    module, block = _vision_events_block()
+
+    with mock.patch.object(module.requests, "post") as post:
+        with pytest.raises(RuntimeInputError) as error:
+            _run_vision_events(block, _oriented(empty=empty), disable_sink)
+
+    message = str(error.value)
+    assert "roboflow_core/roboflow_vision_events@v1" in message
+    assert "does not support oriented detections" in message
+    assert post.call_count == 0
+
+
+@pytest.mark.parametrize("predictions", ["upright", None])
+def test_vision_events_keeps_accepting_other_predictions(predictions) -> None:
+    module, block = _vision_events_block()
+    predictions = _upright() if predictions == "upright" else None
+
+    result = _run_vision_events(block, predictions, disable_sink=True)
+
+    assert result["error_status"] is False
+    assert result["throttling_status"] is False
+    if predictions is not None:
+        [box] = module._convert_predictions_to_annotations(predictions)[
+            "objectDetections"
+        ]
+        assert (box["x"], box["y"]) == pytest.approx((200.0, 150.0), abs=1e-2)
+        assert (box["width"], box["height"]) == pytest.approx(
+            (123.923, 94.641), abs=1e-2
+        )
+
+
+def _run_bundle(predictions, directory):
+    module = _module("vision_events_bundle.v1")
+    [block_class] = [
+        value
+        for name, value in vars(module).items()
+        if name.endswith("BlockV1") and value.__module__ == module.__name__
+    ]
+    block = block_class(
+        background_tasks=None,
+        thread_pool_executor=None,
+        allow_access_to_file_system=True,
+        allowed_write_directory=None,
+        disable_sinks=False,
+    )
+    return block.run(
+        target_directory=str(directory),
+        input_image=_image(),
+        output_image=None,
+        predictions=predictions,
+        event_type="quality_check",
+        custom_metadata={},
+        fire_and_forget=False,
+        disable_sink=False,
+        solution=None,
+        cooldown_seconds=0,
+        qc_result="pass",
+    )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_vision_event_bundle_rejects_oriented_detections(empty, tmp_path) -> None:
+    with pytest.raises(RuntimeInputError) as error:
+        _run_bundle(_oriented(empty=empty), tmp_path)
+
+    message = str(error.value)
+    assert "roboflow_core/vision_event_bundle@v1" in message
+    assert "does not support oriented detections" in message
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_vision_event_bundle_keeps_writing_upright_detections(tmp_path) -> None:
+    result = _run_bundle(_upright(), tmp_path)
+
+    assert result["error_status"] is False, result
+    with tarfile.open(result["bundle_path"], mode="r:gz") as bundle:
+        payload = json.loads(bundle.extractfile("payload.json").read())
+    [box] = payload["images"][0]["objectDetections"]
+    assert box["class"] == "forklift"
+    assert (box["x"], box["y"]) == pytest.approx((200.0, 150.0), abs=1e-2)
+    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-2)
+
+
+def _vision_events_step() -> dict:
+    return {
+        "type": "roboflow_core/roboflow_vision_events@v1",
+        "name": "event",
+        "input_image": "$inputs.image",
+        "predictions": "$steps.filter.predictions",
+        "event_type": "quality_check",
+        "solution": "solution",
+        "qc_result": "pass",
+        "fire_and_forget": False,
+    }
+
+
+def _bundle_step(directory) -> dict:
+    return {
+        "type": "roboflow_core/vision_event_bundle@v1",
+        "name": "bundle",
+        "target_directory": str(directory),
+        "input_image": "$inputs.image",
+        "predictions": "$steps.filter.predictions",
+        "event_type": "quality_check",
+        "qc_result": "pass",
+        "fire_and_forget": False,
+    }
+
+
+@pytest.mark.parametrize("sink", ["event", "bundle"])
+def test_workflow_with_oriented_detections_fails_at_the_vision_events_sink(
+    sink, tmp_path
+) -> None:
+    step = _vision_events_step() if sink == "event" else _bundle_step(tmp_path)
+    module = _module("vision_events.v1")
+
+    with mock.patch.object(module.requests, "post") as post:
+        with pytest.raises(RuntimeInputError, match="oriented detections"):
+            _run_workflow(
+                [_DETECT, _FILTER, step],
+                _platform_client(),
+                init_parameters={
+                    "workflows_core.allow_access_to_file_system": True,
+                    "workflows_core.allowed_write_directory": None,
+                },
+            )
+
+    assert post.call_count == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+# --------------------------------------------------------------------------
+# Dataset Upload v1 and v2
+# --------------------------------------------------------------------------
+
+
+def _upload(version: str, predictions, client, **parameters):
+    module = _module(f"dataset_upload.{version}")
+    implementation = _module("dataset_upload.v1")
+    [block_class] = [
+        value
+        for name, value in vars(module).items()
+        if name.startswith("RoboflowDatasetUploadBlock")
+        and value.__module__ == module.__name__
+    ]
+    block = block_class(
+        cache=InMemoryWorkflowsCache(),
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        disable_sinks=False,
+        platform_client=client,
+    )
+    arguments = dict(
+        images=[_image()],
+        predictions=[predictions],
+        target_project="project",
+        usage_quota_name="quota",
+        minutely_usage_limit=10,
+        hourly_usage_limit=100,
+        daily_usage_limit=1000,
+        persist_predictions=True,
+        max_image_size=(1920, 1080),
+        compression_level=75,
+        registration_tags=[],
+        disable_sink=False,
+        fire_and_forget=False,
+        labeling_batch_prefix="batch",
+        labeling_batches_recreation_frequency="never",
+        image_name=None,
+    )
+    if version == "v2":
+        arguments.update(data_percentage=100.0, metadata=None)
+    arguments.update(parameters)
+    with mock.patch.object(
+        implementation, "use_credit_of_matching_strategy", return_value="quota"
+    ), mock.patch.object(implementation, "return_strategy_credit"):
+        return block.run(**arguments)
+
+
+def _annotation(client: mock.MagicMock) -> dict:
+    upload = client.annotate_image_at_roboflow.call_args.kwargs
+    assert upload["annotation_file_type"] == "json"
+    return json.loads(upload["annotation_content"])
+
+
+_REGISTERED = [
+    {"error_status": False, "message": "Successfully registered image and annotation"}
+]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_sends_the_oriented_box(version) -> None:
+    client = _platform_client()
+
+    result = _upload(version, _oriented(), client)
+
+    assert result == _REGISTERED
+    annotation = _annotation(client)
+    assert annotation["task_type"] == "oriented-object-detection"
+    assert annotation["image"] == {"width": WIDTH, "height": HEIGHT}
+    assert annotation["class_heading"] == {"forklift": True}
+    [row] = annotation["predictions"]
+    assert row["obb"] == pytest.approx(TILTED_OBB)
+    assert (row["class"], row["class_id"], row["heading"]) == ("forklift", 0, True)
+    assert row["detection_id"] == "forklift-0"
+    registered = client.register_image_at_roboflow.call_args.kwargs
+    assert registered["inference_id"] == INFERENCE_ID
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_of_an_oriented_box_for_a_downscaled_image(version) -> None:
+    client = _platform_client()
+    half = (WIDTH // 2, HEIGHT // 2)
+
+    if TENSOR:
+        # The tensor block scales `xyxy` and the image size, not the corners.
+        with pytest.raises(RuntimeInputError) as error:
+            _upload(version, _oriented(), client, max_image_size=half)
+        message = str(error.value)
+        assert "oriented detections" in message
+        assert "400x300" in message and "(200, 150)" in message
+        assert client.register_image_at_roboflow.call_count == 0
+        assert client.annotate_image_at_roboflow.call_count == 0
+        return
+
+    assert _upload(version, _oriented(), client, max_image_size=half) == _REGISTERED
+    annotation = _annotation(client)
+    assert annotation["image"] == {"width": half[0], "height": half[1]}
+    [row] = annotation["predictions"]
+    assert row["obb"] == pytest.approx(HALVED_OBB)
+    assert row["heading"] is True
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize(
+    "case", ["empty prediction", "predictions not persisted", "image fits exactly"]
+)
+def test_dataset_upload_does_not_reject_what_it_uploads_correctly(
+    version, case
+) -> None:
+    client = _platform_client()
+    half = (WIDTH // 2, HEIGHT // 2)
+
+    if case == "empty prediction":
+        result = _upload(version, _oriented(empty=True), client, max_image_size=half)
+    elif case == "predictions not persisted":
+        result = _upload(
+            version,
+            _oriented(),
+            client,
+            max_image_size=half,
+            persist_predictions=False,
+        )
+    else:
+        result = _upload(version, _oriented(), client, max_image_size=(WIDTH, HEIGHT))
+
+    assert client.register_image_at_roboflow.call_count == 1
+    if case == "image fits exactly":
+        assert result == _REGISTERED
+        assert _annotation(client)["predictions"][0]["obb"] == pytest.approx(TILTED_OBB)
+    else:
+        assert result == [
+            {"error_status": False, "message": "Successfully registered image"}
+        ]
+        assert client.annotate_image_at_roboflow.call_count == 0
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_keeps_scaling_upright_boxes_of_a_downscaled_image(
+    version,
+) -> None:
+    client = _platform_client()
+    half = (WIDTH // 2, HEIGHT // 2)
+
+    assert _upload(version, _upright(), client, max_image_size=half) == _REGISTERED
+
+    annotation = _annotation(client)
+    assert annotation["image"] == {"width": half[0], "height": half[1]}
+    [row] = annotation["predictions"]
+    # Bounds halved and rounded to whole pixels: (69, 51, 131, 99).
+    assert (row["x"], row["y"]) == pytest.approx((100.0, 75.0))
+    assert (row["width"], row["height"]) == pytest.approx((62.0, 48.0))
+
+
+def _upload_step(version: str, max_image_size: tuple) -> dict:
+    return {
+        "type": f"roboflow_core/roboflow_dataset_upload@{version}",
+        "name": "upload",
+        "images": "$inputs.image",
+        "predictions": "$steps.filter.predictions",
+        "target_project": "project",
+        "usage_quota_name": "quota",
+        "max_image_size": list(max_image_size),
+        "fire_and_forget": False,
+    }
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_workflow_uploads_oriented_detections_to_a_dataset(version) -> None:
+    client = _platform_client()
+
+    result = _run_workflow(
+        [_DETECT, _FILTER, _upload_step(version, (1920, 1080))], client
+    )
+
+    assert result == _REGISTERED[0]
+    [row] = _annotation(client)["predictions"]
+    assert row["obb"] == pytest.approx(TILTED_OBB)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_workflow_with_a_downscaled_image_and_oriented_detections(version) -> None:
+    client = _platform_client()
+    steps = [_DETECT, _FILTER, _upload_step(version, (WIDTH // 2, HEIGHT // 2))]
+
+    if TENSOR:
+        with pytest.raises(RuntimeInputError, match="oriented detections"):
+            _run_workflow(steps, client)
+        assert client.register_image_at_roboflow.call_count == 0
+        return
+
+    assert _run_workflow(steps, client) == _REGISTERED[0]
+    [row] = _annotation(client)["predictions"]
+    assert row["obb"] == pytest.approx(HALVED_OBB)
+
+
+# --------------------------------------------------------------------------
+# Custom Metadata and Model Monitoring Inference Aggregator
+# --------------------------------------------------------------------------
+
+_PREVIOUS_KINDS = (
+    [
+        TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+        TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+        TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
+        TENSOR_NATIVE_CLASSIFICATION_PREDICTION_KIND,
+    ]
+    if TENSOR
+    else [
+        OBJECT_DETECTION_PREDICTION_KIND,
+        INSTANCE_SEGMENTATION_PREDICTION_KIND,
+        KEYPOINT_DETECTION_PREDICTION_KIND,
+        CLASSIFICATION_PREDICTION_KIND,
+    ]
+)
+_ORIENTED_KIND = (
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND
+    if TENSOR
+    else ORIENTED_OBJECT_DETECTION_PREDICTION_KIND
+)
+
+
+@pytest.mark.parametrize(
+    "path, type_literals",
+    [
+        (
+            "custom_metadata.v1",
+            ("roboflow_core/roboflow_custom_metadata@v1", "RoboflowCustomMetadata"),
+        ),
+        (
+            "model_monitoring_inference_aggregator.v1",
+            ("roboflow_core/model_monitoring_inference_aggregator@v1",),
+        ),
+    ],
+)
+def test_manifest_accepts_the_oriented_kind_next_to_the_previous_kinds(
+    path, type_literals
+) -> None:
+    manifest = _module(path).BlockManifest
+
+    schema = manifest.model_json_schema()
+    type_schema = schema["properties"]["type"]
+    assert tuple(type_schema.get("enum") or [type_schema["const"]]) == type_literals
+    accepted = schema["properties"]["predictions"]["kind"]
+    assert [kind["name"] for kind in accepted] == [
+        kind.name for kind in _PREVIOUS_KINDS + [_ORIENTED_KIND]
+    ]
+    assert accepted[-1]["name"] == "oriented_object_detection_prediction"
+    outputs = manifest.describe_outputs()
+    assert [(output.name, output.kind) for output in outputs] == [
+        ("error_status", [BOOLEAN_KIND]),
+        ("message", [STRING_KIND]),
+    ]
+
+
+def _custom_metadata_step() -> dict:
+    return {
+        "type": "roboflow_core/roboflow_custom_metadata@v1",
+        "name": "metadata",
+        "predictions": "$steps.detect.predictions",
+        "field_name": "location",
+        "field_value": "dock-3",
+        "fire_and_forget": False,
+    }
+
+
+def test_workflow_wires_the_oriented_model_to_custom_metadata() -> None:
+    client = _platform_client()
+
+    result = _run_workflow([_DETECT, _custom_metadata_step()], client)
+
+    assert result == {
+        "error_status": False,
+        "message": "Custom metadata upload was successful",
+    }
+    client.add_custom_metadata.assert_called_once_with(
+        api_key="key",
+        workspace_id="workspace",
+        inference_ids=[INFERENCE_ID],
+        field_name="location",
+        field_value="dock-3",
+    )
+
+
+def test_custom_metadata_for_an_empty_oriented_prediction() -> None:
+    client = _platform_client()
+
+    result = _run_workflow([_DETECT, _custom_metadata_step()], client, empty=True)
+
+    # An empty oriented prediction carries no inference id in either
+    # representation, so the block reports its "no inference ids" error.
+    assert result["error_status"] is True
+    assert "no inference_ids were received" in result["message"]
+    assert client.add_custom_metadata.call_count == 0
+
+
+_AGGREGATOR_KEY = "session-1"
+_LAST_REPORT_KEY = (
+    "workflows:steps_cache:roboflow_core/model_monitoring_inference_aggregator@v1:"
+    f"{_AGGREGATOR_KEY}:last_report_time"
+)
+
+
+# `model_id` of the aggregator accepts a step output only, and the oriented
+# model block has no `model_id` output, so the id comes from a formatter step.
+_MODEL_ID = {
+    "type": "roboflow_core/first_non_empty_or_default@v1",
+    "name": "model_id",
+    "data": ["$inputs.model_id"],
+    "default": "forklifts/1",
+}
+
+
+def _model_monitoring_step() -> dict:
+    return {
+        "type": "roboflow_core/model_monitoring_inference_aggregator@v1",
+        "name": "monitoring",
+        "predictions": "$steps.detect.predictions",
+        "model_id": "$steps.model_id.output",
+        "frequency": 1,
+        "unique_aggregator_key": _AGGREGATOR_KEY,
+        "fire_and_forget": False,
+    }
+
+
+def _cache_with_a_report_due() -> InMemoryWorkflowsCache:
+    cache = InMemoryWorkflowsCache()
+    cache.set(_LAST_REPORT_KEY, (datetime.now() - timedelta(seconds=60)).isoformat())
+    return cache
+
+
+def test_workflow_wires_the_oriented_model_to_model_monitoring() -> None:
+    client = _platform_client()
+
+    result = _run_workflow(
+        [_DETECT, _MODEL_ID, _model_monitoring_step()],
+        client,
+        cache=_cache_with_a_report_due(),
+    )
+
+    assert result == {"error_status": False, "message": "Data sent successfully"}
+    client.send_inference_results_to_model_monitoring.assert_called_once()
+    api_key, workspace, report = (
+        client.send_inference_results_to_model_monitoring.call_args.args
+    )
+    assert (api_key, workspace) == ("key", "workspace")
+    [row] = report["inference_results"]
+    assert row["confidence"] == pytest.approx(0.9)
+    assert {key: value for key, value in row.items() if key != "confidence"} == {
+        "model_id": "forklifts/1",
+        "class_name": "forklift",
+        "inference_id": INFERENCE_ID,
+        "model_type": "oriented-object-detection",
+    }
+
+
+def test_model_monitoring_reports_nothing_for_an_empty_oriented_prediction() -> None:
+    client = _platform_client()
+
+    result = _run_workflow(
+        [_DETECT, _MODEL_ID, _model_monitoring_step()],
+        client,
+        empty=True,
+        cache=_cache_with_a_report_due(),
+    )
+
+    assert result == {"error_status": False, "message": "Data sent successfully"}
+    [_, _, report] = client.send_inference_results_to_model_monitoring.call_args.args
+    assert report["inference_results"] == []

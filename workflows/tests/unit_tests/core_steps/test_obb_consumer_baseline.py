@@ -6,7 +6,9 @@ and pins the observed behaviour for the NumPy and the tensor representation.
 Nothing here describes desired behaviour. The pinned versions stay registered
 and unchanged when OBB-aware versions are added next to them, so these cases
 keep passing. A change that edits a pinned version on purpose (the sinks that
-start to reject oriented detections) updates its own cases.
+start to reject oriented detections) updates its own cases: the cases of
+Vision Events, Vision Event Bundle and Dataset Upload state the behaviour
+after that change.
 
 Outcome classes:
 
@@ -62,6 +64,7 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     INFERENCE_ID_KEY,
@@ -1053,11 +1056,15 @@ def _dataset_upload(version: str):
     def case() -> dict:
         module = _module(f"sinks.roboflow.dataset_upload.{version}")
         implementation = _module("sinks.roboflow.dataset_upload.v1")
+        client_calls = []
 
-        def register(predictions) -> mock.MagicMock:
+        def register(predictions, max_image_size=(1920, 1080)) -> mock.MagicMock:
             client = mock.MagicMock()
             client.get_roboflow_workspace.return_value = "workspace"
             client.register_image_at_roboflow.return_value = {"id": "image-1"}
+            client.register_image_at_roboflow.side_effect = (
+                lambda **_: client_calls.append("image") or {"id": "image-1"}
+            )
             block = _block(
                 module,
                 cache=mock.MagicMock(**{"get.return_value": None}),
@@ -1078,6 +1085,7 @@ def _dataset_upload(version: str):
                     usage_quota_name="quota",
                     fire_and_forget=False,
                     image_name=None,
+                    max_image_size=max_image_size,
                 )
             assert result == [
                 {
@@ -1098,6 +1106,29 @@ def _dataset_upload(version: str):
             except (AttributeError, TypeError, ValueError):
                 is_uuid4 = False
             return "a new uuid4" if is_uuid4 else f"other: {value!r}"
+
+        def downscaled() -> str:
+            # The 400x300 px image is stored as 200x150 px.
+            uploads_before = len(client_calls)
+            try:
+                client = register(_obb(), max_image_size=(WIDTH // 2, HEIGHT // 2))
+            except RuntimeInputError as error:
+                assert "oriented detections" in str(error)
+                assert len(client_calls) == uploads_before
+                return "raises RuntimeInputError before any upload"
+            upload = client.annotate_image_at_roboflow.call_args.kwargs
+            annotation = json.loads(upload["annotation_content"])
+            [row] = annotation["predictions"]
+            scaled = (
+                annotation["image"] == {"width": WIDTH // 2, "height": HEIGHT // 2}
+                and np.allclose(row["obb"], [100.0, 75.0, 60.0, 20.0, math.radians(30)])
+                and row["heading"] is True
+            )
+            return (
+                "oriented JSON with the box scaled with the image"
+                if scaled
+                else f"other: {json.dumps(annotation, sort_keys=True)}"
+            )
 
         client = register(_obb())
         generated = registered_inference_id(client)
@@ -1134,19 +1165,55 @@ def _dataset_upload(version: str):
             # On main these blocks registered the image without one.
             "registered inference id, response with an id": stated,
             "registered inference id, response without an id": generated,
+            "image larger than max_image_size": downscaled(),
         }
 
     return case
 
 
+_SINK_REJECTS = "raises RuntimeInputError naming oriented detections"
+
+
+def _rejected(function) -> str:
+    try:
+        function()
+    except RuntimeInputError as error:
+        assert "does not support oriented detections" in str(error)
+        return _SINK_REJECTS
+    return "does not raise"
+
+
 def _vision_events() -> dict:
     module = _module("sinks.roboflow.vision_events.v1")
-    # The same conversion function the block's own unit tests call.
-    oriented = module._convert_predictions_to_annotations(_obb())
-    upright = module._convert_predictions_to_annotations(_upright_twin(_obb()))
-    box = oriented["objectDetections"][0]
-    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-3)
-    return {"event": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+
+    def run(disable_sink: bool):
+        block = _block(
+            module,
+            api_key="key",
+            background_tasks=None,
+            thread_pool_executor=None,
+            disable_sinks=False,
+        )
+        return block.run(
+            input_image=_image(),
+            output_image=None,
+            predictions=_obb(),
+            event_type="quality_check",
+            solution="solution",
+            custom_metadata={},
+            fire_and_forget=False,
+            disable_sink=disable_sink,
+            cooldown_seconds=0,
+            qc_result="pass",
+        )
+
+    with mock.patch.object(module.requests, "post") as post:
+        observed = {
+            "event": _rejected(lambda: run(disable_sink=False)),
+            "disabled sink": _rejected(lambda: run(disable_sink=True)),
+        }
+    assert post.call_count == 0
+    return observed
 
 
 def _vision_events_bundle(tmp_path) -> dict:
@@ -1180,10 +1247,11 @@ def _vision_events_bundle(tmp_path) -> dict:
             payload = json.loads(bundle.extractfile("payload.json").read())
         return payload["images"][0]["objectDetections"]
 
-    oriented = run(_obb(), tmp_path / "oriented")
+    observed = _rejected(lambda: run(_obb(), tmp_path / "oriented"))
+    assert list((tmp_path / "oriented").iterdir()) == []
     upright = run(_upright_twin(_obb()), tmp_path / "upright")
-    assert oriented[0]["width"] == pytest.approx(123.923, abs=1e-3)
-    return {"bundle": UPRIGHT_BOUNDS if oriented == upright else "differs"}
+    assert upright[0]["width"] == pytest.approx(123.923, abs=1e-3)
+    return {"bundle": observed}
 
 
 _HEADING_CONFLICT = "raises ValueError: Conflicting native class heading semantics"
@@ -1208,11 +1276,27 @@ _TRACKER = {
         "empty frame": "keeps the OBB header",
     },
 }
-_UPLOAD = {
+_UPLOAD_KEPT = {
     "annotation": "oriented JSON with the true box",
     "annotation file type": "json",
     "registered inference id, response with an id": "the id of the response",
     "registered inference id, response without an id": "a new uuid4",
+}
+# The tensor block downscales the image and not the oriented boxes, so it
+# rejects that one case instead of uploading a misplaced annotation.
+_UPLOAD = {
+    "numpy": {
+        **_UPLOAD_KEPT,
+        "image larger than max_image_size": (
+            "oriented JSON with the box scaled with the image"
+        ),
+    },
+    "tensor": {
+        **_UPLOAD_KEPT,
+        "image larger than max_image_size": (
+            "raises RuntimeInputError before any upload"
+        ),
+    },
 }
 
 # name -> (case, expectation). An expectation is one dict for both
@@ -1388,10 +1472,13 @@ CASES = {
     # PR H
     "roboflow_dataset_upload@v1": (_dataset_upload("v1"), _UPLOAD),
     "roboflow_dataset_upload@v2": (_dataset_upload("v2"), _UPLOAD),
-    "roboflow_vision_events@v1": (_vision_events, {"event": UPRIGHT_BOUNDS}),
+    "roboflow_vision_events@v1": (
+        _vision_events,
+        {"event": _SINK_REJECTS, "disabled sink": _SINK_REJECTS},
+    ),
     "vision_event_bundle_sink@v1": (
         _vision_events_bundle,
-        {"bundle": UPRIGHT_BOUNDS},
+        {"bundle": _SINK_REJECTS},
     ),
 }
 

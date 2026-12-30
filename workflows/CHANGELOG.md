@@ -16,6 +16,31 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
+  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now fail with an
+  input error when their `predictions` input receives oriented detections (for
+  example through Detections Filter). Before, they recorded the upright bounds
+  of each oriented box as an ordinary box. The step fails also when the sink
+  is disabled or in cooldown. These blocks do not support oriented detections
+  yet. Other predictions are unaffected.
+- Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model
+  Monitoring Inference Aggregator
+  (`roboflow_core/model_monitoring_inference_aggregator@v1`) now accept the
+  `predictions` output of the Oriented Object Detection Model directly. Before,
+  such a Workflow did not compile. Model Monitoring Inference Aggregator takes
+  `model_id` from a step output only, and the Oriented Object Detection Model
+  has no `model_id` output, so the id must come from another step.
+- With `ENABLE_TENSOR_DATA_REPRESENTATION`, Roboflow Dataset Upload v1 and v2
+  now fail with an input error when they would upload oriented detections for
+  an image larger than `max_image_size`. Before, they stored the downscaled
+  image with the oriented boxes in the coordinates of the original image.
+  Raise `max_image_size` to the image size, or set `persist_predictions` to
+  false. Uploads of oriented detections for images within `max_image_size`,
+  and all uploads with the default NumPy data representation, are unchanged:
+  they send the oriented boxes.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object

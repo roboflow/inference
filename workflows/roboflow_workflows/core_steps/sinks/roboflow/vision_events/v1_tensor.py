@@ -20,6 +20,7 @@ from pydantic import (
     field_validator,
 )
 from roboflow_workflows.core_steps.common.keypoints import real_keypoints_count
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.serializers import mask_to_polygon
 from roboflow_workflows.core_steps.common.tensor_native import (
     KeyPointPrediction,
@@ -48,6 +49,7 @@ from roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1 import (
     _build_cloud_request_headers,
 )
 from roboflow_workflows.environment import API_BASE_URL
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
     KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS,
@@ -756,6 +758,14 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
         confirm_ingestion: bool = False,
         clip_upload_timeout_seconds: float = DEFAULT_CLIP_UPLOAD_TIMEOUT_SECONDS,
     ) -> BlockResult:
+        if is_native_obb(predictions):
+            raise RuntimeInputError(
+                public_message="The Roboflow Vision Events block (`roboflow_core/roboflow_vision_events@v1`) does not "
+                "support oriented detections: it would record the upright "
+                "bounds instead of the oriented boxes. Remove the oriented "
+                "predictions from the `predictions` input of this step.",
+                context="workflow_execution | step_execution",
+            )
         if self._disable_sinks or disable_sink:
             return {
                 "error_status": False,
