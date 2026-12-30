@@ -8,6 +8,7 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     VisualizationBlock,
     VisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     IMAGE_KIND,
@@ -276,6 +277,8 @@ class IconVisualizationBlockV1(VisualizationBlock):
         x_position: Optional[int],
         y_position: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         annotated_image = image.numpy_image
         if copy_image:
             annotated_image = annotated_image.copy()
@@ -290,7 +293,7 @@ class IconVisualizationBlockV1(VisualizationBlock):
 
         # WorkflowImageData loses alpha channels when loading images.
         # Try to recover them from the original source.
-        if icon_np.shape[2] == 3:
+        if len(icon_np.shape) == 3 and icon_np.shape[2] == 3:
             # Try reloading from file with IMREAD_UNCHANGED
             if (
                 hasattr(icon, "_image_reference")

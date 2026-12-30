@@ -135,6 +135,21 @@ for contributor and maintainer responsibilities.
   to Detections Stitch v1 or Detections Consensus v1 together with detections
   from a model. The step fails with `All data dictionaries must have the same
   keys to merge`. Add the two columns in that block.
+- Blocks that raised an error on a grayscale image, such as the output of Convert
+  Grayscale, now return what they return for the same image in BGR: the Mask, Halo,
+  Background Color, Heatmap, Crop, Model Comparison, Rich Label, Icon and Grid
+  visualizations, SIFT, SIFT Comparison v2, Convert Grayscale, Morphological
+  Transformation v1, Template Matching, Dominant Color, Dynamic Crop with
+  `mask_opacity`, and BoT-SORT with `enable_cmc`. These visualizations return a BGR
+  image also when there is nothing to draw.
+- Blur, Pixelate, Text Display, Anomaly Heatmap and Camera Focus v2 now accept the
+  `(H, W, 1)` image that Morphological Transformation v1 returns.
+- Polygon Zone and Line Counter visualizations no longer fail when one step
+  receives both grayscale and color images of the same size.
+
+### Added
+
+- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only. Workflows saved with `interval_unit="cumulative"` require the release containing this change (or newer) and fail validation on older servers.
 
 ## `0.10.0`
 
