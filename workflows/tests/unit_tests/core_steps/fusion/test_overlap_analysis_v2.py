@@ -424,6 +424,22 @@ def test_upright_box_inside_an_oriented_candidate_overlaps_by_exactly_one(
 
 
 @BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", [10.0, 20.0, 25.0, 170.0])
+@pytest.mark.parametrize("size", [(200.0, 40.0), (120.0, 80.0)])
+def test_oriented_box_sharing_edges_with_its_candidate_overlaps_by_exactly_one(
+    size: tuple, degrees: float, tensor: bool
+) -> None:
+    # Same centre and angle; the candidate is longer or wider, so two edges of
+    # the box lie on edges of the candidate.
+    reference = oriented(_turned(degrees), tensor=tensor)
+    candidates = oriented((200.0, 150.0, *size, degrees, 0.8, "pallet"), tensor=tensor)
+
+    overlaps = _run_v2(tensor, reference, candidates, 1.0)
+
+    assert _ratios(overlaps) == [1.0]
+
+
+@BOTH_REPRESENTATIONS
 @pytest.mark.parametrize("degrees", [10.0, 20.0, 25.0])
 def test_oriented_box_one_pixel_outside_the_candidate_does_not_overlap_fully(
     degrees: float, tensor: bool
