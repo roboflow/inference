@@ -88,6 +88,9 @@ SIZE_THRESHOLD = (
 
 SHIFT_X, SHIFT_Y = 30, -20
 OFFSET_X, OFFSET_Y = 20, 10
+# Shrinking the heights by 150 px reverses the order by true area while the
+# upright bounds keep the original order (see the sort test).
+SHRINK_Y = -150
 RENAME = {"forklift": "truck", "scissor-lift": "lift"}
 # Strict rename: new class ids enumerate the sorted new names: lift -> 0, truck -> 1.
 RENAMED_CLASS_IDS = {"lift": 0, "truck": 1}
@@ -130,6 +133,13 @@ QUERY_LANGUAGE_WORKFLOW = {
         _filter_step(
             "sorted",
             [{"type": "SortDetections", "mode": "size", "ascending": False}],
+        ),
+        _filter_step(
+            "sorted_shrunk",
+            [
+                {"type": "DetectionsOffset", "offset_x": 0, "offset_y": SHRINK_Y},
+                {"type": "SortDetections", "mode": "size", "ascending": False},
+            ],
         ),
         _filter_step(
             "large",
@@ -186,6 +196,7 @@ QUERY_LANGUAGE_WORKFLOW = {
             ("predictions", "$steps.model.predictions"),
             ("sizes", "$steps.sizes.output"),
             ("sorted", "$steps.sorted.predictions"),
+            ("sorted_shrunk", "$steps.sorted_shrunk.predictions"),
             ("large", "$steps.large.predictions"),
             ("shifted", "$steps.shifted.predictions"),
             ("offset", "$steps.offset.predictions"),
@@ -246,6 +257,19 @@ def _assert_same_angle(actual: float, expected: float, tolerance: float) -> None
     assert abs(_wrapped(actual - expected)) < tolerance, f"angle {actual} != {expected}"
 
 
+def _assert_rows_match_model(output: dict, result: dict) -> None:
+    # A row an operation only reorders or drops keeps the model geometry of the
+    # same run.
+    model_rows = {row["class"]: row for row in result["predictions"]["predictions"]}
+    for row in output["predictions"]:
+        model_row = model_rows[row["class"]]
+        assert row["heading"] is model_row["heading"], f"{row['class']}: heading"
+        assert row["obb"][:4] == pytest.approx(
+            model_row["obb"][:4], abs=EXACT
+        ), f"{row['class']}: geometry is not the model's own box"
+        _assert_same_angle(row["obb"][4], model_row["obb"][4], EXACT)
+
+
 def test_model_output_is_the_known_one(query_language_result: dict) -> None:
     # The other tests derive their numbers from EXPECTED; this pins that premise.
     predictions = query_language_result["predictions"]
@@ -286,6 +310,32 @@ def test_sort_by_size_puts_the_larger_box_first(query_language_result: dict) -> 
     ) + _area_tolerance(SCISSOR_LIFT_OBB)
 
     assert _classes(query_language_result["sorted"]) == ["forklift", "scissor-lift"]
+    _assert_rows_match_model(query_language_result["sorted"], query_language_result)
+
+    # Heights shrunk by 150 px: true areas 240.96 * 129.12 = 31112.76 px2 (scissor
+    # lift) > 490.85 * 42.93 = 21072.19 px2 (forklift); worst case within 2 px
+    # 238.96 * 127.12 = 30376.60 > 492.85 * 44.93 = 22143.75. The upright bounds
+    # would put the forklift first (~139650 vs ~44276 px2).
+    shrunk_scissor_lift = SCISSOR_LIFT_OBB[3] + SHRINK_Y
+    shrunk_forklift = FORKLIFT_OBB[3] + SHRINK_Y
+    assert shrunk_forklift - BOX_TOLERANCE > 0, "forklift must not collapse"
+    assert (SCISSOR_LIFT_OBB[2] - BOX_TOLERANCE) * (
+        shrunk_scissor_lift - BOX_TOLERANCE
+    ) > (FORKLIFT_OBB[2] + BOX_TOLERANCE) * (shrunk_forklift + BOX_TOLERANCE)
+    assert _upright_bounds_area(
+        SCISSOR_LIFT_OBB[2] + BOX_TOLERANCE,
+        shrunk_scissor_lift + BOX_TOLERANCE,
+        SCISSOR_LIFT_OBB[4] + ANGLE_TOLERANCE,
+    ) < _upright_bounds_area(
+        FORKLIFT_OBB[2] - BOX_TOLERANCE,
+        shrunk_forklift - BOX_TOLERANCE,
+        FORKLIFT_OBB[4] + ANGLE_TOLERANCE,
+    )
+
+    assert _classes(query_language_result["sorted_shrunk"]) == [
+        "scissor-lift",
+        "forklift",
+    ], "sort by size did not use the true area of the oriented box"
 
 
 def test_filter_by_size_keeps_only_the_box_above_the_threshold(
@@ -304,6 +354,7 @@ def test_filter_by_size_keeps_only_the_box_above_the_threshold(
     large = query_language_result["large"]
     assert large["task_type"] == "oriented-object-detection"
     assert _classes(large) == ["forklift"], f"threshold {SIZE_THRESHOLD}"
+    _assert_rows_match_model(large, query_language_result)
 
 
 def test_shift_moves_the_centre_and_keeps_size_and_angle(
