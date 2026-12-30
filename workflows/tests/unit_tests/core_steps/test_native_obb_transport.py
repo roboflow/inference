@@ -4181,16 +4181,20 @@ def test_detections_combine_without_a_stated_source_has_the_columns_of_before(te
 
 
 @pytest.mark.parametrize("kept_rows", [[0, 1], [1]])
-@pytest.mark.parametrize("carrier", ["numpy", "tensor"])
+@pytest.mark.parametrize("carrier", ["numpy", "tensor", "json"])
 def test_workflow_json_keeps_the_stated_source_detection_in_both_coordinate_systems(
     kept_rows, carrier
 ):
     # Finding R08 through the Execution Engine, in the data representation the
     # environment selects. The workflow input is the carrier that Detection
-    # Offset v2 builds; Detections Filter passes its rows on.
+    # Offset v2 builds, or the Workflow JSON of that carrier; Detections Filter
+    # passes its rows on.
     source = _model_prediction()
     if carrier == "tensor":
         source = native_obb_to_tensor(source)
+    supplied = _offset_like_v2(source)
+    if carrier == "json":
+        supplied = serialise_native_obb(supplied)
     workflow = {
         "version": "1.0",
         "inputs": [
@@ -4247,7 +4251,7 @@ def test_workflow_json_keeps_the_stated_source_detection_in_both_coordinate_syst
     engine = ExecutionEngine.init(workflow_definition=workflow)
     try:
         [result] = engine.run(
-            runtime_parameters={"predictions": [_offset_like_v2(source)]},
+            runtime_parameters={"predictions": [supplied]},
             serialize_results=True,
         )
     finally:
@@ -4257,3 +4261,45 @@ def test_workflow_json_keeps_the_stated_source_detection_in_both_coordinate_syst
     assert _parent_ids(result["own"]) == expected
     assert _parent_ids(result["parent"]) == expected
     assert result["own"] == result["parent"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_stated_source_detections_survive_a_workflow_input(monkeypatch, tensor):
+    # Workflow JSON that names a different parent per detection is read back
+    # with the parent of each detection. Before, every detection got the
+    # parent of the first one, which is wrong for the other rows.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = serialise_native_obb(_offset_like_v2(_model_prediction()))
+    assert _parent_ids(payload) == ["plane0", "stone1"]
+
+    parsed = native_obb_from_inference(payload)
+    carrier = deserialize_native_obb("upload", payload)
+
+    assert _parent_ids(serialise_native_obb(parsed)) == ["plane0", "stone1"]
+    again = serialise_native_obb(carrier)
+    assert _parent_ids(again) == ["plane0", "stone1"]
+    # The boxes come back within float rounding; every other value is equal.
+    assert _without(again, "obb") == _without(payload, "obb")
+    for row, expected in zip(again["predictions"], payload["predictions"]):
+        assert row["obb"] == pytest.approx(expected["obb"], abs=1e-9)
+    # The image frame of an input has one parent: the input itself.
+    as_numpy = native_obb_to_sv(carrier)
+    assert as_numpy.metadata["parent_id"] == "upload"
+    assert _row_values(as_numpy, "parent_id") == ["upload", "upload"]
+    assert _row_values(as_numpy, SOURCE_DETECTION_ID_KEY) == ["plane0", "stone1"]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+def test_workflow_input_with_one_parent_for_every_row_is_read_as_before(
+    monkeypatch, tensor
+):
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = serialise_native_obb(_model_prediction())
+    assert _parent_ids(payload) == ["image", "image"]
+
+    carrier = deserialize_native_obb("upload", payload)
+
+    assert serialise_native_obb(carrier) == payload
+    as_numpy = native_obb_to_sv(carrier)
+    assert as_numpy.metadata["parent_id"] == "image"
+    assert SOURCE_DETECTION_ID_KEY not in as_numpy.data

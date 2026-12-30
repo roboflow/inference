@@ -404,7 +404,12 @@ def native_obb_from_inference(response):
         },
     )
     if parent_ids and all(parent_ids):
-        result.data["parent_id"] = np.asarray(parent_ids, dtype=str)
+        # One image frame has one parent. Rows that name different parents
+        # name the source detections a block stated for them.
+        parent_key = (
+            SOURCE_DETECTION_ID_KEY if len(set(parent_ids)) > 1 else "parent_id"
+        )
+        result.data[parent_key] = np.asarray(parent_ids, dtype=str)
     tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
     if any(value is not None for value in tracker_ids):
         result.tracker_id = _optional_column(tracker_ids)
@@ -594,10 +599,24 @@ def deserialize_native_obb(parameter, detections):
         )
 
         rows = detections["predictions"]
+        # Rows that state source detections name no parent of the image frame,
+        # so the input is the parent, as for rows without a `parent_id`.
+        frame_keys = (
+            ("root_parent_id",)
+            if SOURCE_DETECTION_ID_KEY in result.data
+            else ("parent_id", "root_parent_id")
+        )
         for prefix in ("parent", "root_parent"):
             key = f"{prefix}_id"
             result.data.setdefault(
-                key, np.asarray([row.get(key, parameter) for row in rows], dtype=str)
+                key,
+                np.asarray(
+                    [
+                        row.get(key, parameter) if key in frame_keys else parameter
+                        for row in rows
+                    ],
+                    dtype=str,
+                ),
             )
             _attach_parent_coordinates_and_dimensions(
                 parameter=parameter,

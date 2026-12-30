@@ -65,6 +65,13 @@ for contributor and maintainer responsibilities.
   came in with a `tracker_id` have the key and the others do not, as for other
   detections. With the default NumPy data representation these two blocks
   refuse such inputs, as before.
+- A Workflow input of kind `oriented_object_detection_prediction` whose
+  detections name different `parent_id` values now keeps the `parent_id` of
+  each detection in Workflow JSON. Before, every detection got the `parent_id`
+  of the first one. Blocks that compare the image of their inputs (for example
+  Detections Consensus) take the name of the Workflow input as the parent of
+  such detections, as they do for detections without a `parent_id`. An input
+  where every detection names the same `parent_id` is read as before.
 
 ### Fixed
 
