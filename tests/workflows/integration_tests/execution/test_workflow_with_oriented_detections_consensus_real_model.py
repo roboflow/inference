@@ -123,8 +123,8 @@ CONSENSUS_STEPS: Dict[str, dict] = {
         "required_votes": 2,
         "detections_merge_coordinates_aggregation": "min",
     },
-    # In at least one source: both.
-    "one_vote": {"predictions_batches": [EVERYTHING, FORKLIFTS], "required_votes": 1},
+    # In at least one source: both. The scissor lift is in source 1 only.
+    "one_vote": {"predictions_batches": [FORKLIFTS, EVERYTHING], "required_votes": 1},
     # Three sources, only the scissor lift considered.
     "only_scissor_lift": {
         "predictions_batches": [EVERYTHING, FORKLIFTS, LEFT_HALF],
@@ -329,7 +329,10 @@ def test_detections_consensus_v2_on_filtered_oriented_model_predictions(
         assert presence["any_object"] == pytest.approx(
             from_expected, abs=CONFIDENCE_TOLERANCE
         ), f"{step}: {presence}"
-        assert len(output[f"{step}_predictions"]["predictions"]) == 2, step
+        rows = _by_class(output[f"{step}_predictions"], step)
+        assert sorted(rows) == ["forklift", "scissor-lift"], f"{step}: {list(rows)}"
+        for name, row in rows.items():
+            _assert_is_model_detection(row, model_rows[name], step)
 
     # then: no detection in both sources gives an empty oriented prediction
     assert output["empty_predictions"]["predictions"] == [], "empty: rows left"
