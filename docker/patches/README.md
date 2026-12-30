@@ -49,3 +49,4 @@ Each patch file is a `git diff`. Text before the first `diff --git` line is igno
 | id | target | upstream |
 |---|---|---|
 | `onnxruntime-1.21.1-arm-cpuidinfo-bounds-check` | onnxruntime v1.21.1 in the JetPack 5.1 base image | backport of [microsoft/onnxruntime#28344](https://github.com/microsoft/onnxruntime/pull/28344), fixes [#24092](https://github.com/microsoft/onnxruntime/issues/24092) |
+| `onnxruntime-1.20.0-arm-cpuidinfo-bounds-check` | onnxruntime v1.20.0 in the JetPack 6.2 image (`Dockerfile.onnx.jetson.6.2.0`) | same backport as the row above |

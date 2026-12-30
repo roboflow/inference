@@ -16,7 +16,7 @@ from roboflow_workflows.core_steps.common.deserializers import (
 from roboflow_workflows.core_steps.common.deserializers import (
     deserialize_video_metadata_kind,
 )
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     native_detections_from_inference_predictions,
 )
@@ -162,18 +162,7 @@ def _parse_image_metadata_fields(parameter: str, image: Any):
 
 def _reject_native_oriented_detections(parameter: str, detections: Any) -> None:
     """Keep native OBB semantics out of ordinary tensor detection kinds."""
-    native_payload = (
-        isinstance(detections, dict)
-        and detections.get("task_type") == "oriented-object-detection"
-    )
-    native_carrier = isinstance(detections, (Detections, InstanceDetections)) and (
-        bool((detections.image_metadata or {}).get(NATIVE_OBB))
-        or any(
-            (row or {}).get(NATIVE_OBB, False)
-            for row in (detections.bboxes_metadata or [])
-        )
-    )
-    if native_payload or native_carrier:
+    if is_native_obb(detections, include_wire_format=True):
         raise RuntimeInputError(
             public_message=f"Runtime parameter `{parameter}` contains native oriented "
             "detections; declare oriented_object_detection_prediction instead of "

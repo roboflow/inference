@@ -274,10 +274,15 @@ class AutoRotateOnEdgesBlockV1(WorkflowBlock):
             # the lines of interest. Declining is safer than a wild rotation.
             return {OUTPUT_IMAGE_KEY: image, "angle": 0.0}
 
-        rotated = _rotate_full_size(input_image, best_angle)
+        height, width = input_image.shape[:2]
+        rotation_matrix = build_auto_rotate_matrix(width, height, best_angle)
+        rotated = _rotate_full_size(input_image, rotation_matrix)
         output_image = WorkflowImageData.copy_and_replace(
             origin_image_data=image,
             numpy_image=rotated,
+            perspective_transform=image.compose_source_transform(
+                np.vstack((rotation_matrix, [0, 0, 1]))
+            ),
         )
         return {OUTPUT_IMAGE_KEY: output_image, "angle": float(best_angle)}
 
@@ -288,8 +293,8 @@ def build_auto_rotate_matrix(
     """
     Build the canvas-expanding rotation matrix used to deskew an image.
 
-    This mirrors `apply_rotate_image` in
-    `inference/core/workflows/core_steps/classical_cv/image_preprocessing/v1.py`
+    This mirrors `_rotation_transform` in
+    `roboflow_workflows/core_steps/classical_cv/image_preprocessing/v1.py`
     EXACTLY (same center computed via integer `//` division, same
     `cv2.getRotationMatrix2D` call, same canvas-expansion math using `int()`
     truncation). This function is the single source of truth for that math:
@@ -329,9 +334,8 @@ def build_auto_rotate_matrix(
     return rotation_matrix
 
 
-def _rotate_full_size(np_image: np.ndarray, angle_degrees: float) -> np.ndarray:
+def _rotate_full_size(np_image: np.ndarray, rotation_matrix: np.ndarray) -> np.ndarray:
     height, width = np_image.shape[:2]
-    rotation_matrix = build_auto_rotate_matrix(width, height, angle_degrees)
 
     cos = np.abs(rotation_matrix[0, 0])
     sin = np.abs(rotation_matrix[0, 1])
