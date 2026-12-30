@@ -5,6 +5,7 @@ import numpy as np
 import supervision as sv
 import torch
 from roboflow_workflows.core_steps.common.oriented import (
+    CORNERS,
     NATIVE_OBB,
     is_native_obb,
     native_corners,
@@ -40,6 +41,7 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     strip_host_mirror_metadata,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
@@ -62,7 +64,8 @@ def detections_anchor_coordinates(
 
 def _detections_size(detections: sv.Detections) -> np.ndarray:
     # Oriented detections: the area of the box itself, not of its upright bounds.
-    if is_native_obb(detections):
+    # Oriented detections without corners keep the bounds area.
+    if is_native_obb(detections) and CORNERS in detections.data:
         return quad_area(native_corners(detections))
     return detections.box_area
 
@@ -172,6 +175,18 @@ def _filter_detections(
     return detections[result]
 
 
+def _ensure_no_oriented_box_collapsed(before: np.ndarray, after: np.ndarray) -> None:
+    # `grow_obb` stops a side that a negative offset uses up at exactly zero. Such
+    # a box cannot be an oriented detection: it does not serialize.
+    if np.any((quad_area(after) == 0) & (quad_area(before) > 0)):
+        raise RuntimeInputError(
+            public_message="DetectionsOffset with a negative offset used up the "
+            "width or the height of an oriented box. Use an offset smaller than "
+            "the sides of the boxes.",
+            context="step_execution | roboflow_query_language_evaluation",
+        )
+
+
 def _offset_detections(
     value: Any, offset_x: int, offset_y: int, **kwargs
 ) -> sv.Detections:
@@ -185,9 +200,10 @@ def _offset_detections(
     if is_native_obb(value):
         # An oriented box grows along its own axes, around its centre: offset_x is
         # added to its width (the front axis), offset_y to its height. No clamping.
-        return replace_native_corners(
-            value, grow_obb(native_corners(value), offset_x, offset_y)
-        )
+        corners = native_corners(value)
+        grown = grow_obb(corners, offset_x, offset_y)
+        _ensure_no_oriented_box_collapsed(corners, grown)
+        return replace_native_corners(value, grown)
     detections_copy = deepcopy(value)
     detections_copy.xyxy += [-offset_x / 2, -offset_y / 2, offset_x / 2, offset_y / 2]
     return detections_copy
@@ -903,7 +919,14 @@ def _detections_anchor_coordinates_tensor_native(
 def _detections_size_tensor_native(detections: TensorNativeDetections) -> torch.Tensor:
     # Oriented detections: the area of the box itself, not of its upright bounds.
     # The corners live host-side, so the result is a host tensor.
-    if is_native_obb(detections):
+    # Oriented detections without corners (Detections Stitch v1 with non-max
+    # merging returns them) keep the bounds area.
+    rows = detections.bboxes_metadata or []
+    if (
+        is_native_obb(detections)
+        and len(rows) == len(detections)
+        and all((row or {}).get(CORNERS) is not None for row in rows)
+    ):
         return torch.as_tensor(quad_area(native_corners(detections)))
     return (detections.xyxy[:, 2] - detections.xyxy[:, 0]) * (
         detections.xyxy[:, 3] - detections.xyxy[:, 1]
@@ -1022,9 +1045,10 @@ def _offset_detections_impl_tensor_native(
     if is_native_obb(detections):
         # An oriented box grows along its own axes, around its centre: offset_x is
         # added to its width (the front axis), offset_y to its height. No clamping.
-        return replace_native_corners(
-            detections, grow_obb(native_corners(detections), offset_x, offset_y)
-        )
+        corners = native_corners(detections)
+        grown = grow_obb(corners, offset_x, offset_y)
+        _ensure_no_oriented_box_collapsed(corners, grown)
+        return replace_native_corners(detections, grown)
     detections_copy = _copy_detections(detections)
     detections_copy.xyxy = detections_copy.xyxy + torch.tensor(
         [-offset_x / 2, -offset_y / 2, offset_x / 2, offset_y / 2],
@@ -1713,6 +1737,8 @@ def offset_detections(
 
     Raises:
         InvalidInputTypeError: If the value is not a supported detections object.
+        RuntimeInputError: If a negative offset uses up the width or the height
+            of an oriented box.
     """
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         return _offset_detections_tensor_native(

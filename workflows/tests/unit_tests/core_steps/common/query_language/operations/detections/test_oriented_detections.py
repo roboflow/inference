@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     assert_native_invariants,
     is_native_obb,
@@ -251,6 +252,48 @@ def test_offset_does_not_clamp_to_the_image(tensor: bool) -> None:
     )
     assert bounds_of(result)[0] == pytest.approx(
         [-121.7691, -47.3205, 521.7691, 347.3205], abs=1e-4
+    )
+
+
+@pytest.mark.parametrize("degrees", [0.0, 30.0])
+@pytest.mark.parametrize("offset_x, offset_y", [(-10, 0), (-12, 0), (0, -6)])
+def test_offset_raises_when_it_uses_up_a_side_of_an_oriented_box(
+    tensor: bool, offset_x: int, offset_y: int, degrees: float
+) -> None:
+    # A 10x6 box: grow_obb stops the used-up side at zero and such a box does
+    # not serialize.
+    detections = oriented(tensor, (50.0, 50.0, 10.0, 6.0, degrees, 0, True, "forklift"))
+    before = serialise_native_obb(detections)
+
+    with pytest.raises(RuntimeInputError, match="used up the width or the height"):
+        execute_operations(
+            detections,
+            operations=[
+                {
+                    "type": "DetectionsOffset",
+                    "offset_x": offset_x,
+                    "offset_y": offset_y,
+                }
+            ],
+        )
+
+    assert serialise_native_obb(detections) == before
+
+
+@pytest.mark.parametrize("degrees", [0.0, 30.0])
+def test_offset_shrinks_an_oriented_box_that_keeps_both_sides(
+    tensor: bool, degrees: float
+) -> None:
+    detections = oriented(tensor, (50.0, 50.0, 10.0, 6.0, degrees, 0, True, "forklift"))
+
+    result = execute_operations(
+        detections,
+        operations=[{"type": "DetectionsOffset", "offset_x": -9, "offset_y": 0}],
+    )
+
+    assert_native_invariants(result)
+    assert rows_of(result)[0][3] == pytest.approx(
+        [50.0, 50.0, 1.0, 6.0, degrees], abs=1e-6
     )
 
 
@@ -624,3 +667,112 @@ def test_workflow_with_query_language_blocks_on_empty_oriented_input() -> None:
         assert result[name]["predictions"] == []
         assert result[name]["class_heading"] == CLASS_HEADING
     assert result["sizes"] == []
+
+
+class SlicedImageModel:
+    """An oriented model: one 10x6 box at 30 degrees in the first tile only."""
+
+    def add_model(self, **_):
+        pass
+
+    def run_oriented_object_detection(self, images, **_):
+        responses = []
+        for index, image in enumerate(images):
+            height, width = image["value"].shape[:2]
+            response = payload()
+            response["image"] = {"width": width, "height": height}
+            if index == 0:
+                response["predictions"] = [
+                    {
+                        "obb": [50.0, 50.0, 10.0, 6.0, math.radians(30.0)],
+                        "confidence": 0.9,
+                        "class_id": 0,
+                        "heading": True,
+                        "detection_id": "detection-0",
+                        "class": "forklift",
+                    }
+                ]
+            responses.append(response)
+        return responses
+
+
+X_MIN = {"type": "DetectionsPropertyExtract", "property_name": "x_min"}
+# Bounds of a 10x6 box at 30 degrees around (50, 50): 11.6603 wide (from
+# x = 44.1699) and 10.1962 high, an area of 118.8897 px2; the box covers 60 px2.
+# Detections Stitch v1 with non-max merging drops the corners in tensor mode
+# and keeps them in NumPy mode.
+STITCHED_SIZE = 118.8897 if ENABLE_TENSOR_DATA_REPRESENTATION else 60.0
+
+
+@pytest.mark.parametrize(
+    "operations, expected",
+    [
+        ([SIZE], STITCHED_SIZE),
+        ([sort_by_size(True), X_MIN], 44.1699),
+        ([size_above(1), X_MIN], 44.1699),
+    ],
+    ids=["size", "sort-by-size", "filter-by-size"],
+)
+def test_size_of_oriented_model_output_merged_by_detections_stitch_v1(
+    operations: list, expected: float
+) -> None:
+    workflow = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/image_slicer@v2",
+                "name": "slicer",
+                "image": "$inputs.image",
+                "slice_width": 200,
+                "slice_height": 200,
+                "overlap_ratio_width": 0.0,
+                "overlap_ratio_height": 0.0,
+            },
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "model",
+                "images": "$steps.slicer.slices",
+                "model_id": "forklifts/1",
+            },
+            _step("filtered", "$steps.model.predictions", []),
+            {
+                "type": "roboflow_core/detections_stitch@v1",
+                "name": "stitched",
+                "reference_image": "$inputs.image",
+                "predictions": "$steps.filtered.predictions",
+                "overlap_filtering_strategy": "nmm",
+                "iou_threshold": 0.3,
+            },
+            {
+                "type": "roboflow_core/property_definition@v1",
+                "name": "property",
+                "data": "$steps.stitched.predictions",
+                "operations": operations,
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "property",
+                "selector": "$steps.property.output",
+            }
+        ],
+    }
+    engine = ExecutionEngine.init(
+        workflow_definition=workflow,
+        init_parameters={
+            "workflows_core.model_manager": SlicedImageModel(),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={"image": np.zeros((400, 400, 3), dtype=np.uint8)},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    assert result["property"] == pytest.approx([expected], abs=1e-3)

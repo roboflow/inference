@@ -66,7 +66,8 @@ for contributor and maintainer responsibilities.
   - `DetectionsOffset` grows each box along its own axes, around its centre
     and at the same angle: `offset_x` is added to its width (the side along
     its front edge), `offset_y` to its height. Boxes are not clamped to the
-    image.
+    image. A negative offset that uses up the width or the height of a box
+    fails with an input error.
   - `DetectionsRename` gives names and class ids by the same rules as for
     other detections. Each box keeps its `heading` flag, and `class_heading`
     of the prediction follows the new names. A mapping that gives one name to
@@ -76,7 +77,9 @@ for contributor and maintainer responsibilities.
     degrees). This changes results of existing Workflows that read `size` of
     oriented detections: `DetectionsPropertyExtract`,
     `ExtractDetectionProperty` (for example a size condition in Detections
-    Filter) and `SortDetections` with mode `size`.
+    Filter) and `SortDetections` with mode `size`. Oriented detections that
+    carry no corners keep the area of their bounds (Detections Stitch v1 with
+    non-max merging returns such detections with tensor data representation).
 
 ## `0.10.0`
 

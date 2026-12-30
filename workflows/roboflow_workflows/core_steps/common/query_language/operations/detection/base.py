@@ -51,7 +51,8 @@ def _extract_class_name(detection: tuple) -> str:
 
 def _extract_size(detection: tuple) -> float:
     # An oriented detection: the area of the box itself, not of its upright bounds.
-    if (detection[5] or {}).get(NATIVE_OBB):
+    # An oriented detection without corners keeps the bounds area.
+    if (detection[5] or {}).get(NATIVE_OBB) and CORNERS in detection[5]:
         return quad_area([detection[5][CORNERS]]).item()
     xyxy = detection[0]
     return ((xyxy[3] - xyxy[1]) * (xyxy[2] - xyxy[0])).item()
@@ -182,7 +183,11 @@ def _extract_tracker_id_tensor_native(detection: tuple) -> Optional[int]:
 
 def _extract_size_tensor_native(detection: tuple) -> float:
     # An oriented detection: the area of the box itself, not of its upright bounds.
-    if (detection[6] or {}).get(NATIVE_OBB) or (detection[5] or {}).get(NATIVE_OBB):
+    # An oriented detection without corners (Detections Stitch v1 with non-max
+    # merging returns them) keeps the bounds area.
+    if (
+        (detection[6] or {}).get(NATIVE_OBB) or (detection[5] or {}).get(NATIVE_OBB)
+    ) and (detection[5] or {}).get(CORNERS) is not None:
         return quad_area([detection[5][CORNERS]]).item()
     xyxy = detection[0]
     return float((xyxy[3] - xyxy[1]) * (xyxy[2] - xyxy[0]))
