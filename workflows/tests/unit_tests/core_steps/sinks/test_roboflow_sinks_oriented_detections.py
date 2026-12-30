@@ -994,6 +994,65 @@ def test_workflow_keeps_the_quota_skip_when_a_credit_is_given_back(
     assert client.annotate_image_at_roboflow.call_count == 1
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_workflow_uploads_a_fitting_image_with_a_credit_given_back(version) -> None:
+    client, widths = _platform_client(), (WIDTH, WIDTH, WIDTH, _WIDE)
+    client.register_image_at_roboflow.side_effect = [
+        {"id": "a"},
+        {"duplicate": True},
+        {"id": "c"},
+    ]
+    step = dict(_upload_step(version, _LIMIT), minutely_usage_limit=2)
+    if version == "v2":
+        step["data_percentage"] = 100
+    engine = ExecutionEngine.init(
+        workflow_definition={
+            "version": "1.0",
+            "inputs": [
+                {"type": "WorkflowImage", "name": "image"},
+                {
+                    "type": "WorkflowBatchInput",
+                    "name": "predictions",
+                    "kind": ["oriented_object_detection_prediction"],
+                },
+            ],
+            "steps": [dict(_FILTER, predictions="$inputs.predictions"), step],
+            "outputs": [
+                {"type": "JsonField", "name": "sink", "selector": "$steps.upload.*"}
+            ],
+        },
+        init_parameters={
+            "workflows_core.api_key": "key",
+            "workflows_core.platform_client": client,
+            "workflows_core.cache": InMemoryWorkflowsCache(),
+        },
+    )
+
+    try:
+        result = engine.run(
+            runtime_parameters={
+                "image": [
+                    np.zeros((HEIGHT, width, 3), dtype=np.uint8) for width in widths
+                ],
+                "predictions": [_response() for _ in widths],
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    # The duplicate gives its credit back, so the third image, which fits the
+    # size limit, is uploaded. The wide fourth image is skipped by the quota.
+    assert [item["sink"]["message"] for item in result] == [
+        _REGISTERED[0]["message"],
+        "Duplicated image",
+        _REGISTERED[0]["message"],
+        _QUOTA_SKIP[0]["message"],
+    ]
+    assert client.register_image_at_roboflow.call_count == 3
+    assert client.annotate_image_at_roboflow.call_count == 2
+
+
 # --------------------------------------------------------------------------
 # Custom Metadata and Model Monitoring Inference Aggregator
 # --------------------------------------------------------------------------

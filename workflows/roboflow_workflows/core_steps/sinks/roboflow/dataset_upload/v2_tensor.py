@@ -425,9 +425,16 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
         ):
             if granted is not None and item_sampled:
                 position, sampled_before = sampled_before, sampled_before + 1
-                if position >= granted:
-                    # The batch check found no credit for this item. A credit
-                    # given back since then must not let the item through.
+                if position >= granted and is_downscaled_oriented_prediction(
+                    image=image,
+                    prediction=prediction,
+                    persist_predictions=persist_predictions,
+                    max_image_size=max_image_size,
+                ):
+                    # The batch check found no credit for this item, so it did
+                    # not check it. A credit given back since then must not
+                    # let it through. Any other item follows the usual quota
+                    # flow.
                     result.append(
                         {"error_status": False, "message": QUOTA_SKIP_MESSAGE}
                     )

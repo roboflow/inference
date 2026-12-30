@@ -429,9 +429,19 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         for position, (image, prediction, img_name) in enumerate(
             zip(images, predictions, image_names)
         ):
-            if granted is not None and position >= granted:
-                # The batch check found no credit for this item. A credit
-                # given back since then must not let the item through.
+            if (
+                granted is not None
+                and position >= granted
+                and is_downscaled_oriented_prediction(
+                    image=image,
+                    prediction=prediction,
+                    persist_predictions=persist_predictions,
+                    max_image_size=max_image_size,
+                )
+            ):
+                # The batch check found no credit for this item, so it did not
+                # check it. A credit given back since then must not let it
+                # through. Any other item follows the usual quota flow.
                 result.append({"error_status": False, "message": QUOTA_SKIP_MESSAGE})
                 continue
             error_status, message = register_datapoint_at_roboflow(
@@ -583,8 +593,10 @@ def reject_batch_with_downscaled_oriented_prediction(
     Returns:
         Optional[int]: The number of selected items, counted from the start of
         the batch, that the usage quota had a credit for. The caller must skip
-        the selected items after them, since a credit given back during the
-        upload would let an item through that was not checked here. `None`
+        the downscaled oriented uploads among the selected items after them,
+        since a credit given back during the upload would let such an item
+        through that was not checked here. The other items after them follow
+        the usual quota flow. `None`
         when the quota was not read: no item of the batch is a downscaled
         oriented upload, or the registration runs in the background.
 
