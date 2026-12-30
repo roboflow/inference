@@ -1,5 +1,6 @@
 import math
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -873,9 +874,9 @@ def test_oriented_iou_of_one_box_listed_in_another_corner_order() -> None:
     other_start = np.roll(TILTED, 1, axis=1)
     other_winding = TILTED[:, ::-1]
 
-    # The same footprint. The value can differ from 1.0 by rounding only.
-    assert oriented_iou(TILTED, other_start)[0, 0] == pytest.approx(1.0, abs=1e-12)
-    assert oriented_iou(TILTED, other_winding)[0, 0] == pytest.approx(1.0, abs=1e-12)
+    # The same footprint: exactly 1.0, in either argument order.
+    assert oriented_iou(TILTED, other_start)[0, 0] == 1.0
+    assert oriented_iou(other_winding, TILTED)[0, 0] == 1.0
     # Corners 0, 2, 1, 3 of a rectangle: the outline crosses itself.
     crossed = TILTED[:, [0, 2, 1, 3]]
     assert oriented_iou(crossed, TILTED)[0, 0] == 0.0
@@ -969,16 +970,82 @@ def test_oriented_iou_skips_pairs_whose_upright_bounds_do_not_overlap(
     assert not np.delete(matrix, 3, axis=1).any()
 
 
+@pytest.mark.parametrize("chunk", [1, 7, 30, 64, 1199, 1200])
 def test_oriented_iou_gives_the_same_result_for_any_chunk_size(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, chunk: int
 ) -> None:
     first, second = random_boxes(40, seed=31, span=200), random_boxes(30, 37, 200)
+    # One block holds all 40 x 30 pairs.
+    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", 10**9)
     whole = oriented_iou(first, second)
     assert (whole > 0).sum() > 300
 
-    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", 7)
+    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", chunk)
 
     assert np.array_equal(oriented_iou(first, second), whole)
+    assert np.array_equal(oriented_iou(second, first), whole.T)
+
+
+@pytest.mark.parametrize(
+    "chunk,rows_per_block", [(1, 1), (29, 1), (30, 1), (95, 3), (600, 20), (5000, 40)]
+)
+def test_oriented_iou_handles_a_bounded_number_of_pairs_per_block(
+    monkeypatch: pytest.MonkeyPatch, chunk: int, rows_per_block: int
+) -> None:
+    # 40 x 30 boxes around one point: every pair is a candidate pair.
+    rng = np.random.default_rng(41)
+    first = np.array(
+        [box(100, 100, 60, 50, degrees) for degrees in rng.uniform(0, 180, 40)]
+    )
+    second = np.array(
+        [box(100, 100, 70, 40, degrees) for degrees in rng.uniform(0, 180, 30)]
+    )
+    handled = []
+    real_shared_areas = oriented_geometry._shared_areas
+
+    def recording_shared_areas(regions_a, regions_b, largest_coordinate):
+        handled.append(len(regions_a))
+        assert len(regions_b) == len(largest_coordinate) == len(regions_a)
+        return real_shared_areas(regions_a, regions_b, largest_coordinate)
+
+    monkeypatch.setattr(oriented_geometry, "_shared_areas", recording_shared_areas)
+    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", chunk)
+
+    matrix = oriented_iou(first, second)
+
+    assert (matrix > 0).all()
+    # Whole rows of the first argument per block: `chunk // Nb`, at least one
+    # and at most all 40.
+    assert rows_per_block == min(40, max(1, chunk // 30))
+    assert max(handled) == rows_per_block * 30 <= max(chunk, 30)
+    assert handled[:-1] == [rows_per_block * 30] * (len(handled) - 1)
+    assert len(handled) == math.ceil(40 / rows_per_block)
+    assert sum(handled) == 40 * 30
+
+
+def test_oriented_iou_block_size_follows_the_second_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The bound is `max(chunk, Nb)` pairs, whichever argument is the long one.
+    long_side = np.array([box(100, 100, 60, 50, degrees) for degrees in range(90)])
+    short_side = long_side[:2]
+    handled = []
+    real_shared_areas = oriented_geometry._shared_areas
+
+    def recording_shared_areas(regions_a, regions_b, largest_coordinate):
+        handled.append(len(regions_a))
+        return real_shared_areas(regions_a, regions_b, largest_coordinate)
+
+    monkeypatch.setattr(oriented_geometry, "_shared_areas", recording_shared_areas)
+    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", 20)
+
+    forward = oriented_iou(short_side, long_side)
+    assert handled == [90, 90]
+    handled.clear()
+    backward = oriented_iou(long_side, short_side)
+    assert handled == [20] * 9
+
+    assert np.array_equal(forward, backward.T)
 
 
 def test_oriented_iou_does_not_modify_its_inputs() -> None:
@@ -990,6 +1057,376 @@ def test_oriented_iou_does_not_modify_its_inputs() -> None:
 
     assert np.array_equal(first, first_before)
     assert np.array_equal(second, second_before)
+
+
+# ------------------------------------- overlap: listings, thin boxes, the grid
+
+# The 8 ways to list one quadrilateral: 4 start corners, 2 directions.
+LISTINGS = [np.roll(np.arange(4), -start) for start in range(4)] + [
+    np.roll(np.arange(4)[::-1], -start) for start in range(4)
+]
+FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
+
+
+def all_listings(corners) -> np.ndarray:
+    """One box listed in all 8 ways, as 8 boxes."""
+    corners = np.asarray(corners, dtype=np.float64).reshape(4, 2)
+    return np.array([corners[order] for order in LISTINGS])
+
+
+def exact_iou(first, second) -> float:
+    """Reference 3: exact rational arithmetic on the same ``float64`` inputs.
+
+    Sutherland-Hodgman clipping with ``fractions.Fraction``: every ``float64``
+    is an exact fraction, so no step rounds. Valid for convex boxes only.
+    """
+
+    def area(points: list) -> Fraction:
+        following = points[1:] + points[:1]
+        return (
+            sum(
+                (x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(points, following)),
+                Fraction(0),
+            )
+            / 2
+        )
+
+    def exact(points) -> list:
+        listed = [(Fraction(float(x)), Fraction(float(y))) for x, y in points]
+        # Counter-clockwise in a y-up frame, so "inside" is on the left.
+        return listed if area(listed) > 0 else listed[::-1]
+
+    subject, clip = exact(first), exact(second)
+    points = subject
+    for (start_x, start_y), (end_x, end_y) in zip(clip, clip[1:] + clip[:1]):
+
+        def side(point: tuple) -> Fraction:
+            across = (end_x - start_x) * (point[1] - start_y)
+            return across - (end_y - start_y) * (point[0] - start_x)
+
+        kept = []
+        for position, current in enumerate(points):
+            previous = points[position - 1]
+            current_side, previous_side = side(current), side(previous)
+            if (current_side >= 0) != (previous_side >= 0):
+                ratio = previous_side / (previous_side - current_side)
+                kept.append(
+                    (
+                        previous[0] + ratio * (current[0] - previous[0]),
+                        previous[1] + ratio * (current[1] - previous[1]),
+                    )
+                )
+            if current_side >= 0:
+                kept.append(current)
+        points = kept
+        if not points:
+            break
+    shared = area(points) if len(points) >= 3 else Fraction(0)
+    union = area(subject) + area(clip) - shared
+    return float(shared / union) if union > 0 else 0.0
+
+
+def test_exact_iou_reference_on_hand_computed_cases() -> None:
+    upright = box(25, 25, 50, 50, 0)
+    shifted = (np.array(upright) + [25.0, 0.0]).tolist()
+
+    assert exact_iou(upright, upright) == 1.0
+    assert exact_iou(upright, upright[::-1]) == 1.0
+    assert exact_iou(upright, shifted) == 1 / 3
+    assert exact_iou(upright, (np.array(upright) + [50.0, 0.0]).tolist()) == 0.0
+    assert exact_iou(TRAPEZOID, box(5, 2, 6, 6, 0)) == 24 / 44
+
+
+def thin_limit_thickness(length: float, cx: float, cy: float, degrees: float) -> float:
+    """The thickness at which a box of this length reaches the thin-box limit.
+
+    The limit is on the area: ``5e8 * eps * m * e``, with ``m`` the largest
+    absolute coordinate and ``e`` the longest edge. For a thin box ``e`` is its
+    length, so the limit on the thickness is ``5e8 * eps * m``.
+    """
+    thickness = 1e-6 * length
+    for _ in range(4):
+        largest = np.abs(np.array(box(cx, cy, length, thickness, degrees))).max()
+        thickness = 5e8 * FLOAT64_EPSILON * largest
+    return thickness
+
+
+def test_the_thin_box_limit_is_the_documented_one() -> None:
+    assert oriented_geometry._THIN_BOX_EPSILONS == 5e8
+    assert oriented_geometry._OVERLAP_GRID_BITS == 46
+    # A long box that reaches 4,000 px: thinner than 4.4e-4 px has no footprint.
+    limit = 5e8 * FLOAT64_EPSILON * 4000.0
+    assert limit == pytest.approx(4.44e-4, rel=1e-3)
+    for factor, expected in ((0.99, 0.0), (1.01, 1.0)):
+        thickness = factor * limit
+        thin = np.array([[[0, 0], [4000, 0], [4000, thickness], [0, thickness]]])
+        assert oriented_iou(thin, thin.copy())[0, 0] == expected
+        assert oriented_iou(thin, thin)[0, 0] == expected
+
+
+def test_oriented_iou_of_the_reported_sliver_is_zero_in_every_listing() -> None:
+    """One footprint that scored 0, 0.5 or 1 against itself, by start corner.
+
+    It is 3.2e-13 px thick at coordinates up to 4,096 px: less than one
+    ``float64`` step there. It is below the thin-box limit, so it has no
+    measurable footprint in any listing.
+    """
+    n = 67110011
+    whole = np.array([[0, 0], [n, n - 1], [2 * n + 1, 2 * n - 1], [n + 1, n]])
+    polygon = whole.astype(np.float64) / 32768
+    assert exact_iou(polygon, polygon[[1, 2, 3, 0]]) == 1.0
+    listed = all_listings(polygon)
+    good = np.array([box(2000, 2000, 300, 300, 45)])
+
+    matrix = oriented_iou(listed, listed.copy())
+
+    assert matrix.shape == (8, 8)
+    assert matrix.tolist() == [[0.0] * 8] * 8
+    assert oriented_iou(listed, good).tolist() == [[0.0]] * 8
+    assert oriented_iou(good, listed).tolist() == [[0.0] * 8]
+
+
+def box_just_above_the_thin_limit() -> np.ndarray:
+    thickness = 1.02 * thin_limit_thickness(4000.0, 2100.0, 1900.0, 33.0)
+    assert 4e-4 < thickness < 5e-4
+    return np.array(box(2100.0, 1900.0, 4000.0, thickness, 33.0))
+
+
+@pytest.mark.parametrize(
+    "corners,other",
+    [
+        (TILTED[0], box(210, 155, 100, 50, 50)),
+        (TRAPEZOID, box(5, 2, 6, 6, 0)),
+        (CONCAVE, box(5, 2, 6, 6, 0)),
+        (box(0, 0, 3.3, 0.04, 43.7), box(0.01, 0, 3.3, 0.04, 44.0)),
+        (
+            box_just_above_the_thin_limit(),
+            box(2100.0, 1900.0 + 1e-4, 4000.0, 6e-4, 33.0 + 1e-9),
+        ),
+    ],
+    ids=["tilted", "trapezoid", "concave", "at_the_origin", "just_above_the_limit"],
+)
+def test_oriented_iou_does_not_depend_on_how_a_box_is_listed(corners, other) -> None:
+    listed, other_listed = all_listings(corners), all_listings(other)
+
+    against_itself = oriented_iou(listed, listed.copy())
+    forward = oriented_iou(listed, other_listed)
+    backward = oriented_iou(other_listed, listed)
+
+    # All 64 pairs of listings of one footprint: exactly 1.0.
+    assert against_itself.tolist() == [[1.0] * 8] * 8
+    assert np.array_equal(oriented_iou(listed, listed), against_itself)
+    # Against another box: one value, bit for bit, in all 64 pairs of listings.
+    assert 0.0 < forward[0, 0] < 1.0
+    assert np.unique(forward).tolist() == [forward[0, 0]]
+    assert np.array_equal(backward, forward.T)
+    # One pair alone gives that value too.
+    assert oriented_iou(listed[5:6], other_listed[2:3])[0, 0] == forward[0, 0]
+
+
+def test_oriented_iou_listing_of_boxes_with_a_negative_zero() -> None:
+    positive = np.array([[[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [0.0, 2.0]]])
+    negative = np.array([[[-0.0, -0.0], [4.0, -0.0], [4.0, 2.0], [-0.0, 2.0]]])
+    other = np.array([box(2, 1, 3, 3, 20)])
+
+    assert oriented_iou(positive, negative)[0, 0] == 1.0
+    scores = [
+        oriented_iou(listing[None], other)[0, 0]
+        for corners in (positive[0], negative[0])
+        for listing in all_listings(corners)
+    ]
+    assert len(set(scores)) == 1 and 0.0 < scores[0] < 1.0
+
+
+def near_duplicates_just_above_the_thin_limit(seed: int) -> list:
+    """Pairs of thin boxes that are nearly the same box, with their size.
+
+    Thickness: 1.001 to 1.1 times the thin-box limit. Lengths from 1e-3 to
+    1e6 px, centred on the origin and up to 30 lengths away from it.
+    """
+    rng = np.random.default_rng(seed)
+    pairs = []
+    for length in (1e-3, 1e-1, 1.0, 30.0, 1e3, 4e3, 1e5, 1e6):
+        for distance in (0.0, 0.3, 1.0, 30.0):
+            for _ in range(3):
+                cx, cy = rng.uniform(-1, 1, 2) * length * distance
+                degrees = rng.uniform(0, 180)
+                thickness = rng.uniform(1.001, 1.1) * thin_limit_thickness(
+                    length, cx, cy, degrees
+                )
+                first = np.array(box(cx, cy, length, thickness, degrees))
+                turn = math.degrees(thickness / length)
+                seconds = [
+                    # A tiny turn.
+                    box(cx, cy, length, thickness, degrees + rng.uniform(-1, 1) * turn),
+                    # A tiny shift.
+                    first + rng.uniform(-0.5, 0.5, 2) * thickness,
+                    # One float64 step per coordinate.
+                    np.nextafter(first, first + rng.choice([-1.0, 1.0], (4, 2))),
+                    # Another thickness.
+                    box(cx, cy, length, thickness * rng.uniform(1.0, 1.5), degrees),
+                    # All of these at once.
+                    np.array(
+                        box(
+                            cx,
+                            cy,
+                            length,
+                            thickness * rng.uniform(1.0, 1.2),
+                            degrees + rng.uniform(-0.3, 0.3) * turn,
+                        )
+                    )
+                    + rng.uniform(-0.2, 0.2, 2) * thickness,
+                ]
+                for second in seconds:
+                    # Relisted from another corner or in the other direction.
+                    relisted = np.array(second)[LISTINGS[rng.integers(0, 8)]]
+                    pairs.append((first, relisted, length))
+    return pairs
+
+
+def test_oriented_iou_just_above_the_thin_limit_stays_within_1e_6_of_exact() -> None:
+    """The documented bound, where the error is largest.
+
+    Largest error measured on 51,200 such pairs (40 seeds): 4.5e-7.
+    """
+    pairs = near_duplicates_just_above_the_thin_limit(seed=103)
+    assert len(pairs) == 480
+    assert {length for _, _, length in pairs} == {
+        1e-3,
+        1e-1,
+        1.0,
+        30.0,
+        1e3,
+        4e3,
+        1e5,
+        1e6,
+    }
+
+    errors, scores = [], []
+    for first, second, _ in pairs:
+        # Both boxes are above the limit: each has a footprint.
+        assert oriented_iou(first[None], first[None].copy())[0, 0] == 1.0
+        assert oriented_iou(second[None], second[None].copy())[0, 0] == 1.0
+        score = oriented_iou(first[None], second[None])[0, 0]
+        assert score == oriented_iou(second[None], first[None])[0, 0]
+        scores.append(score)
+        errors.append(abs(score - exact_iou(first, second)))
+
+    assert max(errors) <= 1e-6
+    # The pairs are near-duplicates, and they are not all the same case.
+    assert min(scores) > 0.1 and (np.array(scores) > 0.99).sum() > 90
+    assert len(set(scores)) > 300
+
+
+# Ordinary boxes that scored 0.0 against a copy of themselves moved by one
+# float64 step per coordinate, before pairs were intersected on a grid.
+ONE_STEP_COPIES = [
+    (
+        [
+            [-1.1881485231505526, -1.164595094633787],
+            [1.2165899524005543, 1.13485132736757],
+            [1.1881485231505526, 1.164595094633787],
+            [-1.2165899524005543, -1.13485132736757],
+        ],
+        [
+            [1.1881485231505529, 1.1645950946337873],
+            [-1.2165899524005541, -1.1348513273675698],
+            [-1.1881485231505524, -1.1645950946337869],
+            [1.2165899524005546, 1.1348513273675702],
+        ],
+    ),
+    (
+        [
+            [-31.441287008961435, -45.43509399345111],
+            [31.45381741182374, 45.42642034320202],
+            [31.441287008961435, 45.43509399345111],
+            [-31.45381741182374, -45.42642034320202],
+        ],
+        [
+            [31.453817411823742, 45.426420343202025],
+            [31.44128700896144, 45.43509399345112],
+            [-31.453817411823735, -45.42642034320201],
+            [-31.44128700896144, -45.435093993451105],
+        ],
+    ),
+    (
+        [
+            [-427.8190065159722, -318.2361499330392],
+            [429.89202179507424, 315.4301809552484],
+            [427.8190065159722, 318.2361499330392],
+            [-429.89202179507424, -315.4301809552484],
+        ],
+        [
+            [-427.81900651597226, -318.23614993303926],
+            [429.8920217950742, 315.4301809552483],
+            [427.81900651597215, 318.23614993303914],
+            [-429.8920217950743, -315.43018095524843],
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "first,second", ONE_STEP_COPIES, ids=["3px", "110px", "1066px"]
+)
+def test_oriented_iou_of_a_box_and_its_copy_one_float_step_away(first, second) -> None:
+    first, second = np.array([first]), np.array([second])
+    assert 0 < np.abs(first[0] - second[0][:, None]).min(axis=0).max() < 1e-12
+    exact = exact_iou(first[0], second[0])
+    assert exact > 1 - 1e-9
+
+    assert oriented_iou(first, second)[0, 0] == pytest.approx(exact, abs=1e-9)
+    assert oriented_iou(second, first)[0, 0] == pytest.approx(exact, abs=1e-9)
+    forward = oriented_iou(all_listings(first), all_listings(second))
+    assert np.unique(forward).tolist() == [oriented_iou(first, second)[0, 0]]
+
+
+def one_step_copies(count: int, seed: int) -> tuple:
+    """Boxes on and around the origin, and copies one ``float64`` step away."""
+    rng = np.random.default_rng(seed)
+    first, second = [], []
+    for _ in range(count):
+        length = 10 ** rng.uniform(0, 3.5)
+        cx, cy = rng.uniform(-1, 1, 2) * length * rng.choice([0.0, 0.3])
+        corners = np.array(
+            box(cx, cy, length, length * 10 ** rng.uniform(-4, 0), rng.uniform(0, 180))
+        )
+        copy = np.nextafter(corners, corners + rng.choice([-1.0, 1.0], (4, 2)))
+        first.append(corners)
+        second.append(copy[LISTINGS[rng.integers(0, 8)]])
+    return np.array(first), np.array(second)
+
+
+def test_oriented_iou_of_one_step_copies_never_collapses() -> None:
+    """Without a precision grid 20 of these 30,000 pairs score 0.0."""
+    first, second = one_step_copies(30_000, seed=107)
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+
+    # A copy one float64 step away shares all but a 1e-9 part of the box.
+    assert forward.min() > 1 - 1e-6
+    assert np.array_equal(forward, backward)
+
+
+def test_oriented_iou_grid_of_a_pair_does_not_depend_on_the_other_pairs() -> None:
+    # Boxes of very different sizes in one call: every pair gets its own grid.
+    shapes = [box(0.3, 0.2, 1.0, 0.4, 25), box(0.5, 0.1, 0.8, 0.5, 70)]
+    scales = [1e-6, 1e-3, 1.0, 37.0, 4e3, 1e6, 1e9]
+    first = np.array([np.array(shapes[0]) * scale for scale in scales])
+    second = np.array([np.array(shapes[1]) * scale for scale in reversed(scales)])
+    same_size = oriented_iou(np.array(shapes[:1]), np.array(shapes[1:]))[0, 0]
+    assert 0.1 < same_size < 0.9
+
+    matrix = oriented_iou(first, second)
+
+    assert matrix.shape == (7, 7)
+    for row in range(7):
+        for column in range(7):
+            alone = oriented_iou(first[row : row + 1], second[column : column + 1])
+            assert alone[0, 0] == matrix[row, column]
+    # Boxes of one size: the score of the two shapes, at every size.
+    assert np.diag(matrix[:, ::-1]) == pytest.approx(same_size, abs=1e-9)
+    assert np.array_equal(oriented_iou(second, first), matrix.T)
 
 
 # ---------------------------------------------------------------- masks
@@ -1170,6 +1607,170 @@ def test_grow_obb_never_turns_a_box_inside_out() -> None:
     assert width == 0.0  # exactly: the two front corners are one point
     assert height == pytest.approx(40.0, abs=1e-9)
     assert collapsed.mean(axis=1) == pytest.approx(np.array([[200.0, 150.0]]))
+
+
+def same_bits(first: np.ndarray, second: np.ndarray) -> bool:
+    """Equal as stored: the sign of a zero counts too."""
+    return first.shape == second.shape and first.tobytes() == second.tobytes()
+
+
+def same_masks(first: np.ndarray, second: np.ndarray, image_hw: tuple) -> bool:
+    return np.array_equal(
+        corners_to_masks(first, image_hw).to_dense(),
+        corners_to_masks(second, image_hw).to_dense(),
+    )
+
+
+def random_integer_quadrilaterals(count: int, seed: int) -> np.ndarray:
+    """Convex quadrilaterals with whole-number corners, as a warp can leave."""
+    rng = np.random.default_rng(seed)
+    result = []
+    while len(result) < count:
+        jitter = rng.uniform(-3, 3, (4, 2))
+        corners = np.round(np.array(box(16, 16, 20, 14, rng.uniform(0, 360))) + jitter)
+        edge = np.roll(corners, -1, axis=0) - corners
+        following = np.roll(edge, -1, axis=0)
+        turns = edge[:, 0] * following[:, 1] - edge[:, 1] * following[:, 0]
+        if (turns > 0).all() or (turns < 0).all():
+            result.append(corners)
+    return np.array(result)
+
+
+def test_grow_obb_by_zero_keeps_the_reported_quadrilateral() -> None:
+    """Zero growth moved a corner by 3.6e-15 and 24 mask pixels with it."""
+    quadrilateral = np.array([[[1.0, 7.0], [26.0, 4.0], [24.0, 28.0], [1.0, 27.0]]])
+    before = quadrilateral.copy()
+
+    grown = grow_obb(quadrilateral, 0, 0)
+
+    assert same_bits(grown, before)
+    assert not np.shares_memory(grown, quadrilateral)
+    assert same_bits(quadrilateral, before)
+    assert same_masks(grown, before, (32, 32))
+    assert corners_to_masks(before, (32, 32)).to_dense().sum() > 400
+
+
+@pytest.mark.parametrize("zero", [0, 0.0, -0.0, [0.0], np.zeros(2_000)])
+def test_grow_obb_by_zero_returns_the_input_bit_for_bit(zero) -> None:
+    quadrilaterals = random_integer_quadrilaterals(2_000, seed=109)
+    rng = np.random.default_rng(113)
+    tilted = np.array(
+        [
+            box(
+                rng.uniform(-20, 600),
+                rng.uniform(-20, 600),
+                rng.uniform(1, 300),
+                rng.uniform(1, 300),
+                rng.uniform(-180, 180),
+            )
+            for _ in range(2_000)
+        ]
+    )
+    if isinstance(zero, np.ndarray):
+        zero = np.where(np.arange(2_000) % 2 == 0, 0.0, -0.0)
+    # A coordinate of -0.0 keeps its sign too.
+    with_negative_zero = np.array([[[-0.0, 0.0], [8.0, -0.0], [8.0, 5.0], [-0.0, 5.0]]])
+
+    for boxes in (
+        quadrilaterals,
+        tilted,
+        quadrilaterals[:, ::-1],
+        tilted[:, [2, 3, 0, 1]],
+    ):
+        grown = grow_obb(boxes, zero, zero)
+        assert same_bits(grown, boxes)
+        assert not np.shares_memory(grown, boxes)
+    assert same_bits(grow_obb(with_negative_zero, 0, 0), with_negative_zero)
+    assert same_masks(grow_obb(quadrilaterals, zero, zero), quadrilaterals, (32, 32))
+    assert same_masks(grow_obb(tilted, zero, zero)[:200], tilted[:200], (700, 700))
+
+
+def test_grow_obb_gives_each_row_of_a_mixed_batch_the_result_it_gets_alone() -> None:
+    quadrilaterals = random_integer_quadrilaterals(60, seed=127)
+    boxes = np.concatenate((quadrilaterals, random_boxes(60, seed=131, span=300)))
+    rng = np.random.default_rng(137)
+    # Zero growth beside growth, shrinking, a collapse and a row left unchanged.
+    dw = rng.choice([0.0, 0.0, 6.0, -2.0, -500.0], len(boxes))
+    dh = rng.choice([0.0, 0.0, 4.0, -1.0, -500.0], len(boxes))
+    boxes[7] = np.nan
+    boxes[9] = [[3.0, 3.0]] * 4
+
+    together = grow_obb(boxes, dw, dh)
+
+    for row in range(len(boxes)):
+        alone = grow_obb(boxes[row : row + 1], dw[row], dh[row])
+        assert same_bits(together[row : row + 1], alone), row
+    unchanged = (dw == 0) & (dh == 0)
+    assert unchanged.sum() > 10 and (~unchanged).sum() > 60
+    assert same_bits(together[unchanged], boxes[unchanged])
+    moved = ~unchanged & np.isfinite(boxes).all(axis=(1, 2))
+    moved[9] = False
+    assert (np.abs(together[moved] - boxes[moved]).max(axis=(1, 2)) > 0.2).all()
+
+
+@pytest.mark.parametrize("axis", ["width", "height"])
+def test_grow_obb_by_zero_on_one_axis_keeps_the_length_of_that_axis(axis: str) -> None:
+    boxes = np.concatenate(
+        (random_boxes(500, seed=139), random_integer_quadrilaterals(500, seed=149))
+    )
+
+    def mean_axes(corners: np.ndarray) -> tuple:
+        front = (corners[:, 1] - corners[:, 0] + corners[:, 2] - corners[:, 3]) / 2
+        side = (corners[:, 3] - corners[:, 0] + corners[:, 2] - corners[:, 1]) / 2
+        return np.linalg.norm(front, axis=1), np.linalg.norm(side, axis=1)
+
+    width, height = mean_axes(boxes)
+    dw, dh = (0, 7.5) if axis == "width" else (7.5, 0)
+    grown = grow_obb(boxes, dw, dh)
+    grown_width, grown_height = mean_axes(grown)
+
+    if axis == "width":
+        assert np.abs(grown_width - width).max() <= 1e-12
+        assert grown_height == pytest.approx(height + 7.5, abs=1e-9)
+    else:
+        assert np.abs(grown_height - height).max() <= 1e-12
+        assert grown_width == pytest.approx(width + 7.5, abs=1e-9)
+    assert grown.mean(axis=1) == pytest.approx(boxes.mean(axis=1), abs=1e-9)
+
+
+def test_grow_obb_of_upright_integer_rectangles_is_exact_in_every_listing() -> None:
+    """Whole-number corners grown by an even whole number stay whole numbers.
+
+    Rebuilding the corners from the centre left a coordinate up to 7.1e-15
+    off the whole number in 1,062 of 20,000 such cases. Where it ends below the
+    whole number, the truncation in ``corners_to_masks`` moves that edge by
+    one pixel.
+    """
+    rng = np.random.default_rng(151)
+    checked = 0
+    for _ in range(5_000):
+        x1, y1 = (int(value) for value in rng.integers(0, 200, 2))
+        size_x, size_y = (int(value) for value in rng.integers(2, 120, 2))
+        x2, y2 = x1 + size_x, y1 + size_y
+        start = int(rng.integers(0, 4))
+        # Growth and shrink that leave both sides positive.
+        grow_x = 2 * int(rng.integers(-((size_x - 1) // 2), 30))
+        grow_y = 2 * int(rng.integers(-((size_y - 1) // 2), 30))
+        assert size_x + grow_x > 0 and size_y + grow_y > 0
+
+        def listed(left: float, top: float, right: float, bottom: float) -> np.ndarray:
+            corners = [[left, top], [right, top], [right, bottom], [left, bottom]]
+            return np.roll(np.array(corners, dtype=np.float64), -start, axis=0)[None]
+
+        corners = listed(x1, y1, x2, y2)
+        expected = listed(
+            x1 - grow_x // 2, y1 - grow_y // 2, x2 + grow_x // 2, y2 + grow_y // 2
+        )
+        # The front axis is corner0 -> corner1: x for an even start corner.
+        dw, dh = (grow_x, grow_y) if start % 2 == 0 else (grow_y, grow_x)
+
+        grown = grow_obb(corners, dw, dh)
+
+        assert np.array_equal(grown, expected), (corners.tolist(), dw, dh)
+        if checked < 300:
+            assert same_masks(grown, expected, (260, 260))
+        checked += 1
+    assert checked == 5_000
 
 
 @pytest.mark.parametrize("degrees", [0, 30, 113, 200])
