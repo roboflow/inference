@@ -3,8 +3,10 @@ import warnings
 
 import numpy as np
 import pytest
+import shapely
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.common import oriented_geometry
 from roboflow_workflows.core_steps.common.oriented import (
     CORNERS,
     native_corners,
@@ -44,6 +46,10 @@ WITH_NAN = [[np.nan, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 WITH_INF = [[np.inf, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
 # A trapezoid: what a rectangle can become after a perspective warp.
 TRAPEZOID = [[0.0, 0.0], [10.0, 0.0], [8.0, 4.0], [2.0, 4.0]]
+# Two more shapes a warp can give: an outline that crosses itself, and a simple
+# quadrilateral with one corner pushed inwards.
+BOW_TIE = [[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]
+CONCAVE = [[0.0, 0.0], [10.0, 0.0], [2.0, 2.0], [0.0, 10.0]]
 
 
 def box(cx: float, cy: float, width: float, height: float, degrees: float) -> list:
@@ -263,6 +269,7 @@ def test_empty_input_gives_empty_results() -> None:
         assert grow_obb(empty, 3, 4).shape == (0, 4, 2)
         assert translate_obb(empty, 3, 4).shape == (0, 4, 2)
         assert oriented_iou(empty, empty).shape == (0, 0)
+        assert oriented_iou(empty, empty).dtype == np.float64
         assert oriented_iou(empty, TILTED).shape == (0, 1)
         assert oriented_iou(TILTED, empty).shape == (1, 0)
         masks = corners_to_masks(empty, (20, 30))
@@ -395,9 +402,82 @@ def test_anchor_points_reject_center_of_mass_and_unknown_positions() -> None:
 
 
 def shapely_iou(first: np.ndarray, second: np.ndarray) -> float:
+    """Reference 1: one pair at a time through the object API of ``shapely``.
+
+    The union comes from its own ``shapely`` operation, not from the sum of the
+    two areas that ``oriented_iou`` uses.
+    """
     polygon_a, polygon_b = Polygon(first), Polygon(second)
     union = polygon_a.union(polygon_b).area
     return polygon_a.intersection(polygon_b).area / union if union > 0 else 0.0
+
+
+def _shoelace(points: np.ndarray) -> float:
+    x, y = (points - points[0]).T
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
+
+
+def clipped_iou(first: np.ndarray, second: np.ndarray) -> float:
+    """Reference 2, without ``shapely``: clip one convex box by the other.
+
+    Sutherland-Hodgman clipping in ``float64``, in coordinates relative to the
+    first corner. Valid for convex boxes only.
+    """
+    origin = np.asarray(first, dtype=np.float64)[0]
+    subject = np.asarray(first, dtype=np.float64) - origin
+    clip = np.asarray(second, dtype=np.float64) - origin
+    area_a, area_b = abs(_shoelace(subject)), abs(_shoelace(clip))
+    inside_sign = 1.0 if _shoelace(clip) > 0 else -1.0
+    points = [tuple(point) for point in subject]
+    for index in range(4):
+        start, end = clip[index], clip[(index + 1) % 4]
+
+        def side(point: tuple) -> float:
+            return inside_sign * (
+                (end[0] - start[0]) * (point[1] - start[1])
+                - (end[1] - start[1]) * (point[0] - start[0])
+            )
+
+        kept = []
+        for position, current in enumerate(points):
+            previous = points[position - 1]
+            current_side, previous_side = side(current), side(previous)
+            if (current_side >= 0) != (previous_side >= 0):
+                ratio = previous_side / (previous_side - current_side)
+                kept.append(
+                    (
+                        previous[0] + ratio * (current[0] - previous[0]),
+                        previous[1] + ratio * (current[1] - previous[1]),
+                    )
+                )
+            if current_side >= 0:
+                kept.append(current)
+        points = kept
+        if not points:
+            break
+    shared = abs(_shoelace(np.array(points))) if len(points) >= 3 else 0.0
+    union = area_a + area_b - shared
+    return shared / union if union > 0 else 0.0
+
+
+def pairwise_iou(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """``oriented_iou`` of row ``i`` against row ``i``, one call per pair."""
+    return np.array(
+        [
+            oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0]
+            for i in range(len(first))
+        ]
+    )
+
+
+def overlapping_random_pairs(count: int, seeds: tuple) -> tuple:
+    """Random rotated boxes; half of the second set is moved onto the first."""
+    first, second = random_boxes(count, seed=seeds[0]), random_boxes(count, seeds[1])
+    rng, half = np.random.default_rng(seeds[2]), count // 2
+    second[:half] += (first[:half].mean(axis=1) - second[:half].mean(axis=1))[
+        :, None, :
+    ] + rng.uniform(-20, 20, (half, 1, 2))
+    return first, second
 
 
 def test_oriented_iou_equals_box_iou_for_upright_boxes() -> None:
@@ -417,27 +497,68 @@ def test_oriented_iou_equals_box_iou_for_upright_boxes() -> None:
             axis=1,
         )
 
+    def upright_iou(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
+        """The upright formula in float64."""
+        a, b = boxes_a[:, None, :], boxes_b[None, :, :]
+        shared_width = np.clip(
+            np.minimum(a[..., 2], b[..., 2]) - np.maximum(a[..., 0], b[..., 0]), 0, None
+        )
+        shared_height = np.clip(
+            np.minimum(a[..., 3], b[..., 3]) - np.maximum(a[..., 1], b[..., 1]), 0, None
+        )
+        shared = shared_width * shared_height
+        area_a = (a[..., 2] - a[..., 0]) * (a[..., 3] - a[..., 1])
+        area_b = (b[..., 2] - b[..., 0]) * (b[..., 3] - b[..., 1])
+        return shared / (area_a + area_b - shared)
+
     result = oriented_iou(as_corners(first), as_corners(second))
+    from_supervision = sv.box_iou_batch(first, second)
 
     assert result.shape == (60, 80)
-    assert result == pytest.approx(sv.box_iou_batch(first, second), abs=1e-6)
+    assert (result > 0).sum() > 1_000, "the boxes must overlap"
+    assert np.abs(result - upright_iou(first, second)).max() <= 1e-9
+    # `sv.box_iou_batch` returns float32 values, so it cannot agree to 1e-9:
+    # the nearest float32 value is up to 6e-8 away from a float64 value in
+    # [0, 1]. Largest difference measured on supervision 0.30.9: 3.0e-8.
+    assert from_supervision.dtype == np.float32
+    assert np.abs(result - from_supervision).max() <= 6e-8
+    assert np.array_equal(result == 0.0, from_supervision == 0.0)
 
 
-def test_oriented_iou_stays_close_to_shapely_on_random_rotated_pairs() -> None:
+def test_oriented_iou_stays_within_1e_6_of_both_references_on_random_pairs() -> None:
     count = 20_000
-    first, second = random_boxes(count, seed=17), random_boxes(count, seed=23)
-    # Move half of the second set next to the first so that most pairs overlap.
-    rng, half = np.random.default_rng(29), count // 2
-    second[:half] += (first[:half].mean(axis=1) - second[:half].mean(axis=1))[
-        :, None, :
-    ] + rng.uniform(-20, 20, (half, 1, 2))
+    first, second = overlapping_random_pairs(count, seeds=(17, 23, 29))
 
-    result = np.array(
-        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
-    )
+    result = pairwise_iou(first, second)
     reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
+    clipped = np.array([clipped_iou(a, b) for a, b in zip(first, second)])
 
     assert (reference > 0.05).sum() > 6_000, "the pairs must overlap"
+    assert np.abs(result - reference).max() <= 1e-6
+    assert np.abs(result - clipped).max() <= 1e-6
+    assert result.dtype == np.float64
+    assert ((0.0 <= result) & (result <= 1.0)).all()
+
+
+def test_oriented_iou_agrees_with_supervision_on_random_pairs() -> None:
+    """``sv.oriented_box_iou_batch`` is compared here only; no block code calls it.
+
+    It is reliable for random pairs (largest difference measured on supervision
+    0.30.9: 2.9e-7) and not for boxes that are nearly the same box, so only
+    random pairs are compared.
+    """
+    count = 3_000
+    first, second = overlapping_random_pairs(count, seeds=(53, 59, 61))
+
+    result = pairwise_iou(first, second)
+    reference = np.array(
+        [
+            sv.oriented_box_iou_batch(first[i : i + 1], second[i : i + 1])[0, 0]
+            for i in range(count)
+        ]
+    )
+
+    assert (result > 0.05).sum() > 1_000, "the pairs must overlap"
     assert np.abs(result - reference).max() <= 1e-4
 
 
@@ -465,281 +586,410 @@ def thin_long_pairs(count: int, seed: int) -> tuple:
     return np.array(first), np.array(second)
 
 
-def test_oriented_iou_on_thin_long_boxes_is_less_exact() -> None:
-    """Outside the 1 to 300 px range ``supervision`` loses precision.
-
-    Measured on supervision 0.30.9: largest difference to shapely 2.9e-4 and a
-    box against itself as low as 0.9996. The bound below is what callers may
-    rely on. It is 10 times looser than for ordinary boxes.
-    """
+def test_oriented_iou_is_as_exact_on_thin_long_boxes() -> None:
     count = 6_000
     first, second = thin_long_pairs(count, seed=43)
 
-    result = np.array(
-        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
-    )
-    against_itself = np.array(
-        [
-            oriented_iou(first[i : i + 1], first[i : i + 1].copy())[0, 0]
-            for i in range(count)
-        ]
-    )
+    result = pairwise_iou(first, second)
+    against_itself = pairwise_iou(first, first.copy())
     reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
+    clipped = np.array([clipped_iou(a, b) for a, b in zip(first, second)])
 
     assert (reference > 0.05).sum() > 5_000, "the pairs must overlap"
-    assert np.abs(result - reference).max() <= 1e-3
-    assert np.abs(against_itself - 1.0).max() <= 1e-3
+    assert np.abs(result - reference).max() <= 1e-6
+    assert np.abs(result - clipped).max() <= 1e-6
     assert ((0.0 <= result) & (result <= 1.0)).all()
-    assert (against_itself <= 1.0).all()
+    assert (against_itself == 1.0).all()
 
 
-def test_oriented_iou_matrix_matches_pairwise_calls() -> None:
+def test_oriented_iou_matrix_matches_pairwise_references() -> None:
     first, second = random_boxes(40, seed=31, span=200), random_boxes(30, 37, 200)
 
     matrix = oriented_iou(first, second)
     reference = np.array([[shapely_iou(a, b) for b in second] for a in first])
+    clipped = np.array([[clipped_iou(a, b) for b in second] for a in first])
 
-    assert matrix.shape == (40, 30)
-    assert np.abs(matrix - reference).max() <= 1e-4
-    # Passing one object twice takes the shortcut of supervision: one direction
-    # is computed and mirrored. On these random boxes both directions agree.
-    # For nearly identical boxes they can differ; see the argument-order tests.
-    assert oriented_iou(first, first) == pytest.approx(
-        oriented_iou(first, first.copy()), abs=1e-6
-    )
-
-
-@pytest.mark.parametrize(
-    "name,first,second",
-    [
-        ("identical", box(200, 150, 120, 40, 30), box(200, 150, 120, 40, 30)),
-        (
-            "angle differs by 1e-6 degrees",
-            box(200, 150, 120, 40, 30),
-            box(200, 150, 120, 40, 30 + 1e-6),
-        ),
-        (
-            "angle differs by 1e-4 degrees",
-            box(200, 150, 120, 40, 30),
-            box(200, 150, 120, 40, 30 + 1e-4),
-        ),
-        (
-            "angle differs by 1e-6 radians",
-            box(200, 150, 120, 40, 30),
-            box(200, 150, 120, 40, 30 + math.degrees(1e-6)),
-        ),
-        (
-            "angle differs by 1e-4 radians",
-            box(200, 150, 120, 40, 30),
-            box(200, 150, 120, 40, 30 + math.degrees(1e-4)),
-        ),
-        (
-            "shifted by 0.01 px",
-            box(200, 150, 120, 40, 30),
-            box(200.01, 150, 120, 40, 30),
-        ),
-        ("touching edges", box(100, 100, 50, 50, 0), box(150, 100, 50, 50, 0)),
-        (
-            "touching edges, rotated",
-            box(100, 100, 50, 20, 30),
-            box(
-                100 + 50 * math.cos(math.radians(30)),
-                100 + 50 * math.sin(math.radians(30)),
-                50,
-                20,
-                30,
-            ),
-        ),
-        ("touching corners", box(100, 100, 50, 50, 0), box(150, 150, 50, 50, 0)),
-        ("containment", box(200, 150, 120, 40, 30), box(200, 150, 60, 20, 30)),
-        (
-            "containment, other angle",
-            box(200, 150, 120, 80, 30),
-            box(200, 150, 30, 30, 75),
-        ),
-        ("far apart", box(0, 0, 10, 10, 10), box(500, 500, 10, 10, 50)),
-    ],
-)
-def test_oriented_iou_on_nearly_collinear_cases(name: str, first, second) -> None:
-    first, second = np.array([first]), np.array([second])
-
-    result = oriented_iou(first, second)[0, 0]
-
-    assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-4), name
-    assert 0.0 <= result <= 1.0
+    assert matrix.shape == (40, 30) and matrix.dtype == np.float64
+    assert (matrix > 0).sum() > 300, "the boxes must overlap"
+    assert np.abs(matrix - reference).max() <= 1e-6
+    assert np.abs(matrix - clipped).max() <= 1e-6
+    # A value of the matrix is the value of the pair computed on its own.
+    assert matrix[7, 11] == oriented_iou(first[7:8], second[11:12])[0, 0]
 
 
 def float32_rounding(corners: list) -> list:
     return np.array(corners, dtype=np.float32).astype(np.float64).tolist()
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "supervision 0.30.9: sv.oriented_box_iou_batch scores two nearly "
-        "identical boxes far too low (it intersects them in float32 with "
-        "cv2.intersectConvexConvex). Decision 2 of the OBB consumer blocks plan "
-        "binds oriented_iou to that function, so the defect is recorded here "
-        "and not worked around. These cases pass once the function is fixed "
-        "upstream or decision 2 changes."
+NEARLY_COLLINEAR_CASES = [
+    ("identical", box(200, 150, 120, 40, 30), box(200, 150, 120, 40, 30)),
+    (
+        "angle differs by 1e-6 degrees",
+        box(200, 150, 120, 40, 30),
+        box(200, 150, 120, 40, 30 + 1e-6),
     ),
-)
+    (
+        "angle differs by 1e-4 degrees",
+        box(200, 150, 120, 40, 30),
+        box(200, 150, 120, 40, 30 + 1e-4),
+    ),
+    (
+        "angle differs by 1e-6 radians",
+        box(200, 150, 120, 40, 30),
+        box(200, 150, 120, 40, 30 + math.degrees(1e-6)),
+    ),
+    (
+        "angle differs by 1e-4 radians",
+        box(200, 150, 120, 40, 30),
+        box(200, 150, 120, 40, 30 + math.degrees(1e-4)),
+    ),
+    ("shifted by 0.01 px", box(200, 150, 120, 40, 30), box(200.01, 150, 120, 40, 30)),
+    ("touching edges", box(100, 100, 50, 50, 0), box(150, 100, 50, 50, 0)),
+    (
+        "touching edges, rotated",
+        box(100, 100, 50, 20, 30),
+        box(
+            100 + 50 * math.cos(math.radians(30)),
+            100 + 50 * math.sin(math.radians(30)),
+            50,
+            20,
+            30,
+        ),
+    ),
+    ("touching corners", box(100, 100, 50, 50, 0), box(150, 150, 50, 50, 0)),
+    ("containment", box(200, 150, 120, 40, 30), box(200, 150, 60, 20, 30)),
+    ("containment, other angle", box(200, 150, 120, 80, 30), box(200, 150, 30, 30, 75)),
+    ("far apart", box(0, 0, 10, 10, 10), box(500, 500, 10, 10, 50)),
+    # The next four pairs are the ones `sv.oriented_box_iou_batch` of
+    # supervision 0.30.9 gets wrong: 0.70154, 0.47337, 0.0, and 0.99998 or
+    # 0.64497 depending on the argument order. Correct: 0.99998 to 1.0.
+    (
+        "120x4 px at 113 degrees, turned by 1e-6 radians",
+        box(200, 150, 120, 4, 113),
+        box(200, 150, 120, 4, 113 + math.degrees(1e-6)),
+    ),
+    (
+        "300x40 px at 1 degree, against its float32 rounding",
+        box(150, 300, 300, 40, 1),
+        float32_rounding(box(150, 300, 300, 40, 1)),
+    ),
+    (
+        "20x20 px at 36 degrees, moved by 1e-6 px along both axes",
+        box(200, 150, 20, 20, 36),
+        box(200 + 1e-6, 150 + 1e-6, 20, 20, 36),
+    ),
+    (
+        "120x4 px at 128 degrees, turned by 1e-6 radians",
+        box(200, 150, 120, 4, 128),
+        box(200, 150, 120, 4, 128 + math.degrees(1e-6)),
+    ),
+]
+# Pairs of boxes that differ by less than 2e-4 px and must score above 0.9999.
+NEARLY_IDENTICAL_NAMES = [name for name, _, _ in NEARLY_COLLINEAR_CASES[-4:]]
+
+
 @pytest.mark.parametrize(
     "name,first,second",
-    [
-        (
-            # Measured: 0.70154 against 0.99998 from shapely.
-            "120x4 px at 113 degrees, turned by 1e-6 radians",
-            box(200, 150, 120, 4, 113),
-            box(200, 150, 120, 4, 113 + math.degrees(1e-6)),
-        ),
-        (
-            # Measured: 0.47337 against 1.00000 from shapely.
-            "300x40 px at 1 degree, against its float32 rounding",
-            box(150, 300, 300, 40, 1),
-            float32_rounding(box(150, 300, 300, 40, 1)),
-        ),
-        (
-            # Measured: 0.0 against 1.00000 from shapely.
-            "20x20 px at 36 degrees, moved by 1e-6 px along both axes",
-            box(200, 150, 20, 20, 36),
-            box(200 + 1e-6, 150 + 1e-6, 20, 20, 36),
-        ),
-    ],
+    NEARLY_COLLINEAR_CASES,
+    ids=[name for name, _, _ in NEARLY_COLLINEAR_CASES],
 )
-def test_oriented_iou_of_nearly_identical_boxes(name: str, first, second) -> None:
-    """Known defect: see the accuracy part of the ``oriented_iou`` docstring.
-
-    The assertion states the correct value. Do not use ``oriented_iou`` to
-    decide that two boxes are the same box while these cases fail.
-    """
+def test_oriented_iou_on_nearly_collinear_cases(name: str, first, second) -> None:
     first, second = np.array([first]), np.array([second])
-    assert not np.array_equal(first, second)
-    assert np.abs(first - second).max() < 2e-4
 
     result = oriented_iou(first, second)[0, 0]
 
-    assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-4), name
-
-
-def test_oriented_iou_of_bit_for_bit_equal_boxes_is_not_affected() -> None:
-    # The three boxes of the cases above, each against an equal copy of itself.
-    for corners in (
-        box(200, 150, 120, 4, 113),
-        box(150, 300, 300, 40, 1),
-        box(200, 150, 20, 20, 36),
-    ):
-        first = np.array([corners])
-
-        assert oriented_iou(first, first.copy())[0, 0] == pytest.approx(1.0, abs=1e-4)
-
-
-ARGUMENT_ORDER_DEFECT = pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "supervision 0.30.9: for two nearly identical boxes "
-        "sv.oriented_box_iou_batch gives different scores for the two argument "
-        "orders (0.99998 and 0.64497 for the pair below), and its "
-        "self-comparison shortcut mirrors one of them. Decision 2 of the OBB "
-        "consumer blocks plan binds oriented_iou to that function, so the "
-        "defect is recorded here and not worked around. These cases pass once "
-        "the function is fixed upstream or decision 2 changes."
-    ),
-)
-
-
-def order_dependent_pair() -> tuple:
-    """A 120x4 px box at 128 degrees and the same box turned by 1e-6 rad."""
-    first = np.array([box(200, 150, 120, 4, 128)])
-    second = np.array([box(200, 150, 120, 4, 128 + math.degrees(1e-6))])
-    assert not np.array_equal(first, second)
-    assert np.abs(first - second).max() < 2e-4
-    return first, second
-
-
-@ARGUMENT_ORDER_DEFECT
-def test_oriented_iou_of_a_nearly_identical_pair_is_exact_in_both_orders() -> None:
-    """Known defect: see "argument order" in the ``oriented_iou`` docstring."""
-    first, second = order_dependent_pair()
-    reference = shapely_iou(first[0], second[0])
-    assert reference == pytest.approx(0.99998498, abs=1e-7)
-
-    forward = oriented_iou(first, second)[0, 0]
-    backward = oriented_iou(second, first)[0, 0]
-
-    # Measured: 0.99998423 and 0.64497003.
-    assert forward == pytest.approx(reference, abs=1e-4)
-    assert backward == pytest.approx(reference, abs=1e-4)
-
-
-@ARGUMENT_ORDER_DEFECT
-def test_oriented_iou_does_not_depend_on_the_argument_order() -> None:
-    first, second = order_dependent_pair()
-
-    forward, backward = oriented_iou(first, second), oriented_iou(second, first)
-
-    assert forward.shape == backward.T.shape == (1, 1)
-    assert forward == pytest.approx(backward.T, abs=1e-4)
-
-
-@ARGUMENT_ORDER_DEFECT
-def test_oriented_iou_of_one_object_equals_oriented_iou_of_its_copy() -> None:
-    both = np.concatenate(order_dependent_pair())
-
-    same_object, copied = oriented_iou(both, both), oriented_iou(both, both.copy())
-
-    # Measured at [1, 0]: 0.99998423 (mirrored from [0, 1]) and 0.64497003.
-    assert same_object.shape == copied.shape == (2, 2)
-    assert same_object == pytest.approx(copied, abs=1e-4)
-
-
-@ARGUMENT_ORDER_DEFECT
-def test_oriented_iou_does_not_depend_on_the_row_order() -> None:
-    first, second = order_dependent_pair()
-    rows = np.concatenate((first, second))
-    reversed_rows = np.concatenate((second, first))
-
-    matrix = oriented_iou(rows, rows)
-    reversed_matrix = oriented_iou(reversed_rows, reversed_rows)
-
-    # Measured off the diagonal: 0.99998423 and 0.64497003.
-    assert matrix.shape == reversed_matrix.shape == (2, 2)
-    assert matrix == pytest.approx(reversed_matrix[::-1, ::-1], abs=1e-4)
-
-
-def test_oriented_iou_of_random_pairs_does_not_depend_on_the_argument_order() -> None:
-    """Random pairs are not affected. Largest difference measured: 2.5e-7."""
-    count = 3_000
-    first, second = random_boxes(count, seed=53), random_boxes(count, seed=59)
-    # Move half of the second set next to the first so that many pairs overlap.
-    rng, half = np.random.default_rng(61), count // 2
-    second[:half] += (first[:half].mean(axis=1) - second[:half].mean(axis=1))[
-        :, None, :
-    ] + rng.uniform(-20, 20, (half, 1, 2))
-
-    forward = np.array(
-        [oriented_iou(first[i : i + 1], second[i : i + 1])[0, 0] for i in range(count)]
-    )
-    backward = np.array(
-        [oriented_iou(second[i : i + 1], first[i : i + 1])[0, 0] for i in range(count)]
-    )
-
-    assert (forward > 0.05).sum() > 1_000, "the pairs must overlap"
-    assert np.abs(forward - backward).max() <= 1e-4
+    assert result == pytest.approx(shapely_iou(first[0], second[0]), abs=1e-6), name
+    assert result == pytest.approx(clipped_iou(first[0], second[0]), abs=1e-6), name
+    assert 0.0 <= result <= 1.0
+    assert result == oriented_iou(second, first)[0, 0]
+    if name in NEARLY_IDENTICAL_NAMES:
+        assert not np.array_equal(first, second)
+        assert np.abs(first - second).max() < 2e-4
+        assert result > 0.9999
 
 
 def test_oriented_iou_known_values() -> None:
     tilted = TILTED
     half = np.array([box(200, 150, 60, 20, 30)])
     crossing = np.array([box(200, 150, 120, 40, -30)])
+    upright = np.array([box(100, 100, 50, 50, 0)])
 
-    assert oriented_iou(tilted, tilted)[0, 0] == pytest.approx(1.0, abs=1e-6)
-    assert oriented_iou(tilted, half)[0, 0] == pytest.approx(0.25, abs=1e-6)
+    assert oriented_iou(tilted, tilted.copy())[0, 0] == 1.0
+    assert oriented_iou(tilted, half)[0, 0] == pytest.approx(0.25, abs=1e-12)
     # Two 40 px wide strips crossing at 60 degrees share a 40/sin(60) rhombus.
     shared = 40 * 40 / math.sin(math.radians(60))
     assert oriented_iou(tilted, crossing)[0, 0] == pytest.approx(
-        shared / (9600 - shared), abs=1e-5
+        shared / (9600 - shared), abs=1e-12
     )
+    # Shifted by half of its width: 1250 shared of 3750 covered.
+    assert oriented_iou(upright, upright + [25.0, 0.0])[0, 0] == pytest.approx(
+        1 / 3, abs=1e-12
+    )
+    # Touching along an edge or at a corner is no overlap.
+    assert oriented_iou(upright, upright + [50.0, 0.0])[0, 0] == 0.0
+    assert oriented_iou(upright, upright + [50.0, 50.0])[0, 0] == 0.0
+
+
+def nearly_identical_sweep() -> tuple:
+    """The kind of pairs `sv.oriented_box_iou_batch` scores too low.
+
+    30 box sizes, 36 angles, 4 ways of making an almost equal second box.
+    """
+    first, second = [], []
+    for width in (20, 60, 120, 200, 300):
+        for height in (1, 4, 10, 20, 40, 120):
+            for degrees in range(0, 180, 5):
+                corners = box(200, 150, width, height, degrees)
+                first += [corners] * 4
+                second += [
+                    box(200, 150, width, height, degrees + math.degrees(1e-6)),
+                    box(200, 150, width, height, degrees + math.degrees(1e-7)),
+                    box(200 + 1e-6, 150 + 1e-6, width, height, degrees),
+                    float32_rounding(corners),
+                ]
+    return np.array(first), np.array(second)
+
+
+def test_oriented_iou_of_nearly_identical_boxes_is_exact() -> None:
+    first, second = nearly_identical_sweep()
+    assert len(first) == 4_320
+    assert np.abs(first - second).max() < 2e-4
+
+    forward, backward = pairwise_iou(first, second), pairwise_iou(second, first)
+    reference = np.array([shapely_iou(a, b) for a, b in zip(first, second)])
+    clipped = np.array([clipped_iou(a, b) for a, b in zip(first, second)])
+
+    assert np.abs(forward - reference).max() <= 1e-6
+    assert np.abs(forward - clipped).max() <= 1e-6
+    assert forward.min() > 0.999
+    assert np.array_equal(forward, backward)
+
+
+def boxes_of_every_kind() -> np.ndarray:
+    """Random boxes, nearly identical boxes, equal boxes and broken boxes."""
+    first, second = nearly_identical_sweep()
+    return np.concatenate(
+        (
+            random_boxes(60, seed=71, span=200),
+            first[::97],
+            second[::97],
+            first[::97],
+            np.array([TRAPEZOID, POINT, LINE, WITH_NAN, WITH_INF, BOW_TIE, CONCAVE]),
+        )
+    )
+
+
+def test_oriented_iou_is_symmetric() -> None:
+    first, second = boxes_of_every_kind(), boxes_of_every_kind()[::-2].copy()
+
+    forward, backward = oriented_iou(first, second), oriented_iou(second, first)
+
+    assert forward.shape == (len(first), len(second))
+    assert (forward > 0.999).sum() > 100, "nearly identical boxes must be compared"
+    assert np.array_equal(forward, backward.T)
+
+
+def test_oriented_iou_does_not_depend_on_the_row_order() -> None:
+    first, second = boxes_of_every_kind(), boxes_of_every_kind()[::-2].copy()
+    rng = np.random.default_rng(73)
+    order_a, order_b = rng.permutation(len(first)), rng.permutation(len(second))
+
+    matrix = oriented_iou(first, second)
+    reordered = oriented_iou(first[order_a], second[order_b])
+
+    assert np.array_equal(reordered, matrix[np.ix_(order_a, order_b)])
+    # The other rows do not matter either: a pair alone gives the same value.
+    for row, column in ((0, 0), (65, 3), (len(first) - 8, len(second) - 1)):
+        alone = oriented_iou(first[row : row + 1], second[column : column + 1])
+        assert alone[0, 0] == matrix[row, column]
+
+
+def test_oriented_iou_does_not_depend_on_object_identity() -> None:
+    boxes = boxes_of_every_kind()
+
+    same_object = oriented_iou(boxes, boxes)
+    copied = oriented_iou(boxes, boxes.copy())
+
+    assert np.array_equal(same_object, copied)
+    assert np.array_equal(same_object, same_object.T)
+    assert np.array_equal(same_object, oriented_iou(boxes.tolist(), boxes))
+    assert np.array_equal(
+        same_object, oriented_iou(torch.tensor(boxes), torch.tensor(boxes))
+    )
+    # The last seven rows: a trapezoid, five boxes without a footprint and a
+    # concave quadrilateral.
+    valid = np.ones(len(boxes), dtype=bool)
+    valid[-6:-1] = False
+    assert (np.diag(same_object)[valid] == 1.0).all()
+    assert (same_object[~valid] == 0.0).all() and (same_object[:, ~valid] == 0.0).all()
+
+
+def test_oriented_iou_of_one_nearly_identical_pair_in_every_arrangement() -> None:
+    """The pair for which ``sv.oriented_box_iou_batch`` depends on the order.
+
+    A 120x4 px box at 128 degrees and the same box turned by 1e-6 rad.
+    Supervision 0.30.9 gives 0.99998 for (A, B) and 0.64497 for (B, A).
+    """
+    first = np.array([box(200, 150, 120, 4, 128)])
+    second = np.array([box(200, 150, 120, 4, 128 + math.degrees(1e-6))])
+    reference = shapely_iou(first[0], second[0])
+    assert reference == pytest.approx(0.99998498, abs=1e-7)
+    rows, reversed_rows = np.concatenate((first, second)), np.concatenate(
+        (second, first)
+    )
+
+    forward, backward = (
+        oriented_iou(first, second)[0, 0],
+        oriented_iou(second, first)[0, 0],
+    )
+    matrix, reversed_matrix = oriented_iou(rows, rows), oriented_iou(
+        reversed_rows, reversed_rows
+    )
+
+    assert forward == pytest.approx(reference, abs=1e-6)
+    assert forward == backward
+    assert matrix.tolist() == [[1.0, forward], [forward, 1.0]]
+    assert np.array_equal(matrix, reversed_matrix)
+    assert np.array_equal(matrix, oriented_iou(rows, rows.copy()))
+
+
+def test_oriented_iou_of_quadrilaterals() -> None:
+    trapezoid, concave = np.array([TRAPEZOID]), np.array([CONCAVE])
+    upright = np.array([box(5, 2, 6, 6, 0)])
+
+    # The trapezoid covers 32 px. The box spans x from 2 to 8 and y from -1 to
+    # 5, so it holds the 6x4 px middle part of the trapezoid: 24 px.
+    assert shapely_iou(TRAPEZOID, upright[0]) == pytest.approx(24 / (32 + 36 - 24))
+    assert oriented_iou(trapezoid, upright)[0, 0] == pytest.approx(24 / 44, abs=1e-12)
+    # A concave quadrilateral whose outline does not cross itself is exact too.
+    assert oriented_iou(concave, concave.copy())[0, 0] == 1.0
+    assert oriented_iou(concave, upright)[0, 0] == pytest.approx(
+        shapely_iou(CONCAVE, upright[0]), abs=1e-12
+    )
+    assert 0.0 < oriented_iou(concave, upright)[0, 0] < 1.0
+
+
+def test_oriented_iou_of_one_box_listed_in_another_corner_order() -> None:
+    other_start = np.roll(TILTED, 1, axis=1)
+    other_winding = TILTED[:, ::-1]
+
+    # The same footprint. The value can differ from 1.0 by rounding only.
+    assert oriented_iou(TILTED, other_start)[0, 0] == pytest.approx(1.0, abs=1e-12)
+    assert oriented_iou(TILTED, other_winding)[0, 0] == pytest.approx(1.0, abs=1e-12)
+    # Corners 0, 2, 1, 3 of a rectangle: the outline crosses itself.
+    crossed = TILTED[:, [0, 2, 1, 3]]
+    assert oriented_iou(crossed, TILTED)[0, 0] == 0.0
+
+
+def test_oriented_iou_of_boxes_without_a_footprint_is_zero() -> None:
+    unit = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    broken = np.array(
+        [
+            POINT,
+            LINE,
+            WITH_NAN,
+            WITH_INF,
+            BOW_TIE,
+            unit * 1e200,  # its area is not a float64 number
+            unit * 1.01e75,  # a coordinate above the documented limit
+            unit * 0.99e-75,  # an area below the documented limit
+            unit * 5e-324,  # the smallest float64 number
+        ]
+    )
+    good = np.array([box(0.5, 0.5, 1, 1, 0), box(5, 5, 12, 12, 0)])
+    count = len(broken)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        against_good = oriented_iou(broken, good)
+        against_itself = oriented_iou(broken, broken.copy())
+        good_against_broken = oriented_iou(good, broken)
+
+    assert against_good.tolist() == [[0.0, 0.0]] * count
+    assert against_itself.tolist() == [[0.0] * count] * count
+    assert good_against_broken.tolist() == [[0.0] * count] * 2
+
+
+# At 0.6e75 the largest coordinate of the shifted box is 0.9e75.
+@pytest.mark.parametrize("scale", [1e-74, 1e-40, 1e-6, 1.0, 1e9, 1e40, 0.6e75])
+def test_oriented_iou_is_measured_up_to_the_documented_limits(scale: float) -> None:
+    unit = np.array([[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]])
+    first = unit * scale
+    shifted = first + [0.5 * scale, 0.0]
+    tilted = np.array([box(0.5, 0.5, 1, 1, 30)]) * scale
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        against_itself = oriented_iou(first, first.copy())[0, 0]
+        against_shifted = oriented_iou(first, shifted)[0, 0]
+        against_tilted = oriented_iou(first, tilted)[0, 0]
+
+    assert against_itself == 1.0
+    # Shifted by half of its width: one third of the covered area is shared.
+    assert against_shifted == pytest.approx(1 / 3, abs=1e-12)
+    # The score does not depend on the size of the two boxes.
+    assert against_tilted == pytest.approx(
+        oriented_iou(unit, np.array([box(0.5, 0.5, 1, 1, 30)]))[0, 0], abs=1e-12
+    )
+    assert 0.5 < against_tilted < 1.0
+
+
+def test_oriented_iou_skips_pairs_whose_upright_bounds_do_not_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intersected = []
+    real_intersection = shapely.intersection
+
+    def counting_intersection(first, second, *args, **kwargs):
+        intersected.append(len(first))
+        return real_intersection(first, second, *args, **kwargs)
+
+    monkeypatch.setattr(shapely, "intersection", counting_intersection)
+    near = random_boxes(50, seed=83, span=200)
+    far = random_boxes(40, seed=89, span=200) + 10_000.0
+
+    assert not oriented_iou(near, far).any()
+    assert intersected == []
+
+    # One box of the far set is put on top of one box of the near set.
+    far[3] = near[7] + 0.01
+    matrix = oriented_iou(near, far)
+    bounds_a, bounds_b = corners_to_xyxy(near), corners_to_xyxy(far[3:4])
+    expected_pairs = int(
+        (
+            (bounds_a[:, 0] < bounds_b[:, 2])
+            & (bounds_b[:, 0] < bounds_a[:, 2])
+            & (bounds_a[:, 1] < bounds_b[:, 3])
+            & (bounds_b[:, 1] < bounds_a[:, 3])
+        ).sum()
+    )
+
+    assert sum(intersected) == expected_pairs < 50
+    assert matrix[7, 3] > 0.9
+    assert not np.delete(matrix, 3, axis=1).any()
+
+
+def test_oriented_iou_gives_the_same_result_for_any_chunk_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = random_boxes(40, seed=31, span=200), random_boxes(30, 37, 200)
+    whole = oriented_iou(first, second)
+    assert (whole > 0).sum() > 300
+
+    monkeypatch.setattr(oriented_geometry, "_OVERLAP_PAIRS_PER_CHUNK", 7)
+
+    assert np.array_equal(oriented_iou(first, second), whole)
+
+
+def test_oriented_iou_does_not_modify_its_inputs() -> None:
+    first, second = random_boxes(20, seed=97, span=200), random_boxes(20, 101, 200)
+    first_before, second_before = first.copy(), second.copy()
+
+    oriented_iou(first, second)
+    oriented_iou(first, first)
+
+    assert np.array_equal(first, first_before)
+    assert np.array_equal(second, second_before)
 
 
 # ---------------------------------------------------------------- masks

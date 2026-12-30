@@ -18,6 +18,8 @@ Conventions
   everywhere and yields an empty result of the documented shape. Any other shape
   raises ``ValueError``.
 * Only names exported from ``supervision/__init__.py`` are used.
+* ``oriented_iou`` uses ``shapely``, a declared dependency of this package. It
+  is imported when that function runs, not when this module is imported.
 
 Behaviour per function
 ----------------------
@@ -38,9 +40,9 @@ function               result          degenerate boxes and non-finite values
 ``quad_area``          ``(N,)``        0.0 for a point or a line; NaN propagates
 ``obb_anchor_points``  ``(N, 2)``      all anchors of a point are that point; NaN
                                        propagates
-``oriented_iou``       ``(Na, Nb)``    0.0 for every pair with a zero-area or
-                                       non-finite box, including a box against
-                                       itself
+``oriented_iou``       ``(Na, Nb)``    0.0 for every pair with a zero-area,
+                                       non-finite, self-crossing or out-of-range
+                                       box, including such a box against itself
 ``corners_to_masks``   N masks         the pixels the outline touches (a line or
                                        one pixel); a non-finite box gives an
                                        all-False mask
@@ -73,6 +75,12 @@ _ANCHOR_SIGNS = {
     sv.Position.BOTTOM_RIGHT: (1.0, 1.0),
 }
 _INT32_LIMIT = float(2**31 - 1)
+# `oriented_iou` intersects candidate pairs in chunks of this many, so its
+# working memory does not grow with the number of pairs.
+_OVERLAP_PAIRS_PER_CHUNK = 65536
+# `oriented_iou` measures a box only within these limits; see its docstring.
+_LARGEST_OVERLAP_COORDINATE = 1e75
+_SMALLEST_OVERLAP_AREA = 1e-150
 # Points are collinear when none lies farther from the line through the two
 # extreme points than this fraction of the distance between those two points.
 _COLLINEAR_RELATIVE_TOLERANCE = 1e-9
@@ -240,101 +248,131 @@ def obb_anchor_points(corners: Any, position: Union[sv.Position, str]) -> np.nda
 def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
     """Compute pairwise intersection over union of two sets of boxes.
 
-    A thin wrapper over ``sv.oriented_box_iou_batch``. Both sets must hold convex
-    quadrilaterals; the result for a non-convex one is undefined. Passing the
-    same object twice keeps the self-comparison shortcut of ``supervision``: it
-    computes ``[i, j]`` for ``i <= j`` only and copies each value to ``[j, i]``.
-    The matrix is then symmetric by construction. For the pairs of the known
-    defect below, the copied value can differ from the value a separate
-    computation of ``[j, i]`` gives, so ``oriented_iou(X, X)`` can differ from
-    ``oriented_iou(X, X.copy())``.
+    The overlap is the exact polygon intersection, computed in ``float64`` with
+    ``shapely``: ``area(A and B) / (area(A) + area(B) - area(A and B))``. It is
+    exact for rectangles and for any other quadrilateral whose outline does not
+    cross or touch itself (convex, or simple and concave).
 
-    Accuracy is that of ``supervision``, which intersects the two polygons in
-    ``float32`` with ``cv2.intersectConvexConvex``. Measured on supervision
-    0.30.9 against ``shapely``. Two ranges hold for random pairs (the tests pin
-    both):
+    The value of ``[i, j]`` depends only on the coordinates of ``corners_a[i]``
+    and ``corners_b[j]``:
 
-    * random pairs of boxes with both sides between 1 and 300 px: within 1e-4
-      on 20,000 random rotated pairs. Largest difference measured: 2.2e-7.
-    * random pairs of thin, long boxes (long side 300 to 4000 px, short side 0.5
-      to 5 px) that lie nearly on top of each other: within 1e-3 on 6,000 pairs.
-      Largest difference measured: 2.9e-4. A box compared with a bit-for-bit
-      copy of itself scored as low as 0.9996 instead of 1.0.
+    * it is symmetric: ``oriented_iou(a, b)`` equals ``oriented_iou(b, a).T``
+      bit for bit. Each pair is intersected in one fixed order, chosen from the
+      coordinates of its two boxes;
+    * it does not depend on the order of the rows, on the other rows, or on
+      whether both arguments are the same object;
+    * a box against a box with equal coordinates scores exactly 1.0.
 
-    Known defect: two boxes that are almost, but not bit for bit, the same box
-    can score far too low, down to 0.0. Random pairs do not hit this case. It
-    occurs at any box size. Measured on 5,400 pairs per line (30 sizes from
-    20x1 to 300x120 px, 180 angles each), counting differences above 0.01:
+    Listing the same four corners from another start corner or in the other
+    winding order describes the same box; the score can then differ in the last
+    bits of the ``float64`` value (about 1e-15).
 
-    * second box turned by 1e-7, 1e-6 or 1e-5 rad: 471, 697 and 421 pairs,
-      lowest score 0.08. No pair at 1e-4 rad or more.
-    * second box moved by 1e-6 or 1e-5 px, along x or along both axes: 29 to 89
-      pairs, lowest score 0.0. Larger moves are affected less often: at most 5
-      pairs at 1e-4 px, 12 at 0.01 px and 10 at 0.1 px, and none at 1e-3 px. No
-      pair at 1e-7 px or less. Differences between 1e-4 and 0.003 also occur,
-      in up to 97 pairs, for moves of 1e-4 and 1e-3 px.
-    * second box is the first one rounded to ``float32``: 712 pairs, lowest
-      score 0.0.
-    * bit-for-bit equal boxes are not affected: largest difference 3.1e-5.
+    Boxes without a measurable footprint score 0.0 against every box, themselves
+    included:
 
-    Examples (the tests keep them as expected failures): a 120x4 px box at 113
-    degrees against itself turned by 1e-6 rad scores 0.70 instead of 0.99998; a
-    20x20 px box at 36 degrees against itself moved by 1e-6 px along both axes
-    scores 0.0 instead of 1.0.
+    * a box with a NaN or infinite coordinate;
+    * a box with zero area (a point, a line);
+    * a quadrilateral whose outline crosses or touches itself (a "bow-tie"; a
+      rectangle listed in a non-consecutive corner order is one);
+    * a box outside the range in which the intersection is reliable: a
+      coordinate above 1e75 in absolute value, or an area below 1e-150 square
+      pixels. Reason, measured with shapely 2.0.7 (GEOS 3.11.4) on up to 7,500
+      nearly identical or edge-sharing pairs per box size: the intersection
+      raised ``GEOSException`` for 3 to 29 pairs at every tested size from
+      1e104 to 1e152 px, and from 1e-160 to 1e-104 px for boxes at the origin.
+      It raised for no pair at any tested size from 1e-100 to 1e100 px. The
+      two limits keep 25 orders of magnitude of margin at each end.
 
-    For the affected pairs the result also depends on the argument order, on
-    object identity and on the row order:
-
-    * ``oriented_iou(A, B)`` can differ from ``oriented_iou(B, A)``;
-    * passing the same object twice computes one direction and mirrors it (see
-      above), so ``oriented_iou(X, X)`` can differ from
-      ``oriented_iou(X, X.copy())``;
-    * reordering the rows changes which direction is computed, so the score of
-      one pair of boxes can change with the order of the rows.
-
-    Example (the tests keep it as expected failures): ``A`` is a 120x4 px box
-    at (200, 150) and 128 degrees, ``B`` is ``A`` turned by 1e-6 rad.
-    ``oriented_iou(A, B)`` is 0.99998423 and ``oriented_iou(B, A)`` is
-    0.64497003; ``shapely`` gives 0.99998498. With ``X = [A, B]``,
-    ``oriented_iou(X, X)`` holds 0.99998423 at ``[0, 1]`` and at ``[1, 0]``,
-    ``oriented_iou(X, X.copy())[1, 0]`` is 0.64497003, and with the rows
-    reversed (``Y = [B, A]``) ``oriented_iou(Y, Y)`` holds 0.64497003 at both
-    places. A threshold of 0.8 therefore decides differently for the same two
-    boxes.
-
-    Measured on supervision 0.30.9, difference between the two argument orders:
-
-    * nearly identical pairs: 5,400 pairs (widths 20, 60, 120, 200 and 300 px,
-      heights 1, 4, 10, 20, 40 and 120 px, 180 whole-degree angles, the second
-      box turned by 1e-6 rad): 672 pairs differ by more than 0.01, largest
-      difference 0.386.
-    * random pairs: 3,000 pairs of boxes with both sides between 1 and 300 px,
-      1,387 of them overlapping: largest difference 2.5e-7 (the tests pin 1e-4).
-
-    There is no shortcut for identical boxes. Do not use this function to decide
-    that two boxes are the same box (a threshold such as ``iou >= 0.9999``, or
-    removing duplicates among boxes that differ only by rounding). Callers must
-    not rely on symmetry, on object identity or on the row order for boxes that
-    are nearly the same box. These limits stay until the use of
-    ``sv.oriented_box_iou_batch`` for oriented overlap is reviewed by the
-    maintainers.
+    Cost: pairs whose upright bounds do not overlap are never intersected, so
+    they cost only the comparison of the bounds. Boxes that touch only along an
+    edge or at a corner share no area and score 0.0.
 
     Args:
         corners_a: Boxes of shape ``(Na, 4, 2)``.
         corners_b: Boxes of shape ``(Nb, 4, 2)``.
 
     Returns:
-        Array ``(Na, Nb)`` with values in ``[0, 1]``; ``[i, j]`` compares
-        ``corners_a[i]`` with ``corners_b[j]``.
+        ``float64`` array ``(Na, Nb)`` with values in ``[0, 1]``; ``[i, j]``
+        compares ``corners_a[i]`` with ``corners_b[j]``. An empty side gives
+        ``(0, Nb)``, ``(Na, 0)`` or ``(0, 0)``.
     """
+    # Imported here: `common/oriented.py`, and through it `common/utils.py`,
+    # import this module, and only this function needs shapely.
+    import shapely
+
     boxes_a = _as_corners(corners_a, name="corners_a")
-    boxes_b = (
-        boxes_a if corners_b is corners_a else _as_corners(corners_b, name="corners_b")
-    )
-    # Non-finite boxes score 0.0; keep their arithmetic quiet.
-    with np.errstate(invalid="ignore", over="ignore"):
-        overlaps = sv.oriented_box_iou_batch(boxes_a, boxes_b)
-    return np.asarray(overlaps, dtype=np.float64)
+    boxes_b = _as_corners(corners_b, name="corners_b")
+    overlaps = np.zeros((len(boxes_a), len(boxes_b)), dtype=np.float64)
+    if overlaps.size == 0:
+        return overlaps
+    regions_a, areas_a = _footprints(boxes_a)
+    regions_b, areas_b = _footprints(boxes_b)
+    bounds_a, bounds_b = corners_to_xyxy(boxes_a), corners_to_xyxy(boxes_b)
+    # A box without a footprint has an area of 0.0 here, and NaN bounds compare
+    # as False, so such a box is in no candidate pair.
+    with np.errstate(invalid="ignore"):
+        candidates = (
+            (areas_a > 0)[:, None]
+            & (areas_b > 0)[None, :]
+            & (bounds_a[:, None, 0] < bounds_b[None, :, 2])
+            & (bounds_b[None, :, 0] < bounds_a[:, None, 2])
+            & (bounds_a[:, None, 1] < bounds_b[None, :, 3])
+            & (bounds_b[None, :, 1] < bounds_a[:, None, 3])
+        )
+    all_rows, all_columns = np.nonzero(candidates)
+    flat_a, flat_b = boxes_a.reshape(-1, 8), boxes_b.reshape(-1, 8)
+    for offset in range(0, len(all_rows), _OVERLAP_PAIRS_PER_CHUNK):
+        rows = all_rows[offset : offset + _OVERLAP_PAIRS_PER_CHUNK]
+        columns = all_columns[offset : offset + _OVERLAP_PAIRS_PER_CHUNK]
+        first, second = flat_a[rows], flat_b[columns]
+        # One fixed order per pair of boxes: the box with the smaller value at
+        # the first coordinate where the two differ goes first. The pair (A, B)
+        # and the pair (B, A) are then intersected by the same call.
+        differs = first != second
+        position = differs.argmax(axis=1)
+        pair = np.arange(len(rows))
+        swapped = first[pair, position] > second[pair, position]
+        shared = shapely.area(
+            shapely.intersection(
+                np.where(swapped, regions_b[columns], regions_a[rows]),
+                np.where(swapped, regions_a[rows], regions_b[columns]),
+            )
+        )
+        # Adding two numbers does not depend on their order. Both areas are
+        # positive and the shared area exceeds neither by more than rounding,
+        # so the union is positive.
+        union = areas_a[rows] + areas_b[columns] - shared
+        scores = np.clip(shared / union, 0.0, 1.0)
+        # Equal coordinates: exactly 1.0, not 1.0 minus a rounding error.
+        scores[~differs.any(axis=1)] = 1.0
+        overlaps[rows, columns] = scores
+    return overlaps
+
+
+def _footprints(boxes: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Build one polygon and its area per box, for ``oriented_iou``.
+
+    Returns:
+        ``(polygons, areas)``. A box without a measurable footprint (see
+        ``oriented_iou``) has ``None`` and an area of 0.0.
+    """
+    import shapely
+
+    polygons = np.full(len(boxes), None, dtype=object)
+    areas = np.zeros(len(boxes), dtype=np.float64)
+    # NaN and infinity fail this comparison too.
+    with np.errstate(invalid="ignore"):
+        in_range = np.abs(boxes).max(axis=(1, 2)) <= _LARGEST_OVERLAP_COORDINATE
+    if not in_range.any():
+        return polygons, areas
+    built = shapely.polygons(boxes[in_range])
+    measured = shapely.area(built)
+    # An outline that crosses or touches itself is not a valid polygon, and
+    # GEOS can raise when it intersects one.
+    usable = shapely.is_valid(built) & (measured >= _SMALLEST_OVERLAP_AREA)
+    polygons[in_range] = np.where(usable, built, None)
+    areas[in_range] = np.where(usable, measured, 0.0)
+    return polygons, areas
 
 
 def corners_to_masks(corners: Any, image_hw: Tuple[int, int]) -> sv.CompactMask:
