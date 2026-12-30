@@ -16,6 +16,19 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- Add `roboflow_core/detections_consensus@v2`. It also accepts oriented detections (`oriented_object_detection_prediction`), alone or together with ordinary detections. For an image whose sources all hold ordinary detections it returns what v1 returns. Detections Consensus v1 is unchanged. When at least one source of an image holds oriented detections:
+  - Boxes are matched by the overlap of their true footprints: the four corners of an oriented box, the upright box of an ordinary detection. v1 compares upright bounds, so it matches two thin boxes that cross each other.
+  - The output is oriented detections. Each consensus detection is one of the matched oriented detections, unchanged (corners, front, detection ID), with the confidence aggregated over all matched detections.
+  - `detections_merge_coordinates_aggregation` selects that detection: `max` and `min` take the largest and the smallest polygon area, `average` takes the highest confidence. Coordinates are not averaged.
+  - The class is selected as in v1. When no matched oriented detection has that class, the class of the selected oriented detection is used.
+  - A group of matched detections without an oriented detection is dropped.
+  - Sources of oriented detections must use the same image coordinate system; otherwise the step fails with an input error.
+  - With several sources of oriented detections, class IDs follow the sorted class names of those sources. Compare the result with the original predictions by class name.
+  - Two consensus detections that would share a detection ID get new IDs.
+  - A source of oriented detections built without the `prediction_type` and `inference_id` data columns is accepted.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object
