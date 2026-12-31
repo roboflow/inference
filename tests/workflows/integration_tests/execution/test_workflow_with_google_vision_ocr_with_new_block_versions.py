@@ -181,5 +181,3 @@ GOOGLE_VISION_OCR_PROXY_WORKFLOW = {
         },
     ],
 }
-
-

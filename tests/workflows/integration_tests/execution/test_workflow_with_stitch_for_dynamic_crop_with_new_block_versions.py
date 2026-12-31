@@ -123,5 +123,3 @@ def test_workflow_with_stitch_and_dynamic_crop(
         0,
         0,
     ], "Expected predicted classes to be exactly the same as when test was created"
-
-

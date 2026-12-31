@@ -628,5 +628,3 @@ WORKFLOW_WITH_FRAME_TIMESTAMP_EXTRACTION = {
         },
     ],
 }
-
-
