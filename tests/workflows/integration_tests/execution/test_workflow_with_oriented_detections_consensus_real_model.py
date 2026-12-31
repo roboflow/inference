@@ -1,6 +1,6 @@
 import math
 import os
-from typing import Dict, List
+from typing import Dict, List, Union
 
 import cv2
 import numpy as np
@@ -70,7 +70,9 @@ assert _X_MAX["forklift"] - _X_MAX_MARGIN > LEFT_HALF_X_MAX, _X_MAX
 _CONFIDENCE = {name: confidence for name, _, confidence, _ in EXPECTED}
 
 
-def _filter(name: str, property_name: str, comparator: str, value) -> dict:
+def _filter(
+    name: str, property_name: str, comparator: str, value: Union[float, List[str]]
+) -> dict:
     return {
         "type": "roboflow_core/detections_filter@v1",
         "name": name,

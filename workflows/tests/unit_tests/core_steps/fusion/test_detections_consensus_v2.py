@@ -36,7 +36,7 @@ import random
 from copy import deepcopy
 from datetime import datetime
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 import numpy as np
@@ -124,7 +124,9 @@ def _image() -> WorkflowImageData:
     )
 
 
-def _response(rows, class_heading: Optional[dict] = None, **extras) -> dict:
+def _response(
+    rows: Sequence[tuple], class_heading: Optional[dict] = None, **extras: Any
+) -> dict:
     return {
         "task_type": "oriented-object-detection",
         "image": {"width": WIDTH, "height": HEIGHT},
@@ -155,7 +157,9 @@ def _response(rows, class_heading: Optional[dict] = None, **extras) -> dict:
     }
 
 
-def _oriented(*rows, class_heading: Optional[dict] = None, **extras):
+def _oriented(
+    *rows: tuple, class_heading: Optional[dict] = None, **extras: Any
+) -> Any:
     """Build what the Oriented Object Detection Model block emits for the rows."""
     detections = attach_parents_coordinates_to_sv_detections(
         native_obb_from_inference(_response(rows, class_heading, **extras)), _image()
@@ -163,7 +167,11 @@ def _oriented(*rows, class_heading: Optional[dict] = None, **extras):
     return native_obb_to_tensor(detections) if TENSOR else detections
 
 
-def _upright(*rows, masks: Optional[np.ndarray] = None, image_hw=(HEIGHT, WIDTH)):
+def _upright(
+    *rows: tuple,
+    masks: Optional[np.ndarray] = None,
+    image_hw: Tuple[int, int] = (HEIGHT, WIDTH),
+) -> Any:
     """Build ordinary detections, as an Object Detection Model block emits them.
 
     A row is (x_min, y_min, x_max, y_max, confidence, class id, detection id,
@@ -228,7 +236,7 @@ def _upright(*rows, masks: Optional[np.ndarray] = None, image_hw=(HEIGHT, WIDTH)
     )
 
 
-def _run(module, sources, **overrides) -> dict:
+def _run(module: Any, sources: List[Any], **overrides: Any) -> dict:
     """Run one image through a consensus block; unset parameters take defaults."""
     block_class = getattr(module, "DetectionsConsensusBlockV1", None) or getattr(
         module, "DetectionsConsensusBlockV2"
@@ -252,11 +260,11 @@ def _run(module, sources, **overrides) -> dict:
     return result
 
 
-def _host(value) -> np.ndarray:
+def _host(value: Any) -> np.ndarray:
     return value.detach().cpu().numpy() if hasattr(value, "detach") else value
 
 
-def _rows(detections) -> List[dict]:
+def _rows(detections: Any) -> List[dict]:
     """Read an oriented result as one dict per row, the same in both modes."""
     assert_native_invariants(detections)
     source = native_obb_to_sv(detections)
@@ -274,7 +282,7 @@ def _rows(detections) -> List[dict]:
     ]
 
 
-def _header(detections) -> dict:
+def _header(detections: Any) -> dict:
     return detections.image_metadata if TENSOR else detections.metadata
 
 
@@ -317,7 +325,7 @@ def test_manifest_leaves_the_identifiers_of_v1_to_v1(type_name: str) -> None:
     assert v1.BlockManifest.model_validate(_manifest_definition(type_name))
 
 
-def _input_kinds(manifest) -> List[str]:
+def _input_kinds(manifest: type) -> List[str]:
     schema = manifest.model_json_schema()
     return [
         kind["name"]
@@ -443,7 +451,9 @@ def _comparable(value: Any) -> Any:
     return value
 
 
-def _outcome(module, build_sources, **parameters) -> Any:
+def _outcome(
+    module: Any, build_sources: Callable[[], List[Any]], **parameters: Any
+) -> Any:
     """The comparable result of one run, or the error it raises.
 
     ``uuid4`` gives the same ids in both versions, so the ids of the merged
@@ -457,8 +467,10 @@ def _outcome(module, build_sources, **parameters) -> Any:
             return f"raises {type(error).__name__}: {error}"
 
 
-def _both_versions(build_sources, **parameters) -> Tuple[Any, Any]:
-    def for_module(module) -> dict:
+def _both_versions(
+    build_sources: Callable[[], List[Any]], **parameters: Any
+) -> Tuple[Any, Any]:
+    def for_module(module: Any) -> dict:
         return {
             name: (
                 getattr(module, type(value).__name__)(value.value)
@@ -474,7 +486,7 @@ def _both_versions(build_sources, **parameters) -> Tuple[Any, Any]:
     )
 
 
-def _box_mask(box, image_hw) -> np.ndarray:
+def _box_mask(box: Sequence[float], image_hw: Tuple[int, int]) -> np.ndarray:
     mask = np.zeros(image_hw, dtype=bool)
     x_min, y_min, x_max, y_max = (int(value) for value in box)
     mask[y_min:y_max, x_min:x_max] = True
@@ -482,7 +494,7 @@ def _box_mask(box, image_hw) -> np.ndarray:
 
 
 def test_v2_matches_v1_for_upright_input_when_two_sources_agree() -> None:
-    def build_sources():
+    def build_sources() -> List[Any]:
         return [
             _upright(
                 (10, 20, 110, 80, 0.9, 0, "a-0", "car"),
@@ -512,7 +524,7 @@ def test_v2_matches_v1_for_upright_input_in_every_aggregation_mode(
     boxes = [(10, 20, 110, 80), (14, 26, 100, 90), (8, 18, 120, 84)]
     confidences = [0.9, 0.5, 0.7]
 
-    def build_sources():
+    def build_sources() -> List[Any]:
         return [
             _upright(
                 (*box, confidence, 0, f"s{index}-0", "car"),
@@ -545,7 +557,7 @@ def test_v2_matches_v1_for_upright_input_when_every_source_is_empty() -> None:
 
 
 def test_v2_matches_v1_for_upright_input_with_different_parent_ids() -> None:
-    def build_sources():
+    def build_sources() -> List[Any]:
         first = _upright((10, 20, 110, 80, 0.9, 0, "a-0", "car"))
         second = _upright((12, 22, 112, 84, 0.7, 0, "b-0", "car"))
         if TENSOR:
@@ -1065,7 +1077,7 @@ def test_oriented_sources_with_different_parent_ids_raise_as_in_v1() -> None:
         _run(v2, [first, second])
 
 
-def _without_type_and_inference_id(detections):
+def _without_type_and_inference_id(detections: Any) -> Any:
     """Oriented detections as a custom block built them before these two values."""
     if TENSOR:
         return replace(
@@ -1133,7 +1145,7 @@ def test_sources_with_different_extra_columns() -> None:
     assert "extra" not in native_obb_to_sv(predictions).data
 
 
-def _tracker_ids(detections) -> list:
+def _tracker_ids(detections: Any) -> list:
     if TENSOR:
         return [
             entry["tracker_id"]
@@ -1143,7 +1155,7 @@ def _tracker_ids(detections) -> list:
     return [] if detections.tracker_id is None else detections.tracker_id.tolist()
 
 
-def _tracked_by_bytetrack(row: tuple, frames: int = 4):
+def _tracked_by_bytetrack(row: tuple, frames: int = 4) -> Any:
     """Run the row through ByteTrack v1 on consecutive video frames."""
     module = importlib.import_module(
         f"roboflow_workflows.core_steps.trackers.bytetrack.v1{_SUFFIX}"
@@ -1191,7 +1203,7 @@ def test_tracked_and_untracked_oriented_sources_keep_the_tracker_id_of_each_row(
     ]
 
 
-def _stating(detections, **values):
+def _stating(detections: Any, **values: Any) -> Any:
     """Give the one row of an oriented source optional values, as blocks add them."""
     if TENSOR:
         return replace(
@@ -1268,7 +1280,7 @@ def test_tracked_oriented_source_alone_keeps_its_tracker_id() -> None:
     assert _tracker_ids(predictions) == _tracker_ids(tracked)
 
 
-def _with_grown_bounds(detections, padding: float):
+def _with_grown_bounds(detections: Any, padding: float) -> Any:
     """Grow the upright bounds and leave the corners, as Detection Offset v1 does."""
     grown = _host(detections.xyxy) + np.array([-padding, -padding, padding, padding])
     if TENSOR:
@@ -1469,7 +1481,7 @@ def test_mixed_class_agnostic_group_takes_the_class_of_an_oriented_member(
     assert _header(result["predictions"])["class_heading"] == CLASS_HEADING
 
 
-def _same_box(confidence: float, *, as_oriented: bool):
+def _same_box(confidence: float, *, as_oriented: bool) -> Any:
     """One 120x40 forklift at (200, 150), not turned, in either form."""
     if as_oriented:
         return _oriented(
@@ -1613,7 +1625,7 @@ _ORDINARY_FRAME_KEYS = (
 )
 
 
-def _with_frame(detections, **frame):
+def _with_frame(detections: Any, **frame: Optional[List[int]]) -> Any:
     """Copy ordinary detections with other frame fields; ``None`` removes one."""
     if TENSOR:
         image_metadata = dict(detections.image_metadata)
@@ -1630,7 +1642,7 @@ def _with_frame(detections, **frame):
     return result
 
 
-def _oriented_on(image: WorkflowImageData, *rows):
+def _oriented_on(image: WorkflowImageData, *rows: tuple) -> Any:
     """Build what the Oriented Object Detection Model block emits for an image."""
     height, width = image.get_height_and_width()
     response = _response(rows)
@@ -1641,7 +1653,7 @@ def _oriented_on(image: WorkflowImageData, *rows):
     return native_obb_to_tensor(detections) if TENSOR else detections
 
 
-def _ordinary_on(image: WorkflowImageData, *rows):
+def _ordinary_on(image: WorkflowImageData, *rows: tuple) -> Any:
     """Build ordinary detections with the frame a model block states for an image."""
     parent = image.parent_metadata.origin_coordinates
     root = image.workflow_root_ancestor_metadata.origin_coordinates
@@ -1809,13 +1821,15 @@ def test_mixed_sources_with_different_parent_ids_raise_as_in_v1() -> None:
 class _OrientedModels:
     """Stands in for the model manager: one fixed response per model id."""
 
-    def __init__(self, responses: Dict[str, dict]):
+    def __init__(self, responses: Dict[str, dict]) -> None:
         self._responses = responses
 
-    def add_model(self, **_) -> None:
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, model_id: str, images, **_) -> List[dict]:
+    def run_oriented_object_detection(
+        self, model_id: str, images: List[Dict[str, Any]], **_: Any
+    ) -> List[dict]:
         return [deepcopy(self._responses[model_id]) for _ in images]
 
 
@@ -1840,7 +1854,10 @@ def _json_outputs(step: str = "consensus") -> List[dict]:
 
 
 def _run_workflow(
-    workflow: dict, inputs: dict, init_parameters=None, serialize_results: bool = True
+    workflow: dict,
+    inputs: dict,
+    init_parameters: Optional[Dict[str, Any]] = None,
+    serialize_results: bool = True,
 ) -> dict:
     engine = ExecutionEngine.init(
         workflow_definition=workflow, init_parameters=init_parameters or {}
@@ -2005,7 +2022,9 @@ def test_workflow_crop_of_a_consensus_detection_follows_its_corners(
     assert crop.get_height_and_width() == (94, 124)
 
 
-def _consensus_on_inputs(version: str, kinds: Dict[str, str], **settings) -> dict:
+def _consensus_on_inputs(
+    version: str, kinds: Dict[str, str], **settings: Any
+) -> dict:
     return {
         "version": "1.0",
         "inputs": [
@@ -2025,14 +2044,14 @@ def _consensus_on_inputs(version: str, kinds: Dict[str, str], **settings) -> dic
     }
 
 
-def _oriented_payload(*rows) -> dict:
+def _oriented_payload(*rows: tuple) -> dict:
     payload = _response(rows)
     for prediction in payload["predictions"]:
         prediction["parent_id"] = "image"
     return payload
 
 
-def _upright_payload(*rows) -> dict:
+def _upright_payload(*rows: tuple) -> dict:
     origin = {"offset_x": 0, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
     return {
         "image": {"width": WIDTH, "height": HEIGHT},
@@ -2195,7 +2214,7 @@ def test_workflow_with_oriented_inputs_in_different_image_frames() -> None:
         )
 
 
-def _oriented_payload_at(offset_x: int, *rows) -> dict:
+def _oriented_payload_at(offset_x: int, *rows: tuple) -> dict:
     """An oriented input that states its frame as the ordinary input does."""
     payload = _oriented_payload(*rows)
     origin = {"offset_x": offset_x, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
@@ -2351,7 +2370,7 @@ _TWO_ORIENTED_INPUTS = {
 }
 
 
-def _combine_then_consensus(**settings) -> dict:
+def _combine_then_consensus(**settings: Any) -> dict:
     """Two oriented inputs -> Detections Combine v1 -> Consensus v2, one source."""
     return {
         "version": "1.0",
