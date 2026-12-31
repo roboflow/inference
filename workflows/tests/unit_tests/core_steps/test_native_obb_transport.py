@@ -3,6 +3,7 @@ import json
 import math
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 from uuid import UUID
 
@@ -778,8 +779,11 @@ def test_declared_kind_deserialization_uses_current_carrier(
 )
 @pytest.mark.parametrize("marker", ["both", "image", "rows", "empty"])
 def test_query_geometry_operations_follow_native_boxes_without_mutation(
-    monkeypatch, tensor, operation, marker
-):
+    monkeypatch: pytest.MonkeyPatch,
+    tensor: bool,
+    operation: Dict[str, Any],
+    marker: str,
+) -> None:
     """Apply shift, offset and rename to the oriented box; keep the input as it was."""
     from roboflow_workflows.core_steps.common.oriented import is_native_obb
     from roboflow_workflows.core_steps.common.query_language.operations.core import (
@@ -836,7 +840,7 @@ def test_query_geometry_operations_follow_native_boxes_without_mutation(
     np.testing.assert_allclose(np.asarray(result.xyxy), expected_bounds, atol=1e-4)
 
 
-def _corners_of(obb):
+def _corners_of(obb: List[float]) -> np.ndarray:
     cx, cy, width, height, angle = obb
     c, s = math.cos(angle), math.sin(angle)
     local = np.array(
@@ -1138,7 +1142,7 @@ def test_query_rename_preserves_ordinary_classes_and_ids(
     assert int(result.class_id[0]) == 0
 
 
-def test_query_rename_declaration_includes_native_kind():
+def test_query_rename_declaration_includes_native_kind() -> None:
     from roboflow_workflows.core_steps.common.query_language.entities.operations import (
         DetectionsRename,
     )

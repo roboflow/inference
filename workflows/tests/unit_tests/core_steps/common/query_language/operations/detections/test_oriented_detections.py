@@ -16,6 +16,7 @@ Expected values are computed by hand for one 120x40 box at 30 degrees:
 """
 
 import math
+from typing import Any, List, Optional, Type, Union
 
 import numpy as np
 import pytest
@@ -33,6 +34,7 @@ from roboflow_workflows.core_steps.common.query_language.entities.operations imp
     DetectionsOffset,
     DetectionsRename,
     DetectionsShift,
+    OperationDefinition,
 )
 from roboflow_workflows.core_steps.common.query_language.operations.core import (
     execute_operations,
@@ -99,7 +101,7 @@ def size_above(threshold: float) -> dict:
     }
 
 
-def payload(*rows) -> dict:
+def payload(*rows: tuple) -> dict:
     """The response of an oriented model for the given rows."""
     return {
         "task_type": "oriented-object-detection",
@@ -128,12 +130,14 @@ def payload(*rows) -> dict:
     }
 
 
-def oriented(tensor: bool, *rows):
+def oriented(tensor: bool, *rows: tuple) -> Union[sv.Detections, Detections]:
     detections = native_obb_from_inference(payload(*rows))
     return native_obb_to_tensor(detections) if tensor else detections
 
 
-def upright(tensor: bool, with_corners_column: bool = False):
+def upright(
+    tensor: bool, with_corners_column: bool = False
+) -> Union[sv.Detections, Detections]:
     """Two ordinary boxes; optionally with a corners column but no oriented flag."""
     xyxy = np.array([[10.0, 20.0, 30.0, 60.0], [100.0, 50.0, 400.0, 150.0]])
     class_id = np.array([3, 5])
@@ -154,14 +158,14 @@ def upright(tensor: bool, with_corners_column: bool = False):
     return sv.Detections(xyxy=xyxy, class_id=class_id, confidence=confidence, data=data)
 
 
-def upright_class_names(detections) -> list:
+def upright_class_names(detections: Union[sv.Detections, Detections]) -> list:
     if isinstance(detections, sv.Detections):
         return detections.data["class_name"].tolist()
     names = detections.image_metadata["class_names"]
     return [names[int(class_id)] for class_id in detections.class_id]
 
 
-def rows_of(detections) -> list:
+def rows_of(detections: Union[sv.Detections, Detections]) -> list:
     """(class, class id, heading, [cx, cy, width, height, degrees]) per row."""
     return [
         (
@@ -174,12 +178,12 @@ def rows_of(detections) -> list:
     ]
 
 
-def bounds_of(detections) -> list:
+def bounds_of(detections: Union[sv.Detections, Detections]) -> list:
     return np.asarray(detections.xyxy, dtype=np.float64).tolist()
 
 
 @pytest.fixture(params=[False, True], ids=["numpy", "tensor"])
-def tensor(request, monkeypatch) -> bool:
+def tensor(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
     monkeypatch.setattr(
         detections_base, "ENABLE_TENSOR_DATA_REPRESENTATION", request.param
     )
@@ -544,7 +548,9 @@ def test_upright_detections_keep_their_results(
 @pytest.mark.parametrize(
     "operation", [DetectionsShift, DetectionsOffset, DetectionsRename]
 )
-def test_operation_declares_the_oriented_kind(operation) -> None:
+def test_operation_declares_the_oriented_kind(
+    operation: Type[OperationDefinition],
+) -> None:
     schema = operation.model_json_schema()
 
     for kinds in (schema["input_kind"], schema["output_kind"]):
@@ -672,10 +678,10 @@ def test_workflow_with_query_language_blocks_on_empty_oriented_input() -> None:
 class SlicedImageModel:
     """An oriented model: one 10x6 box at 30 degrees in the first tile only."""
 
-    def add_model(self, **_):
+    def add_model(self, **_: Optional[str]) -> None:
         pass
 
-    def run_oriented_object_detection(self, images, **_):
+    def run_oriented_object_detection(self, images: List[dict], **_: Any) -> List[dict]:
         responses = []
         for index, image in enumerate(images):
             height, width = image["value"].shape[:2]
