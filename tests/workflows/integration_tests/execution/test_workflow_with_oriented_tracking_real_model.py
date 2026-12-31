@@ -15,7 +15,7 @@ scissor lift (a class without a front).
 import math
 import os
 from copy import deepcopy
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import cv2
 import numpy as np
@@ -226,14 +226,14 @@ def _model_engine(
     )
 
 
-def _class_locked(carrier) -> List[bool]:
+def _class_locked(carrier: Any) -> List[bool]:
     """Read `class_locked` per row; the Workflow JSON of oriented rows omits it."""
     if isinstance(carrier, sv.Detections):
         return [bool(value) for value in carrier.data["class_locked"]]
     return [bool(entry["class_locked"]) for entry in carrier.bboxes_metadata or []]
 
 
-def _serialised(carrier, label: str) -> dict:
+def _serialised(carrier: Any, label: str) -> dict:
     """Check the carrier and return its Workflow JSON."""
     assert_native_invariants(carrier)
     result = serialise_native_obb(carrier)

@@ -239,7 +239,7 @@ class BlockManifest(WorkflowBlockManifest):
 
 
 class TrackClassLockBlockV2(WorkflowBlock):
-    def __init__(self):
+    def __init__(self) -> None:
         self._per_video_state: "OrderedDict[str, dict]" = OrderedDict()
 
     @classmethod

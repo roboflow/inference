@@ -95,12 +95,12 @@ STABILIZER_WORKFLOW = {
 }
 
 
-def _renamed(name: str, **changes) -> dict:
+def _renamed(name: str, **changes: typing.Union[float, int, str]) -> dict:
     """An oriented row after a rename to ``name``; it keeps its front."""
     return dict(oriented_row(**changes), **{"class": name})
 
 
-def _stabilize(path: str, frames: list, **parameters) -> list:
+def _stabilize(path: str, frames: list, **parameters: typing.Any) -> list:
     instance = block(path)
     return [
         run(
@@ -243,7 +243,7 @@ def test_stabilizer_v3_keeps_the_header_of_an_empty_oriented_prediction() -> Non
 def test_stabilizer_v3_bounds_match_v2_bounds_for_a_box_that_does_not_turn() -> None:
     # For a box that only moves, blending its corners and blending its upright
     # bounds give the same bounds. v2 on the bounds is the reference.
-    def positions(frame: int):
+    def positions(frame: int) -> dict:
         return oriented_row(cx=200.0 + 9 * frame, cy=150.0 - 4 * frame)
 
     oriented_frames, upright_frames = [], []
@@ -531,7 +531,9 @@ def test_stabilizer_v3_requires_tracker_ids_on_oriented_detections() -> None:
         run(block(CURRENT), image=image(), detections=oriented(oriented_row()))
 
 
-def _tracked_row(tracker_id: typing.Optional[int], **changes) -> dict:
+def _tracked_row(
+    tracker_id: typing.Optional[int], **changes: typing.Union[float, int, str]
+) -> dict:
     """An oriented row as the Workflow JSON states it; ``None`` is a row without an id."""
     row = oriented_row(**changes)
     return row if tracker_id is None else dict(row, tracker_id=tracker_id)
@@ -642,7 +644,7 @@ def _stated(track: int, *, states: typing.Optional[tuple]) -> dict:
     return stated
 
 
-def _track_row(track: int, *, frame: int, **stated) -> dict:
+def _track_row(track: int, *, frame: int, **stated: typing.Any) -> dict:
     """Track 1, 2 or 3 on a frame, as the Workflow JSON states it.
 
     Upright 60x40, 90x40 and 120x40 px boxes at x = 50, 175 and 300 that move
@@ -660,7 +662,9 @@ def _track_row(track: int, *, frame: int, **stated) -> dict:
     return row
 
 
-def _tracks(tracks: tuple, *, frame: int, states: typing.Optional[tuple] = None):
+def _tracks(
+    tracks: tuple, *, frame: int, states: typing.Optional[tuple] = None
+) -> typing.Any:
     """The given tracks on a frame; every row states ``states``, a ``(key, value)``."""
     rows = [
         _track_row(track, frame=frame, **_stated(track, states=states))

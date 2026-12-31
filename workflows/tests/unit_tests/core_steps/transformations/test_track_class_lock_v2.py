@@ -89,7 +89,7 @@ TRACKER_AND_LOCK_WORKFLOW = {
 }
 
 
-def _lock(path: str, frames: list, **parameters) -> list:
+def _lock(path: str, frames: list, **parameters: typing.Any) -> list:
     instance = block(path)
     return [
         run(
@@ -99,7 +99,7 @@ def _lock(path: str, frames: list, **parameters) -> list:
     ]
 
 
-def _names(output) -> list:
+def _names(output: typing.Any) -> list:
     """Read the class name of every row.
 
     An ordinary tensor prediction holds the locked name in the per-row ``class``
@@ -111,11 +111,11 @@ def _names(output) -> list:
     return [str(value) for value in rows_of(output, "class_name")]
 
 
-def _locked(output) -> list:
+def _locked(output: typing.Any) -> list:
     return [bool(value) for value in rows_of(output, "class_locked")]
 
 
-def _votes(instance) -> dict:
+def _votes(instance: typing.Any) -> dict:
     """Read the voting state of every track of the video.
 
     Left out: the last box, and the front of the locked class (see
@@ -132,17 +132,17 @@ def _votes(instance) -> dict:
     }
 
 
-def _lock_heading(instance, tracker_id: int) -> typing.Optional[bool]:
+def _lock_heading(instance: typing.Any, tracker_id: int) -> typing.Optional[bool]:
     """Read whether the locked class of a track had a front when it was locked."""
     return instance._per_video_state["video"]["tracks"][tracker_id]["locked_heading"]
 
 
-def _vehicle(**changes) -> dict:
+def _vehicle(**changes: typing.Union[float, int, str]) -> dict:
     """A "forklift" row (a front) after the rename to "vehicle"."""
     return dict(oriented_row(**dict(FORKLIFT, **changes)), **{"class": "vehicle"})
 
 
-def _load(**changes) -> dict:
+def _load(**changes: typing.Union[float, int, str]) -> dict:
     """A "pallet" row (no front) after the rename to "load"."""
     return dict(oriented_row(**dict(PALLET, **changes)), **{"class": "load"})
 

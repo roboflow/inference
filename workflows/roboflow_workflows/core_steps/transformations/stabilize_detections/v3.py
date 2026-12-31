@@ -130,7 +130,7 @@ class BlockManifest(V2BlockManifest):
 class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
     """Stabilize detections; oriented detections are stabilized on their corners."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         # Oriented detections keep their own state. The ordinary path below
         # never reads it, so it behaves exactly as in v2.

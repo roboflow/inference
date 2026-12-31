@@ -17,7 +17,7 @@ import inspect
 import math
 from copy import deepcopy
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 import supervision as sv
@@ -86,7 +86,9 @@ def oriented_row(
     }
 
 
-def quadrilateral_row(corners: List[List[float]], **changes) -> dict:
+def quadrilateral_row(
+    corners: List[List[float]], **changes: Union[float, int, str]
+) -> dict:
     """Build one row whose box is not a rectangle, as a perspective warp leaves it."""
     row = oriented_row(**changes)
     del row["obb"]
@@ -122,7 +124,7 @@ def oriented(
     *rows: dict,
     tracker_ids: Optional[List[int]] = None,
     class_heading: Optional[dict] = None,
-):
+) -> Any:
     """Build the carrier the Oriented Object Detection Model block emits.
 
     Without rows the prediction is empty and keeps its header. ``tracker_ids``
@@ -151,7 +153,7 @@ def upright(
     confidence: Optional[List[float]] = None,
     tracker_ids: Optional[List[int]] = None,
     kind: str = "object_detection",
-):
+) -> Any:
     """Build an ordinary prediction with the given ``xyxy`` boxes.
 
     ``kind`` is ``object_detection``, ``instance_segmentation`` (every box gets
@@ -203,7 +205,7 @@ def upright(
     return sv_detections_to_native(detections)
 
 
-def block(path: str, **init_parameters):
+def block(path: str, **init_parameters: Any) -> Any:
     """Instantiate the block of ``core_steps.<path>`` for the current mode."""
     module = importlib.import_module(
         f"roboflow_workflows.core_steps.{path}" + ("_tensor" if TENSOR else "")
@@ -220,7 +222,7 @@ def block(path: str, **init_parameters):
     return classes[0](**init_parameters)
 
 
-def run(instance, **overrides) -> Dict[str, Any]:
+def run(instance: Any, **overrides: Any) -> Dict[str, Any]:
     """Call ``run`` with the manifest defaults for everything not overridden."""
     fields = instance.get_manifest().model_fields
     arguments = {}
@@ -234,12 +236,12 @@ def run(instance, **overrides) -> Dict[str, Any]:
     return instance.run(**arguments)
 
 
-def boxes_part(prediction):
+def boxes_part(prediction: Any) -> Any:
     """Return the detections of a prediction; a keypoint tuple holds them second."""
     return prediction[1] if isinstance(prediction, tuple) else prediction
 
 
-def tracker_ids_of(prediction) -> List[int]:
+def tracker_ids_of(prediction: Any) -> List[int]:
     prediction = boxes_part(prediction)
     if isinstance(prediction, sv.Detections):
         if prediction.tracker_id is None:
@@ -248,14 +250,14 @@ def tracker_ids_of(prediction) -> List[int]:
     return [int(entry["tracker_id"]) for entry in prediction.bboxes_metadata or []]
 
 
-def xyxy_of(prediction) -> np.ndarray:
+def xyxy_of(prediction: Any) -> np.ndarray:
     xyxy = boxes_part(prediction).xyxy
     if hasattr(xyxy, "detach"):
         xyxy = xyxy.detach().cpu().numpy()
     return np.asarray(xyxy, dtype=np.float64).reshape(-1, 4)
 
 
-def rows_of(prediction, key: str) -> list:
+def rows_of(prediction: Any, key: str) -> list:
     """Read one per-row value of either carrier, as stored."""
     prediction = boxes_part(prediction)
     if isinstance(prediction, sv.Detections):
@@ -263,7 +265,7 @@ def rows_of(prediction, key: str) -> list:
     return [entry[key] for entry in prediction.bboxes_metadata or []]
 
 
-def numbers_of(prediction, name: str) -> list:
+def numbers_of(prediction: Any, name: str) -> list:
     """Read ``confidence`` or ``class_id`` of either carrier as Python numbers."""
     values = getattr(boxes_part(prediction), name)
     if hasattr(values, "detach"):
@@ -271,7 +273,7 @@ def numbers_of(prediction, name: str) -> list:
     return np.asarray(values).tolist()
 
 
-def header_of(prediction) -> dict:
+def header_of(prediction: Any) -> dict:
     prediction = boxes_part(prediction)
     if isinstance(prediction, sv.Detections):
         return prediction.metadata
@@ -368,17 +370,17 @@ def differences(first: Any, second: Any, path: str = "output") -> List[str]:
     ]
 
 
-def kind_names(kinds) -> List[str]:
+def kind_names(kinds: List[Any]) -> List[str]:
     return [kind.name for kind in kinds]
 
 
-def input_kind_names(manifest, field: str = "detections") -> List[str]:
+def input_kind_names(manifest: Any, field: str = "detections") -> List[str]:
     """Read the kind names a manifest field accepts, in declared order."""
     schema = manifest.model_json_schema()
     return [entry["name"] for entry in schema["properties"][field]["kind"]]
 
 
-def run_workflow(engine, predictions: dict, *, serialize: bool) -> dict:
+def run_workflow(engine: Any, predictions: dict, *, serialize: bool) -> dict:
     """Run one frame of a workflow with the inputs ``image`` and ``predictions``."""
     return engine.run(
         runtime_parameters={

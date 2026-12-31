@@ -255,7 +255,7 @@ def test_tracker_v2_associates_oriented_boxes_on_their_upright_bounds(
 ) -> None:
     # A thin box turns by 90 degrees in place. Its upright bounds do not change
     # (the two boxes themselves barely overlap), so the track keeps its id.
-    def thin(degrees: float):
+    def thin(degrees: float) -> typing.Any:
         return oriented(oriented_row(width=120.0, height=10.0, degrees=degrees))
 
     np.testing.assert_allclose(xyxy_of(thin(45.0)), xyxy_of(thin(-45.0)), atol=1e-9)
