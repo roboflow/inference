@@ -1859,12 +1859,14 @@ class InferenceHTTPClient:
                 that support it. If not provided, the server-side model default is used.
 
         Returns:
-            Union[dict, List[dict]]: Inference results containing the model response.
-                The structure depends on the specific model used.
+            Union[dict, List[dict]]: Results in input order, flattened across requests.
+                A single request keeps its original dict or list. Legacy model
+                stubs return one object per request rather than per image.
 
         Raises:
             HTTPCallErrorError: If there is an error in the HTTP call.
-            HTTPClientError: If there is an error with the server connection.
+            HTTPClientError: If the connection fails or the results cannot be
+                matched to the images in each batch.
         """
         extra_payload = {"model_id": model_id}
         if prompt is not None:
@@ -1883,6 +1885,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            one_result_per_image=True,
         )
         return result
 
@@ -1915,11 +1918,14 @@ class InferenceHTTPClient:
                 that support it. If not provided, the server-side model default is used.
 
         Returns:
-            Union[dict, List[dict]]: Inference results containing the model response.
+            Union[dict, List[dict]]: Results in input order, flattened across requests.
+                A single request keeps its original dict or list. Legacy model
+                stubs return one object per request rather than per image.
 
         Raises:
             HTTPCallErrorError: If there is an error in the HTTP call.
-            HTTPClientError: If there is an error with the server connection.
+            HTTPClientError: If the connection fails or the results cannot be
+                matched to the images in each batch.
         """
         extra_payload = {"model_id": model_id}
         if prompt is not None:
@@ -1938,6 +1944,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            one_result_per_image=True,
         )
         return result
 
@@ -3418,6 +3425,7 @@ class InferenceHTTPClient:
         extra_payload: Optional[Dict[str, Any]] = None,
         *,
         single_image_per_request: bool = False,
+        one_result_per_image: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = load_static_inference_input(
             inference_input=inference_input,
@@ -3450,6 +3458,9 @@ class InferenceHTTPClient:
             max_concurrent_requests=self.__inference_configuration.max_concurrent_requests,
         )
         results = [r.json() for r in responses]
+        if one_result_per_image:
+            return _unpack_image_results(results, requests_data=requests_data)
+
         return unwrap_single_element_list(sequence=results)
 
     async def _post_images_async(
@@ -3460,6 +3471,7 @@ class InferenceHTTPClient:
         extra_payload: Optional[Dict[str, Any]] = None,
         *,
         single_image_per_request: bool = False,
+        one_result_per_image: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = await load_static_inference_input_async(
             inference_input=inference_input,
@@ -3491,6 +3503,9 @@ class InferenceHTTPClient:
             request_method=RequestMethod.POST,
             max_concurrent_requests=self.__inference_configuration.max_concurrent_requests,
         )
+        if one_result_per_image:
+            return _unpack_image_results(responses, requests_data=requests_data)
+
         return unwrap_single_element_list(sequence=responses)
 
     def __warn_if_webrtc_transport_is_stale(self) -> None:
@@ -3597,6 +3612,34 @@ class InferenceHTTPClient:
     def __ensure_v1_client_mode(self) -> None:
         if self.__client_mode is not HTTPClientMode.V1:
             raise WrongClientModeError("Use client mode `v1` to run this operation.")
+
+
+def _unpack_image_results(
+    responses: List[Any], *, requests_data: List[RequestData]
+) -> Union[dict, List[dict]]:
+    """Join per-image responses without touching the model output inside a result."""
+    if len(responses) != len(requests_data):
+        raise HTTPClientError("Expected one response per image request.")
+
+    # Legacy model stubs describe the request, not individual images.
+    if all(isinstance(r, dict) and r.get("is_stub") is True for r in responses):
+        return unwrap_single_element_list(sequence=responses)
+
+    results = []
+    for request, response in zip(requests_data, responses):
+        batch = response if isinstance(response, list) else [response]
+        # A short batch would shift the association of all subsequent results.
+        if len(batch) != request.request_elements or not all(
+            isinstance(item, dict) and item.get("is_stub") is not True for item in batch
+        ):
+            raise HTTPClientError(
+                f"Expected one result per image in a batch of {request.request_elements}."
+            )
+
+        results.extend(batch)
+
+    # Preserve the server's original dict/list shape for a single request.
+    return responses[0] if len(responses) == 1 else results
 
 
 def _resolve_video_payload(video_reference: VideoReference) -> Tuple[str, str]:
