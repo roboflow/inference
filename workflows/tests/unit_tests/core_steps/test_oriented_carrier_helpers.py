@@ -438,19 +438,28 @@ def test_tensor_rows_with_different_optional_values_convert_and_serialize() -> N
 
     converted = native_obb_to_sv(partial)
 
+    # `sv.Detections` states tracker ids for every row or for none, so the
+    # tracker id of one row is not copied: the tracking blocks would take the
+    # `None` of the other row for a track.
+    assert converted.tracker_id is None
+    expected_as_numpy = [
+        {key: value for key, value in expected[0].items() if key != "tracker_id"},
+        {},
+    ]
     # A row without a value holds `None`; a vector value holds it in every
     # cell, so the column merges with one that has a value in every row.
-    assert converted.tracker_id.tolist() == [7, None]
     assert converted.data["time_in_zone"].tolist() == [1.5, None]
     assert converted.data["velocity"].tolist() == [[1.0, -2.0], [None, None]]
-    assert serialized_optional_values(converted) == expected
+    assert serialized_optional_values(converted) == expected_as_numpy
     again = native_obb_to_tensor(converted)
-    assert optional_values(again) == expected
+    assert optional_values(again) == expected_as_numpy
     # A tensor row holds the vector as a list, not as an object array, which a
     # JSON encoder refuses.
     assert type(again.bboxes_metadata[0]["velocity"]) is list
     assert json.dumps(again.bboxes_metadata[0]["velocity"]) == "[1.0, -2.0]"
-    assert serialise_native_obb(again) == serialise_native_obb(partial)
+    without_tracker_id = serialise_native_obb(partial)
+    assert without_tracker_id["predictions"][0].pop("tracker_id") == 7
+    assert serialise_native_obb(again) == without_tracker_id
     # A workflow input states the two vector values in every row or in none,
     # so the payload of `partial` cannot come back; check a copy without them.
     without_vectors = replace(

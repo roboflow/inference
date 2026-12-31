@@ -339,8 +339,15 @@ class DetectionsCombineBlockV1(WorkflowBlock):
             prediction_two=prediction_two,
         )
         if (image_metadata or {}).get("native_obb"):
-            from roboflow_workflows.core_steps.common.oriented import _NATIVE_FRAME_KEYS
+            from roboflow_workflows.core_steps.common.oriented import (
+                _NATIVE_FRAME_KEYS,
+                drop_native_obb_values_stated_in_some_rows,
+            )
 
+            # The rows are copies made by `_combine_bboxes_metadata`. A tracker
+            # id, velocity or target distance that only one input states is
+            # left out of every row, as the NumPy block does.
+            drop_native_obb_values_stated_in_some_rows(bboxes_metadata or [])
             for entry in bboxes_metadata or []:
                 for key in _NATIVE_FRAME_KEYS:
                     if key in image_metadata:
