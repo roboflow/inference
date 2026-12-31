@@ -1,10 +1,12 @@
 import base64
 from typing import Any, List, Literal, Optional, Type, Union
 
-import numpy as np
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.models.foundation.segment_anything3_3d.masks import (
+    serialize_remote_masks,
+)
 from roboflow_workflows.core_steps.models.workload_presets import (
     REQUIRES_GPU_FOR_LOCAL_EXECUTION,
     hosted_endpoint_disabled_by_flag,
@@ -243,20 +245,9 @@ class SegmentAnything3_3D_ObjectsBlockV1(WorkflowBlock):
 
         for single_image, single_mask_input in zip(images, mask_input):
             converted_mask = extract_masks_from_input(single_mask_input)
-
-            # Convert numpy arrays to lists for JSON serialization
-            if isinstance(converted_mask, list):
-                serializable_mask = []
-                for mask in converted_mask:
-                    if isinstance(mask, np.ndarray):
-                        serializable_mask.append(mask.tolist())
-                    else:
-                        serializable_mask.append(mask)
-                converted_mask = serializable_mask
-
             result = client.sam3_3d_infer(
                 inference_input=single_image.base64_image,
-                mask_input=converted_mask,
+                mask_input=serialize_remote_masks(converted_mask),
                 model_id=model_id,
             )
 

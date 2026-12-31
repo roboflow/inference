@@ -18,6 +18,8 @@ for contributor and maintainer responsibilities.
 
 ### Fixed
 
+- Segment Anything 3 3D now sends binary instance masks as COCO RLE in remote
+  mode so the server no longer interprets mask rows as polygon coordinates.
 - Blocks that raised an error on a grayscale image, such as the output of Convert
   Grayscale, now return what they return for the same image in BGR: the Mask, Halo,
   Background Color, Heatmap, Crop, Model Comparison, Rich Label, Icon and Grid

@@ -2196,7 +2196,9 @@ class InferenceHTTPClient:
                 Can be a file path, URL, base64 string, numpy array, or PIL image.
             mask_input (Any): Mask input in any supported format:
                 - Polygon coordinates: [x1, y1, x2, y2, ...]
-                - Binary mask (as numpy array or base64)
+                - Binary mask (HxW NumPy array, NxHxW stack or base64).
+                  NumPy masks use compressed COCO RLE and require
+                  supervision>=0.28 or pycocotools.
                 - RLE dictionary
                 - List of any of the above for multiple masks
             model_id (str, optional): The SAM3 3D model to use. Defaults to "sam3-3d-objects".
@@ -2227,7 +2229,7 @@ class InferenceHTTPClient:
         )
         payload = self.__initialise_payload()
         payload["model_id"] = model_id
-        payload["mask_input"] = mask_input
+        payload["mask_input"] = _serialize_sam3_3d_masks(mask_input)
         payload["output_meshes"] = output_meshes
         payload["output_scene"] = output_scene
         payload["with_mesh_postprocess"] = with_mesh_postprocess
@@ -2271,7 +2273,7 @@ class InferenceHTTPClient:
 
         Args:
             inference_input (ImagesReference): Input image for 3D generation.
-            mask_input (Any): Mask input in any supported format.
+            mask_input (Any): Same mask formats as `sam3_3d_infer`.
             model_id (str, optional): The SAM3 3D model to use. Defaults to "sam3-3d-objects".
             output_meshes (bool, optional): SAM3 3D always outputs object gaussians, and can
                 optionally output object meshes if output_meshes is True. Defaults to True.
@@ -2300,7 +2302,7 @@ class InferenceHTTPClient:
         )
         payload = self.__initialise_payload()
         payload["model_id"] = model_id
-        payload["mask_input"] = mask_input
+        payload["mask_input"] = _serialize_sam3_3d_masks(mask_input)
         payload["output_meshes"] = output_meshes
         payload["output_scene"] = output_scene
         payload["with_mesh_postprocess"] = with_mesh_postprocess
@@ -3597,6 +3599,36 @@ class InferenceHTTPClient:
     def __ensure_v1_client_mode(self) -> None:
         if self.__client_mode is not HTTPClientMode.V1:
             raise WrongClientModeError("Use client mode `v1` to run this operation.")
+
+
+def _serialize_sam3_3d_masks(mask_input: Any) -> Any:
+    """Keep binary masks distinct from polygon coordinate lists on the wire."""
+    if isinstance(mask_input, np.ndarray):
+        if mask_input.ndim == 3 and mask_input.size:
+            return [_serialize_sam3_3d_masks(mask) for mask in mask_input]
+        if mask_input.ndim != 2 or not mask_input.size:
+            raise InvalidParameterError("Expected a non-empty HxW or NxHxW mask.")
+        import supervision as sv
+
+        binary = mask_input > 0
+        try:
+            counts = sv.mask_to_rle(binary, compressed=True)
+        except TypeError:
+            # Older supported supervision versions only encode uncompressed RLE.
+            try:
+                from pycocotools import mask as mask_utils
+            except ImportError as error:
+                raise InvalidParameterError(
+                    "NumPy masks require supervision>=0.28 or pycocotools."
+                ) from error
+            rle = mask_utils.encode(np.asfortranarray(binary, dtype=np.uint8))
+            counts = rle["counts"].decode("ascii")
+        return {"size": list(binary.shape), "counts": counts}
+    if isinstance(mask_input, dict) and isinstance(mask_input.get("counts"), bytes):
+        return {**mask_input, "counts": mask_input["counts"].decode("ascii")}
+    if isinstance(mask_input, (list, tuple)):
+        return [_serialize_sam3_3d_masks(mask) for mask in mask_input]
+    return mask_input
 
 
 def _resolve_video_payload(video_reference: VideoReference) -> Tuple[str, str]:
