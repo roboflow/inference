@@ -8,6 +8,7 @@ are never silently refitted into native rectangle annotations.
 import math
 from copy import deepcopy
 from dataclasses import replace
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 import cv2
@@ -89,7 +90,7 @@ _NATIVE_FRAME_KEYS = (
 )
 
 
-def _plain(value):
+def _plain(value: Any) -> Any:
     return value.tolist() if isinstance(value, (np.ndarray, np.generic)) else value
 
 
@@ -175,7 +176,7 @@ _OPTIONAL_ROW_KEYS = tuple(key for key, _, _ in _OPTIONAL_ROW_FIELDS) + (
 )
 
 
-def _vector_length(value):
+def _vector_length(value: Any) -> Optional[int]:
     """Return the length of a flat sequence of scalars, ``None`` for other values."""
     if isinstance(value, np.ndarray):
         return len(value) if value.ndim == 1 else None
@@ -186,7 +187,7 @@ def _vector_length(value):
     return None
 
 
-def _optional_column(values):
+def _optional_column(values: List[Any]) -> np.ndarray:
     """Build one column of optional values; a row without a value holds ``None``.
 
     Vector values (``velocity``, ``smoothed_velocity``) keep their second
@@ -206,7 +207,7 @@ def _optional_column(values):
     return column
 
 
-def _is_vector_without_value(value) -> bool:
+def _is_vector_without_value(value: Any) -> bool:
     """Tell whether a row of a vector column holds ``None`` in every cell."""
     return (
         isinstance(value, np.ndarray)
@@ -216,7 +217,7 @@ def _is_vector_without_value(value) -> bool:
     )
 
 
-def _optional_row_values(detections) -> list:
+def _optional_row_values(detections: Any) -> list:
     """Read the optional values of every row of either carrier, one dict per row."""
     if isinstance(detections, sv.Detections):
         columns = {
@@ -835,7 +836,7 @@ _EVERY_ROW_OR_NONE_KEYS = (
 )
 
 
-def align_native_obb_optional_values(carriers):
+def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
     """Give NumPy carriers of oriented detections the same optional columns.
 
     ``sv.Detections.merge`` joins carriers only when all of them hold the same
@@ -1194,7 +1195,7 @@ def merge_native_semantics(first, second):
     return combined
 
 
-def native_obb_to_sv(detections):
+def native_obb_to_sv(detections: Any) -> sv.Detections:
     """Copy either carrier into a normalised ``sv.Detections`` in its own frame.
 
     The public form of ``_native_obb_to_sv``. The values equal those of the
@@ -1247,7 +1248,7 @@ native_obb_in_frame = _native_obb_in_frame
 combined_native_header = _combined_native_header
 
 
-def _copied_rows(detections, *, dropped=()) -> list:
+def _copied_rows(detections: Any, *, dropped: Tuple[str, ...] = ()) -> list:
     """Copy the per-row entries of a tensor carrier, without the ``dropped`` keys.
 
     NumPy arrays, lists and dicts are copied, so an in-place edit of the copy
@@ -1271,7 +1272,7 @@ def _copied_rows(detections, *, dropped=()) -> list:
     ]
 
 
-def native_corners(detections) -> np.ndarray:
+def native_corners(detections: Any) -> np.ndarray:
     """Read the ordered corners of every row.
 
     Args:
@@ -1296,7 +1297,7 @@ def native_corners(detections) -> np.ndarray:
     return np.array(stored, dtype=np.float64).reshape(count, 4, 2)
 
 
-def replace_native_corners(detections, corners):
+def replace_native_corners(detections: Any, corners: Any) -> Any:
     """Return a copy with new corners and matching upright bounds.
 
     ``xyxy`` becomes the bounds of the new corners, in its existing dtype
@@ -1351,7 +1352,7 @@ def replace_native_corners(detections, corners):
     )
 
 
-def sync_xyxy_from_corners(detections):
+def sync_xyxy_from_corners(detections: Any) -> Any:
     """Return a copy whose ``xyxy`` equals the upright bounds of its corners.
 
     Use it after any change to the corners. See ``replace_native_corners`` for
@@ -1366,7 +1367,7 @@ def sync_xyxy_from_corners(detections):
     return replace_native_corners(detections, native_corners(detections))
 
 
-def empty_native_like(detections):
+def empty_native_like(detections: Any) -> Any:
     """Return a zero-row copy that keeps every column and the whole header.
 
     Use it for an empty result instead of ``sv.Detections.empty()``, which drops
@@ -1393,7 +1394,9 @@ def empty_native_like(detections):
     )
 
 
-def _native_rows(detections):
+def _native_rows(
+    detections: Any,
+) -> Tuple[List[str], List[Any], List[int], Dict[str, Any]]:
     """Read ``(class names, headings, class ids, header)`` of either carrier."""
     if isinstance(detections, sv.Detections):
         data, header = detections.data, detections.metadata
@@ -1422,7 +1425,9 @@ def _native_rows(detections):
     return names, [entry["heading"] for entry in entries], class_ids, header
 
 
-def relabel_native(detections, new_names, *, new_class_ids=None):
+def relabel_native(
+    detections: Any, new_names: Iterable[str], *, new_class_ids: Optional[Any] = None
+) -> Any:
     """Return a copy with new class names, keeping each row's heading.
 
     A row keeps its own ``heading`` flag: the box still has, or still lacks, a
