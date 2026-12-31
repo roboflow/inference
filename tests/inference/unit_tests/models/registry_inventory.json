@@ -672,6 +672,12 @@
           "smolvlm-2.2b-instruct"
         ]
       ],
+      "inference.models:DART": [
+        [
+          "object-detection",
+          "dart"
+        ]
+      ],
       "inference.models:GroundingDINO": [
         [
           "object-detection",
@@ -1672,6 +1678,12 @@
         [
           "lmm",
           "smolvlm-2.2b-instruct"
+        ]
+      ],
+      "inference.models:DART": [
+        [
+          "object-detection",
+          "dart"
         ]
       ],
       "inference.models:GroundingDINO": [
@@ -2904,6 +2916,12 @@
         [
           "vlm",
           "smolvlm-v2"
+        ]
+      ],
+      "inference.models:DART": [
+        [
+          "object-detection",
+          "dart"
         ]
       ],
       "inference.models.grounding_dino.grounding_dino_inference_models:InferenceModelsGroundingDINOAdapter": [
@@ -4284,6 +4302,12 @@
           "smolvlm-v2"
         ]
       ],
+      "inference.models:DART": [
+        [
+          "object-detection",
+          "dart"
+        ]
+      ],
       "inference.models.grounding_dino.grounding_dino_inference_models:InferenceModelsGroundingDINOAdapter": [
         [
           "object-detection",
@@ -4762,6 +4786,7 @@
   },
   "flags": {
     "CORE_MODEL_CLIP_ENABLED": true,
+    "CORE_MODEL_DART_ENABLED": true,
     "CORE_MODEL_DOCTR_ENABLED": true,
     "CORE_MODEL_EASYOCR_ENABLED": true,
     "CORE_MODEL_GAZE_ENABLED": true,
