@@ -277,13 +277,13 @@ for contributor and maintainer responsibilities.
   detection of the output still names the image, the output has no field
   either, so it is read back the same. The schema of the kind lists the field
   as optional.
-- Visualizations keep their colors on a grayscale image and return it in BGR,
-  `(H, W, 3)` instead of `(H, W)`: Bounding Box, Polygon, Circle, Color, Corner,
-  Dot, Ellipse, Triangle, Trace, Label, Classification Label, Keypoint, Reference
-  Path, Polygon Zone, Line Counter, Text Display and Oriented Box. They used only
-  the blue value of each color, so a red box came out black. Threshold with `otsu`
-  or an adaptive type accepts one channel only, so place it before these blocks.
-  Results for color images do not change.
+- Every version of these visualizations keeps its colors on a grayscale image and
+  returns it in BGR, `(H, W, 3)` instead of `(H, W)`: Bounding Box, Polygon,
+  Circle, Color, Corner, Dot, Ellipse, Triangle, Trace, Label, Classification
+  Label, Keypoint, Reference Path, Polygon Zone, Line Counter, Text Display and
+  Oriented Box. They used only the blue value of each color, so a red box came out
+  black. Threshold with `otsu` or an adaptive type accepts one channel only, so
+  place it before these blocks. Results for color images do not change.
 
 ### Deprecated
 
