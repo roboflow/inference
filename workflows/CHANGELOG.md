@@ -16,6 +16,13 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Deprecated
+
+- Stability AI Image Generation v1, Inpainting v1 and v2, and Outpainting v1
+  are deprecated. Stability AI [retired the Stable Image API endpoints](https://docs.stability.ai/release-notes)
+  on December 10, 2026. Saved Workflows can still load these blocks, but the
+  blocks can no longer generate or edit images.
+
 ## `0.11.0`
 
 Bundled execution engine: `1.22.0`.
