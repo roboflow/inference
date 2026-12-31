@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## `0.45.2`
+
+### Fixed
+
+- EasyOCR (`EasyOCRTorch`) reads images that are a subclass of `np.ndarray`,
+  such as shared-memory frames. Before, `easyocr` rejected them; the model now
+  passes a plain array view of the same pixels (no copy).
+
 ## `0.45.1`
 
 ### Fixed

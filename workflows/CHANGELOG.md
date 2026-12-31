@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+## `0.11.0`
+
+Bundled execution engine: `1.22.0`.
+
 ### Added
 
 - New versions of the tracking blocks accept oriented detections
@@ -167,6 +171,7 @@ for contributor and maintainer responsibilities.
   The type names without a version (`DetectionOffset`,
   `DetectionsClassesReplacement`, `DetectionsListRollUp`) still select
   version 1.
+- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only. Workflows saved with `interval_unit="cumulative"` require the release containing this change (or newer) and fail validation on older servers.
 
 ### Changed
 
@@ -377,10 +382,6 @@ for contributor and maintainer responsibilities.
   `(H, W, 1)` image that Morphological Transformation v1 returns.
 - Polygon Zone and Line Counter visualizations no longer fail when one step
   receives both grayscale and color images of the same size.
-
-### Added
-
-- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only. Workflows saved with `interval_unit="cumulative"` require the release containing this change (or newer) and fail validation on older servers.
 
 ## `0.10.0`
 
