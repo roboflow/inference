@@ -32,6 +32,16 @@ def test_numpy_array_to_base64_jpeg() -> None:
     assert (image == recovered_image).all()
 
 
+def test_numpy_array_to_base64_jpeg_preserves_encoded_bytes() -> None:
+    image = np.arange(16 * 32 * 3, dtype=np.uint8).reshape(16, 32, 3)[:, ::2]
+    image.setflags(write=False)
+    _, jpeg = cv2.imencode(".jpg", image)
+
+    assert numpy_array_to_base64_jpeg(image) == base64.b64encode(jpeg.tobytes()).decode(
+        "utf-8"
+    )
+
+
 @pytest.mark.parametrize("shape", [(16, 16), (16, 16, 3)])
 def test_numpy_array_to_base64_jpeg_scales_unsigned_16_bit_images(
     shape: Tuple[int, ...],
