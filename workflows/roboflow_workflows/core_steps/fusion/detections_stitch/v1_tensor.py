@@ -9,6 +9,10 @@ import torch
 import torchvision
 from pydantic import ConfigDict, Field
 from roboflow_workflows._compat_names import get_logger
+from roboflow_workflows.core_steps.common.oriented import (
+    drop_native_obb_values_stated_in_some_rows,
+    is_native_obb,
+)
 from roboflow_workflows.core_steps.common.tensor_native import (
     embed_rle_masks_in_larger_canvas,
     strip_host_mirror_metadata,
@@ -290,6 +294,12 @@ class DetectionsStitchBlockV1(WorkflowBlock):
             overlap_filtering_strategy=overlap_filtering_strategy,
         )
         merged = merge_detections(detections_list=re_aligned_predictions)
+        if is_native_obb(merged):
+            # The rows are copies made by `merge_detections`. A tracker id,
+            # velocity or target distance that only some crops state is left
+            # out of every row, as the NumPy block does. Other detections are
+            # passed on as they are.
+            drop_native_obb_values_stated_in_some_rows(merged.bboxes_metadata or [])
         # Boxes reach reference coordinates HERE, in one op. Masks were already
         # embedded onto the reference canvas per crop (they need the offset to
         # place RLE runs), so between the loop and this line the two geometries

@@ -112,6 +112,8 @@ AUDITED_UNKNOWN_DEPENDENT_RESOURCE = {
     "roboflow_workflows.core_steps.models.foundation.seg_preview.v1_tensor",
     "roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v1",
     "roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v1_tensor",
+    "roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2",
+    "roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2_tensor",
     "roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting.v1",
 }
 

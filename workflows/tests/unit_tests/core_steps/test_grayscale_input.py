@@ -48,6 +48,7 @@ IMAGE = {"image": "$inputs.image"}
 IMAGE_AND_PREDICTIONS = {**IMAGE, "predictions": "$inputs.predictions"}
 DRAWING_BLOCKS = {
     "background_color_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "background_color_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "bounding_box_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "circle_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "color_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
@@ -73,9 +74,18 @@ DRAWING_BLOCKS = {
             "predictions_b": "$inputs.predictions",
         },
     ),
+    "model_comparison_visualization@v2": (
+        "image",
+        {
+            **IMAGE,
+            "predictions_a": "$inputs.predictions",
+            "predictions_b": "$inputs.predictions",
+        },
+    ),
     "polygon_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "polygon_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "rich_label_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "rich_label_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "trace_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "triangle_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
 }
@@ -125,12 +135,23 @@ OTHER_BLOCKS = {
             "instant_first_frame_activation": True,
         },
     ),
+    "trackers_botsort@v2": (
+        "tracked_detections",
+        {
+            **IMAGE,
+            "detections": "$inputs.predictions",
+            "enable_cmc": True,
+            "instant_first_frame_activation": True,
+        },
+    ),
 }
 # These accepted (H, W) already, but not (H, W, 1).
 HW_BLOCKS = {
     "blur_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "blur_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "camera_focus@v2": ("image", IMAGE),
     "pixelate_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "pixelate_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
 }
 BLOCKS = {**DRAWING_BLOCKS, **OTHER_BLOCKS, **HW_BLOCKS}
 

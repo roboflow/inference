@@ -1,8 +1,15 @@
 """Native OBB response entities shared by server and Workflow schema introspection."""
 
-from typing import Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, Field, FiniteFloat, StrictBool, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    FiniteFloat,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 from roboflow_workflows.core_steps.common.inference_response_entities import (
     CvInferenceResponse,
     InferenceResponseImage,
@@ -55,7 +62,67 @@ class OrientedObjectDetectionInferenceResponse(
     )
 
 
-class OrientedQuadrilateralPrediction(BaseModel):
+class OrientedWorkflowRowValues(BaseModel):
+    """Optional values that Workflow blocks add to a row.
+
+    A row holds a field only after a block wrote it; the keys and value types
+    are those of ordinary detections. The response of the model itself
+    (``OrientedObjectDetectionPrediction``) has none of these fields.
+    """
+
+    tracker_id: Optional[int] = Field(
+        default=None, description="Track identity, written by a tracker block."
+    )
+    path_deviation: Optional[float] = Field(
+        default=None, description="Distance from the reference path (Path Deviation)."
+    )
+    time_in_zone: Optional[float] = Field(
+        default=None, description="Seconds spent in the zone (Time in Zone)."
+    )
+    data: Optional[str] = Field(
+        default=None, description="Decoded content of a detected code."
+    )
+    velocity: Optional[List[float]] = Field(
+        default=None, description="Velocity along x and y (Velocity)."
+    )
+    speed: Optional[float] = Field(default=None, description="Speed (Velocity).")
+    smoothed_velocity: Optional[List[float]] = Field(
+        default=None, description="Smoothed velocity along x and y (Velocity)."
+    )
+    smoothed_speed: Optional[float] = Field(
+        default=None, description="Smoothed speed (Velocity)."
+    )
+    area_px: Optional[float] = Field(
+        default=None, description="Area in square pixels (Mask Area Measurement)."
+    )
+    area_converted: Optional[float] = Field(
+        default=None,
+        description="Area in the configured real-world unit (Mask Area Measurement).",
+    )
+    nearest_target_distance: Optional[float] = Field(
+        default=None,
+        description="Distance to the nearest target (Nearest Neighbor Detection "
+        "Match); null when there is none.",
+    )
+
+
+class OrientedWorkflowRectanglePrediction(
+    OrientedWorkflowRowValues, OrientedObjectDetectionPrediction
+):
+    """Native rectangle inside a Workflow: the model row plus the optional values."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_model_row(cls, value: Any) -> Any:
+        # A row object of the model response stays valid here, as it was.
+        if isinstance(value, OrientedObjectDetectionPrediction) and not isinstance(
+            value, cls
+        ):
+            return value.model_dump(by_alias=True)
+        return value
+
+
+class OrientedQuadrilateralPrediction(OrientedWorkflowRowValues):
     """Ordered native footprint after a general affine/projective transform."""
 
     geometry_type: Literal["quadrilateral"] = Field(
@@ -80,13 +147,21 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
     """Wire schema for native rectangle or explicitly warped quadrilateral results."""
 
     predictions: List[
-        Union[OrientedObjectDetectionPrediction, OrientedQuadrilateralPrediction]
+        Union[OrientedWorkflowRectanglePrediction, OrientedQuadrilateralPrediction]
     ] = Field(description="Native predictions after supported Workflow operations.")
     task_type: Literal["oriented-object-detection"] = Field(
         default="oriented-object-detection", description="Native task identity."
     )
     class_heading: Dict[str, bool] = Field(
         description="Frozen class heading capabilities."
+    )
+    frame_parent_id: Optional[str] = Field(
+        default=None,
+        description="Identity of the image or crop the predictions were made on. "
+        "Present only when the parent_id of a prediction names something else, "
+        "such as the detection it was made from; the parent_id of every other "
+        "prediction then equals this value. When absent, the parent_id of the "
+        "first prediction is that identity.",
     )
     original_image: Optional[InferenceResponseImage] = Field(
         default=None,

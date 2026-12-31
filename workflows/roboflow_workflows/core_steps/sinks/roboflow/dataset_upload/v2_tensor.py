@@ -6,7 +6,10 @@ from pydantic import AliasChoices, ConfigDict, Field
 from roboflow_workflows.core_steps.common.tensor_native import KeyPointPrediction
 from roboflow_workflows.core_steps.sinks.noop import disabled_sink_message
 from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.v1_tensor import (
+    QUOTA_SKIP_MESSAGE,
+    is_downscaled_oriented_prediction,
     register_datapoint_at_roboflow,
+    reject_batch_with_downscaled_oriented_prediction,
 )
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -384,7 +387,58 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
         result = []
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
-        for image, prediction, img_name in zip(images, predictions, image_names):
+        sampled = [None] * len(images)
+        granted = None
+        sampled_before = 0
+        if any(
+            is_downscaled_oriented_prediction(
+                image=image,
+                prediction=prediction,
+                persist_predictions=persist_predictions,
+                max_image_size=max_image_size,
+            )
+            for image, prediction in zip(images, predictions)
+        ):
+            # Sampling is decided here, once, so that the whole batch is
+            # checked before the first item of it is registered.
+            sampled = [random.random() < data_percentage / 100 for _ in images]
+            granted = reject_batch_with_downscaled_oriented_prediction(
+                images=images,
+                predictions=predictions,
+                selected=sampled,
+                target_project=target_project,
+                usage_quota_name=usage_quota_name,
+                persist_predictions=persist_predictions,
+                minutely_usage_limit=minutely_usage_limit,
+                hourly_usage_limit=hourly_usage_limit,
+                daily_usage_limit=daily_usage_limit,
+                max_image_size=max_image_size,
+                fire_and_forget=fire_and_forget,
+                cache=self._cache,
+                background_tasks=self._background_tasks,
+                thread_pool_executor=self._thread_pool_executor,
+                api_key=self._api_key,
+                platform_client=self._platform_client,
+            )
+        for image, prediction, img_name, item_sampled in zip(
+            images, predictions, image_names, sampled
+        ):
+            if granted is not None and item_sampled:
+                position, sampled_before = sampled_before, sampled_before + 1
+                if position >= granted and is_downscaled_oriented_prediction(
+                    image=image,
+                    prediction=prediction,
+                    persist_predictions=persist_predictions,
+                    max_image_size=max_image_size,
+                ):
+                    # The batch check found no credit for this item, so it did
+                    # not check it. A credit given back since then must not
+                    # let it through. Any other item follows the usual quota
+                    # flow.
+                    result.append(
+                        {"error_status": False, "message": QUOTA_SKIP_MESSAGE}
+                    )
+                    continue
             error_status, message = maybe_register_datapoint_at_roboflow(
                 image=image,
                 prediction=prediction,
@@ -408,6 +462,7 @@ class RoboflowDatasetUploadBlockV2(WorkflowBlock):
                 platform_client=self._platform_client,
                 image_name=img_name,
                 metadata=metadata,
+                sampled=item_sampled,
             )
             result.append({"error_status": error_status, "message": message})
         return result
@@ -436,9 +491,12 @@ def maybe_register_datapoint_at_roboflow(
     image_name: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
     platform_client: Optional[RoboflowPlatformClient] = None,
+    sampled: Optional[bool] = None,
 ) -> Tuple[bool, str]:
     normalised_probability = data_percentage / 100
-    if random.random() < normalised_probability:
+    if sampled is None:
+        sampled = random.random() < normalised_probability
+    if sampled:
         return register_datapoint_at_roboflow(
             image=image,
             prediction=prediction,

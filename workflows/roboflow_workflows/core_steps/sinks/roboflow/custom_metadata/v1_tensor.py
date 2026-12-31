@@ -5,6 +5,7 @@ from functools import partial
 from typing import List, Literal, Optional, Tuple, Type, Union
 
 from pydantic import ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     KeyPointPrediction,
     split_key_point_prediction,
@@ -17,6 +18,7 @@ from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
 )
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -143,6 +145,7 @@ class BlockManifest(WorkflowBlockManifest):
             TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
             TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
             TENSOR_NATIVE_CLASSIFICATION_PREDICTION_KIND,
+            TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
         ]
     ) = Field(
         description="Model predictions (object detection, instance segmentation, keypoint detection, or classification) to attach custom metadata to. The predictions must contain inference IDs that are used to associate metadata with specific inference results in Roboflow Model Monitoring. Inference IDs are automatically extracted from supervision Detections objects or classification prediction dictionaries. The metadata will be attached to all inference IDs found in the predictions.",
@@ -323,6 +326,18 @@ def _extract_inference_ids(
     else:
         _key_points, detections = split_key_point_prediction(predictions)
         image_metadata = detections.image_metadata or {}
+        if is_native_obb(detections):
+            # Oriented detections state the inference id in every row, as the
+            # numpy sibling's `sv.Detections.data[INFERENCE_ID_KEY]` does: after
+            # Detections Combine the rows come from several model runs, and the
+            # header keeps the id of a row that a filter may have removed. A row
+            # without an id takes the header one; no row means no id.
+            header_inference_id = image_metadata.get(INFERENCE_ID_KEY)
+            inference_ids = [
+                (row or {}).get(INFERENCE_ID_KEY, header_inference_id)
+                for row in detections.bboxes_metadata or []
+            ]
+            return [str(value) for value in inference_ids if value is not None]
     inference_id = image_metadata.get(INFERENCE_ID_KEY)
     if inference_id is None:
         return []

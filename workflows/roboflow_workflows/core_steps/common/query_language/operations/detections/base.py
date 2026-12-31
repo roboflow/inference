@@ -4,7 +4,19 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import numpy as np
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB, is_native_obb
+from roboflow_workflows.core_steps.common.oriented import (
+    CORNERS,
+    NATIVE_OBB,
+    is_native_obb,
+    native_corners,
+    relabel_native,
+    replace_native_corners,
+)
+from roboflow_workflows.core_steps.common.oriented_geometry import (
+    grow_obb,
+    quad_area,
+    translate_obb,
+)
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
     DetectionsSelectionMode,
@@ -29,6 +41,7 @@ from roboflow_workflows.core_steps.common.tensor_native import (
     strip_host_mirror_metadata,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     CLASS_NAMES_KEY,
@@ -49,6 +62,14 @@ def detections_anchor_coordinates(
     )
 
 
+def _detections_size(detections: sv.Detections) -> np.ndarray:
+    # Oriented detections: the area of the box itself, not of its upright bounds.
+    # Oriented detections without corners keep the bounds area.
+    if is_native_obb(detections) and CORNERS in detections.data:
+        return quad_area(native_corners(detections))
+    return detections.box_area
+
+
 PROPERTIES_EXTRACTORS = {
     DetectionsProperty.CONFIDENCE: lambda detections: detections.confidence.tolist(),
     DetectionsProperty.CLASS_NAME: lambda detections: detections.data.get(
@@ -59,7 +80,7 @@ PROPERTIES_EXTRACTORS = {
     DetectionsProperty.X_MAX: lambda detections: detections.xyxy[:, 2].tolist(),
     DetectionsProperty.Y_MAX: lambda detections: detections.xyxy[:, 3].tolist(),
     DetectionsProperty.CLASS_ID: lambda detections: detections.class_id.tolist(),
-    DetectionsProperty.SIZE: lambda detections: detections.box_area.tolist(),
+    DetectionsProperty.SIZE: lambda detections: _detections_size(detections).tolist(),
     DetectionsProperty.CENTER: lambda detections: detections_anchor_coordinates(
         detections=detections, anchor=Position.CENTER
     ),
@@ -154,6 +175,18 @@ def _filter_detections(
     return detections[result]
 
 
+def _ensure_no_oriented_box_collapsed(before: np.ndarray, after: np.ndarray) -> None:
+    # `grow_obb` stops a side that a negative offset uses up at exactly zero. Such
+    # a box cannot be an oriented detection: it does not serialize.
+    if np.any((quad_area(after) == 0) & (quad_area(before) > 0)):
+        raise RuntimeInputError(
+            public_message="DetectionsOffset with a negative offset used up the "
+            "width or the height of an oriented box. Use an offset smaller than "
+            "the sides of the boxes.",
+            context="step_execution | roboflow_query_language_evaluation",
+        )
+
+
 def _offset_detections(
     value: Any, offset_x: int, offset_y: int, **kwargs
 ) -> sv.Detections:
@@ -164,6 +197,13 @@ def _offset_detections(
             f"got {value_as_str} of type {type(value)}",
             context="step_execution | roboflow_query_language_evaluation",
         )
+    if is_native_obb(value):
+        # An oriented box grows along its own axes, around its centre: offset_x is
+        # added to its width (the front axis), offset_y to its height. No clamping.
+        corners = native_corners(value)
+        grown = grow_obb(corners, offset_x, offset_y)
+        _ensure_no_oriented_box_collapsed(corners, grown)
+        return replace_native_corners(value, grown)
     detections_copy = deepcopy(value)
     detections_copy.xyxy += [-offset_x / 2, -offset_y / 2, offset_x / 2, offset_y / 2]
     return detections_copy
@@ -178,6 +218,11 @@ def _shift_detections(
             public_message=f"Executing shift_detections(...), expected sv.Detections object as value, "
             f"got {value_as_str} of type {type(value)}",
             context="step_execution | roboflow_query_language_evaluation",
+        )
+    if is_native_obb(value):
+        # Oriented detections: move the corners; the bounds follow them.
+        return replace_native_corners(
+            value, translate_obb(native_corners(value), shift_x, shift_y)
         )
     detections_copy = deepcopy(value)
     detections_copy.xyxy += [shift_x, shift_y, shift_x, shift_y]
@@ -265,7 +310,7 @@ SORT_PROPERTIES_EXTRACT = {
     DetectionsSortProperties.X_MAX: lambda detections: detections.xyxy[:, 2],
     DetectionsSortProperties.Y_MIN: lambda detections: detections.xyxy[:, 1],
     DetectionsSortProperties.Y_MAX: lambda detections: detections.xyxy[:, 3],
-    DetectionsSortProperties.SIZE: lambda detections: detections.box_area,
+    DetectionsSortProperties.SIZE: _detections_size,
     DetectionsSortProperties.CENTER_X: extract_x_coordinate_of_detections_center,
     DetectionsSortProperties.CENTER_Y: extract_y_coordinate_of_detections_center,
 }
@@ -378,6 +423,16 @@ def _rename_detections(
         new_class_id = new_class_mapping[new_class_name]
         new_class_names.append(new_class_name)
         new_class_ids.append(new_class_id)
+    if is_native_obb(detections):
+        # Oriented detections: each row keeps its heading and the header's
+        # per-class heading table follows the whole class map, also for classes
+        # without a row (raises on a conflict).
+        return relabel_native(
+            detections,
+            new_class_names,
+            new_class_ids=new_class_ids,
+            class_map=class_map,
+        )
     detections_copy.data["class_name"] = np.array(new_class_names, dtype=object)
     detections_copy.class_id = np.array(new_class_ids, dtype=int)
     return detections_copy
@@ -867,6 +922,23 @@ def _detections_anchor_coordinates_tensor_native(
     return torch.stack([xs, ys], dim=1).round().long().tolist()
 
 
+def _detections_size_tensor_native(detections: TensorNativeDetections) -> torch.Tensor:
+    # Oriented detections: the area of the box itself, not of its upright bounds.
+    # The corners live host-side, so the result is a host tensor.
+    # Oriented detections without corners (Detections Stitch v1 with non-max
+    # merging returns them) keep the bounds area.
+    rows = detections.bboxes_metadata or []
+    if (
+        is_native_obb(detections)
+        and len(rows) == len(detections)
+        and all((row or {}).get(CORNERS) is not None for row in rows)
+    ):
+        return torch.as_tensor(quad_area(native_corners(detections)))
+    return (detections.xyxy[:, 2] - detections.xyxy[:, 0]) * (
+        detections.xyxy[:, 3] - detections.xyxy[:, 1]
+    )
+
+
 PROPERTIES_EXTRACTORS_TENSOR_NATIVE = {
     DetectionsProperty.CONFIDENCE: lambda detections: detections.confidence.tolist(),
     DetectionsProperty.CLASS_NAME: lambda detections: _extract_class_names_property_tensor_native(
@@ -880,9 +952,8 @@ PROPERTIES_EXTRACTORS_TENSOR_NATIVE = {
         int(value) for value in detections.class_id.tolist()
     ],
     DetectionsProperty.SIZE: lambda detections: (
-        (detections.xyxy[:, 2] - detections.xyxy[:, 0])
-        * (detections.xyxy[:, 3] - detections.xyxy[:, 1])
-    ).tolist(),
+        _detections_size_tensor_native(detections).tolist()
+    ),
     DetectionsProperty.CENTER: lambda detections: (
         _detections_anchor_coordinates_tensor_native(
             detections=detections, anchor=Position.CENTER
@@ -977,6 +1048,13 @@ def _filter_detections_tensor_native(
 def _offset_detections_impl_tensor_native(
     detections: TensorNativeDetections, offset_x: int, offset_y: int
 ) -> TensorNativeDetections:
+    if is_native_obb(detections):
+        # An oriented box grows along its own axes, around its centre: offset_x is
+        # added to its width (the front axis), offset_y to its height. No clamping.
+        corners = native_corners(detections)
+        grown = grow_obb(corners, offset_x, offset_y)
+        _ensure_no_oriented_box_collapsed(corners, grown)
+        return replace_native_corners(detections, grown)
     detections_copy = _copy_detections(detections)
     detections_copy.xyxy = detections_copy.xyxy + torch.tensor(
         [-offset_x / 2, -offset_y / 2, offset_x / 2, offset_y / 2],
@@ -1012,6 +1090,11 @@ def _offset_detections_tensor_native(
 def _shift_detections_impl_tensor_native(
     detections: TensorNativeDetections, shift_x: int, shift_y: int
 ) -> TensorNativeDetections:
+    if is_native_obb(detections):
+        # Oriented detections: move the corners; the bounds follow them.
+        return replace_native_corners(
+            detections, translate_obb(native_corners(detections), shift_x, shift_y)
+        )
     detections_copy = _copy_detections(detections)
     detections_copy.xyxy = detections_copy.xyxy + torch.tensor(
         [shift_x, shift_y, shift_x, shift_y],
@@ -1177,10 +1260,7 @@ SORT_PROPERTIES_EXTRACT_TENSOR_NATIVE = {
     DetectionsSortProperties.X_MAX: lambda detections: detections.xyxy[:, 2],
     DetectionsSortProperties.Y_MIN: lambda detections: detections.xyxy[:, 1],
     DetectionsSortProperties.Y_MAX: lambda detections: detections.xyxy[:, 3],
-    DetectionsSortProperties.SIZE: lambda detections: (
-        (detections.xyxy[:, 2] - detections.xyxy[:, 0])
-        * (detections.xyxy[:, 3] - detections.xyxy[:, 1])
-    ),
+    DetectionsSortProperties.SIZE: _detections_size_tensor_native,
     DetectionsSortProperties.CENTER_X: lambda detections: (
         (detections.xyxy[:, 0] + detections.xyxy[:, 2]) * 0.5
     ),
@@ -1283,6 +1363,13 @@ def _rename_detections_tensor_native(
             f"got {value_as_str} of type {type(strict)}",
             context="step_execution | roboflow_query_language_evaluation",
         )
+    if is_native_obb(detections):
+        return _rename_native_obb_tensor_native(
+            detections=detections,
+            class_map=class_map,
+            strict=strict,
+            new_classes_id_offset=new_classes_id_offset,
+        )
     # Numpy-parity for detections that carry no class names (main c03c2514b): the
     # numpy arm returns the copy unchanged unless strict-and-non-empty, in which
     # case the shared helper raises. The native analog of a missing
@@ -1369,6 +1456,49 @@ def _rename_detections_tensor_native(
     image_metadata[CLASS_NAMES_KEY] = renamed_class_names_map
     detections_copy.image_metadata = image_metadata
     return detections_copy
+
+
+def _rename_native_obb_tensor_native(
+    detections: TensorNativeDetections,
+    class_map: Dict[str, str],
+    strict: bool,
+    new_classes_id_offset: int,
+) -> TensorNativeDetections:
+    """Rename oriented detections: names and class ids follow the rules of the
+    ordinary path; each row keeps its heading and the header's per-class heading
+    table follows the whole class map, also for classes without a row
+    (``relabel_native`` raises on a conflict)."""
+    # Oriented rows carry their own class name; it wins over the id -> name map.
+    original_class_names = [
+        str(entry["class_name"]) for entry in detections.bboxes_metadata or []
+    ]
+    original_class_ids = [int(value) for value in detections.class_id.tolist()]
+    if strict:
+        _ensure_all_classes_covered_in_new_mapping(
+            original_class_names=original_class_names,
+            class_map=class_map,
+        )
+        new_class_mapping = {
+            class_name: class_id
+            for class_id, class_name in enumerate(sorted(set(class_map.values())))
+        }
+    else:
+        new_class_mapping = _build_non_strict_class_to_id_mapping(
+            original_class_names=original_class_names,
+            original_class_ids=original_class_ids,
+            class_map=class_map,
+            new_classes_id_offset=new_classes_id_offset,
+        )
+    new_class_names = [
+        class_map.get(class_name, class_name) for class_name in original_class_names
+    ]
+    new_class_ids = [new_class_mapping[class_name] for class_name in new_class_names]
+    return relabel_native(
+        detections,
+        new_class_names,
+        new_class_ids=new_class_ids,
+        class_map=class_map,
+    )
 
 
 def _detections_to_dictionary_tensor_native(
@@ -1598,38 +1728,30 @@ def filter_detections(
     )
 
 
-def _reject_native_obb_operation(value: Any, *, operation_name: str) -> None:
-    """Reject operations that cannot preserve native geometry or frozen classes."""
-    if _is_key_point_prediction(value):
-        value = value[1]
-
-    if is_native_obb(value):
-        raise InvalidInputTypeError(
-            public_message=f"Executing {operation_name}(...) does not support native "
-            "oriented detections with frozen geometry and class semantics.",
-            context="step_execution | roboflow_query_language_evaluation",
-        )
-
-
 def offset_detections(
     value: Any, offset_x: int, offset_y: int, **kwargs
 ) -> Union[sv.Detections, TensorNativeDetections]:
-    """Expand or contract ordinary detection bounds around their centers.
+    """Expand or contract detection boxes around their centers.
+
+    An oriented box grows along its own axes: ``offset_x`` is added to its width
+    (the side along its front axis) and ``offset_y`` to its height; its center
+    and angle are kept and its upright bounds follow the new corners. Boxes are
+    not clamped to the image.
 
     Args:
-        value: NumPy or tensor detections with axis-aligned geometry.
+        value: NumPy or tensor detections, axis-aligned or oriented.
         offset_x: Amount to add to each box's width.
         offset_y: Amount to add to each box's height.
         **kwargs: Additional operation execution context.
 
     Returns:
-        Copied detections with adjusted axis-aligned bounds.
+        Copied detections with adjusted boxes.
 
     Raises:
-        InvalidInputTypeError: If detections are native oriented or unsupported.
+        InvalidInputTypeError: If the value is not a supported detections object.
+        RuntimeInputError: If a negative offset uses up the width or the height
+            of an oriented box.
     """
-    _reject_native_obb_operation(value, operation_name="offset_detections")
-
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         return _offset_detections_tensor_native(
             value=value, offset_x=offset_x, offset_y=offset_y, **kwargs
@@ -1642,22 +1764,22 @@ def offset_detections(
 def shift_detections(
     value: Any, shift_x: int, shift_y: int, **kwargs
 ) -> Union[sv.Detections, TensorNativeDetections]:
-    """Translate ordinary detection bounds without changing their sizes.
+    """Translate detection boxes without changing their sizes.
+
+    For oriented detections the corners move and the upright bounds follow them.
 
     Args:
-        value: NumPy or tensor detections with axis-aligned geometry.
+        value: NumPy or tensor detections, axis-aligned or oriented.
         shift_x: Horizontal translation in pixels.
         shift_y: Vertical translation in pixels.
         **kwargs: Additional operation execution context.
 
     Returns:
-        Copied detections with translated axis-aligned bounds.
+        Copied detections with translated boxes.
 
     Raises:
-        InvalidInputTypeError: If detections are native oriented or unsupported.
+        InvalidInputTypeError: If the value is not a supported detections object.
     """
-    _reject_native_obb_operation(value, operation_name="shift_detections")
-
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         return _shift_detections_tensor_native(
             value=value, shift_x=shift_x, shift_y=shift_y, **kwargs
@@ -1691,10 +1813,14 @@ def rename_detections(
     global_parameters: Dict[str, Any],
     **kwargs,
 ) -> Union[sv.Detections, TensorNativeDetections]:
-    """Rename ordinary detection classes using the configured mapping.
+    """Rename detection classes using the configured mapping.
+
+    Oriented detections get their names and class IDs by the same rules. Each
+    row keeps its ``heading`` flag and the per-class heading table of the
+    prediction follows the new names.
 
     Args:
-        detections: Ordinary NumPy or tensor detections.
+        detections: NumPy or tensor detections, axis-aligned or oriented.
         class_map: Name replacements or the parameter supplying them.
         strict: Whether every observed class must appear in the mapping.
         new_classes_id_offset: Starting ID for remapped classes in non-strict mode.
@@ -1705,10 +1831,10 @@ def rename_detections(
         Copied detections with remapped names and class IDs.
 
     Raises:
-        InvalidInputTypeError: If detections carry native frozen class semantics.
+        InvalidInputTypeError: If the value is not a supported detections object.
+        RuntimeInputError: If the mapping gives one class name to oriented
+            detections with and without a heading.
     """
-    _reject_native_obb_operation(detections, operation_name="rename_detections")
-
     if ENABLE_TENSOR_DATA_REPRESENTATION:
         return _rename_detections_tensor_native(
             detections=detections,
