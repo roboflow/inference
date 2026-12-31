@@ -25,7 +25,12 @@ for contributor and maintainer responsibilities.
   blocks are unchanged: for an oriented detection they still measure its
   upright bounding box.
   - Size Measurement v2 measures an oriented box along its own sides. The side
-    closer to horizontal is the width, as for masks.
+    closer to horizontal is the width, as for masks. For an oriented reference
+    the larger number of `reference_dimensions` is matched to the longer side
+    of the reference box and the smaller number to the shorter side, so the
+    calibration does not depend on how the reference is turned or on the order
+    of the two numbers. For other references (boxes, masks, polygons) the v1
+    rule holds: the first number belongs to the side closer to horizontal.
   - Mask Area Measurement v2 reports the area of the rotated box (4,800 px² for
     a box of 120 × 40 px at any angle) and returns oriented detections. Each
     detection holds `area_px` and `area_converted`, for later steps and in

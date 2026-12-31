@@ -1,3 +1,4 @@
+import math
 from typing import List, Literal, Optional, Tuple, Type, Union
 
 import cv2 as cv
@@ -52,7 +53,7 @@ To use the Size Measurement Block, follow these steps:
 
 1. **Select Models**: Choose a model to detect the reference object and another model to detect the objects you want to measure.
 2. **Configure Inputs**: Provide the predictions from both models as inputs to the block.
-3. **Set Reference Dimensions**: Specify the known dimensions of the reference object in the format 'width,height' or as a tuple (width, height).
+3. **Set Reference Dimensions**: Specify the known dimensions of the reference object in the format 'width,height' or as a tuple (width, height). The width belongs to the side of the reference that is closer to horizontal in the image. An oriented reference is matched by length instead, see Oriented Detections below.
 4. **Run the Block**: Execute the block to calculate the dimensions of the detected objects relative to the reference object.
 
 ### Example
@@ -72,6 +73,8 @@ This allows you to obtain the real-world dimensions of the packages based on the
 ### Oriented Detections
 
 Both inputs accept oriented detections (rotated boxes). An oriented box is measured along its own sides, not along its upright bounds. The side closer to horizontal is the width and the other side is the height, the same rule the block applies to masks. A box turned by exactly 45 degrees has no side closer to horizontal: read `longer` and `shorter` for it. After a perspective correction an oriented box can be a quadrilateral that is not a rectangle; the block then measures the smallest rotated rectangle around it. The reference and the objects to measure can be of different prediction types.
+
+An oriented reference is matched to `reference_dimensions` by length: the larger of the two numbers belongs to the longer side of the reference box and the smaller number to the shorter side. The two scales therefore do not depend on how the reference is turned in the image, nor on the order of the two numbers. As in v1, the scale of the reference side closer to horizontal is applied to the width of the measured objects and the scale of the other side to their height. If the two sides of the reference box are equal, the numbers are used in the order given. For every other reference (a box, a mask or a polygon) the rule of v1 holds: the first number belongs to the side closer to horizontal and the second to the other side. The names `width` and `height` of the measured objects always follow the horizontal rule.
 
 [Watch the video tutorial](https://www.youtube.com/watch?v=FQY7TSHfZeI)
 """
@@ -132,7 +135,7 @@ class SizeMeasurementManifest(WorkflowBlockManifest):
             kind=[STRING_KIND, LIST_OF_VALUES_KIND],
         ),
     ] = Field(
-        description="Dimensions of the reference object in desired units, (e.g. inches). Will be used to convert the pixel dimensions of the other objects to real-world units.",
+        description="Dimensions of the reference object in desired units, (e.g. inches), as (width, height). Will be used to convert the pixel dimensions of the other objects to real-world units. Width is the side of the reference closer to horizontal in the image, as in v1. For an oriented reference detection the larger number is matched to the longer side of the box and the smaller number to the shorter side, however the box is turned and in whichever order the numbers are given.",
         examples=[(4.5, 3.0), "5.0,5.0", "$inputs.reference_dimensions"],
     )
 
@@ -319,6 +322,40 @@ def get_oriented_dimensions(
     return across, along
 
 
+def pair_reference_dimensions_by_length(
+    width_pixels: float,
+    height_pixels: float,
+    width_actual: float,
+    height_actual: float,
+) -> Tuple[float, float]:
+    """Order the declared dimensions of an oriented reference by side length.
+
+    Which side of a turned box is closer to horizontal changes when the box is
+    turned past 45 degrees, while the declared dimensions stay the same. The
+    larger declared dimension is therefore given to the longer pixel side and
+    the smaller one to the shorter side, whatever the names of the sides and
+    the order of the declared numbers.
+
+    Args:
+        width_pixels (float): Length of the side closer to horizontal.
+        height_pixels (float): Length of the other side.
+        width_actual (float): First declared dimension.
+        height_actual (float): Second declared dimension.
+
+    Returns:
+        Tuple[float, float]: The declared dimension of the side closer to
+            horizontal and the declared dimension of the other side. Sides of
+            equal length (to one part in a million) keep the declared order.
+    """
+    if math.isclose(width_pixels, height_pixels, rel_tol=1e-6):
+        return width_actual, height_actual
+    larger = max(width_actual, height_actual)
+    smaller = min(width_actual, height_actual)
+    if width_pixels > height_pixels:
+        return larger, smaller
+    return smaller, larger
+
+
 def get_polygon_dimensions(polygon: list) -> Tuple[Optional[float], Optional[float]]:
     """Measure the sides of the reference polygon's bounding rectangle.
 
@@ -382,15 +419,17 @@ class SizeMeasurementBlockV2(WorkflowBlock):
         ref_width_actual, ref_height_actual = parse_reference_dimensions(
             reference_dimensions
         )
+        reference_is_oriented = False
 
         if hasattr(reference_predictions, "confidence"):
             if len(reference_predictions.confidence) == 0:
                 return {OUTPUT_KEY: None}
 
+            reference_is_oriented = is_native_obb(reference_predictions)
             ref_index = int(
                 np.argmax(reference_predictions.confidence.detach().to("cpu").numpy())
             )
-            if is_native_obb(reference_predictions):
+            if reference_is_oriented:
                 ref_width_pixels, ref_height_pixels = get_oriented_dimensions(
                     native_corners(reference_predictions)[ref_index]
                 )
@@ -408,6 +447,14 @@ class SizeMeasurementBlockV2(WorkflowBlock):
 
         if not ref_width_pixels or not ref_height_pixels:
             return {OUTPUT_KEY: None}
+
+        if reference_is_oriented:
+            ref_width_actual, ref_height_actual = pair_reference_dimensions_by_length(
+                width_pixels=ref_width_pixels,
+                height_pixels=ref_height_pixels,
+                width_actual=ref_width_actual,
+                height_actual=ref_height_actual,
+            )
 
         width_scale = ref_width_actual / ref_width_pixels
         height_scale = ref_height_actual / ref_height_pixels

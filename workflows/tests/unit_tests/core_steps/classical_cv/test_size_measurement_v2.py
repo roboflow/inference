@@ -300,6 +300,277 @@ def test_most_confident_oriented_reference_is_used(tensor: bool) -> None:
     assert result[0]["height"] == pytest.approx(4.0, abs=1e-4)
 
 
+# The object the calibration tests measure: 120 x 40 px at 10 degrees. With
+# 0.1 unit per pixel along both sides it is 12 x 4 units.
+MEASURED = (200.0, 150.0, 120.0, 40.0, 10.0, 0.9, "forklift")
+TWELVE_BY_FOUR = {"width": 12.0, "height": 4.0, "longer": 12.0, "shorter": 4.0}
+REFERENCE_ANGLES = [0.0, 10.0, 30.0, 44.0, 45.0, 46.0, 60.0, 80.0, 90.0, 135.0, -70.0]
+BOTH_ORDERS = pytest.mark.parametrize(
+    "dimensions", [[6.0, 3.0], [3.0, 6.0], "6.0, 3.0", "3.0,6.0", (3.0, 6.0)]
+)
+
+
+def _turned_reference(
+    degrees: float,
+    *,
+    tensor: bool,
+    centre: Tuple[float, float] = (100.0, 100.0),
+    sides: Tuple[float, float] = (60.0, 30.0),
+) -> Union[sv.Detections, Detections]:
+    """Build an oriented reference of ``sides`` px turned by ``degrees``."""
+    return oriented((*centre, *sides, degrees, 0.8, "card"), tensor=tensor)
+
+
+@BOTH_REPRESENTATIONS
+@BOTH_ORDERS
+@pytest.mark.parametrize("degrees", REFERENCE_ANGLES)
+def test_calibration_does_not_depend_on_how_the_oriented_reference_is_turned(
+    degrees: float,
+    dimensions: Union[str, Tuple[float, float], List[float]],
+    tensor: bool,
+) -> None:
+    # given: a reference of 60 x 30 px that stands for 6 x 3 units. Past 45
+    # degrees its 30 px side is the one closer to horizontal.
+    reference = _turned_reference(degrees, tensor=tensor)
+
+    # when
+    result = _run_v2(tensor, reference, oriented(MEASURED, tensor=tensor), dimensions)
+
+    # then: 6 units belong to the 60 px side and 3 units to the 30 px side
+    assert result == [pytest.approx(TWELVE_BY_FOUR, abs=1e-6)]
+
+
+@BOTH_REPRESENTATIONS
+@BOTH_ORDERS
+@pytest.mark.parametrize(
+    "centre",
+    [
+        (100.0, 100.0),
+        (101.3, 77.7),
+        (250.1, 33.3),
+        (317.77, 211.13),
+        (60.5, 240.25),
+        (333.3, 99.9),
+        (12.34, 56.78),
+    ],
+)
+def test_calibration_by_a_reference_at_45_degrees_does_not_depend_on_its_position(
+    centre: Tuple[float, float],
+    dimensions: Union[str, Tuple[float, float], List[float]],
+    tensor: bool,
+) -> None:
+    # given: at 45 degrees neither side is closer to horizontal; rounding of
+    # the corners decides which side is called the width at each position
+    reference = _turned_reference(45.0, tensor=tensor, centre=centre)
+
+    # when
+    result = _run_v2(tensor, reference, oriented(MEASURED, tensor=tensor), dimensions)
+
+    # then
+    assert result == [pytest.approx(TWELVE_BY_FOUR, abs=1e-6)]
+
+
+@BOTH_REPRESENTATIONS
+@BOTH_ORDERS
+@pytest.mark.parametrize("degrees", [0.0, 30.0, 90.0])
+def test_oriented_reference_written_with_its_shorter_side_first(
+    degrees: float,
+    dimensions: Union[str, Tuple[float, float], List[float]],
+    tensor: bool,
+) -> None:
+    # given: the same card, reported as 30 x 60 px
+    reference = _turned_reference(degrees, tensor=tensor, sides=(30.0, 60.0))
+
+    # when
+    result = _run_v2(tensor, reference, oriented(MEASURED, tensor=tensor), dimensions)
+
+    # then
+    assert result == [pytest.approx(TWELVE_BY_FOUR, abs=1e-6)]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("degrees", [0.0, 20.0, 45.0, 70.0, 90.0])
+@pytest.mark.parametrize(
+    "dimensions, expected",
+    [
+        # 6 / 40 = 0.15 unit per pixel for the width, 3 / 40 = 0.075 for the height
+        ([6.0, 3.0], {"width": 18.0, "height": 3.0, "longer": 18.0, "shorter": 3.0}),
+        ([3.0, 6.0], {"width": 9.0, "height": 6.0, "longer": 9.0, "shorter": 6.0}),
+        ([5.0, 5.0], {"width": 15.0, "height": 5.0, "longer": 15.0, "shorter": 5.0}),
+    ],
+)
+def test_square_oriented_reference_takes_the_dimensions_in_the_order_given(
+    dimensions: List[float], expected: Dict[str, float], degrees: float, tensor: bool
+) -> None:
+    # given: a reference of 40 x 40 px has no longer side
+    reference = _turned_reference(degrees, tensor=tensor, sides=(40.0, 40.0))
+
+    # when
+    result = _run_v2(tensor, reference, oriented(MEASURED, tensor=tensor), dimensions)
+
+    # then: the first number calibrates the width, as for any other reference
+    assert result == [pytest.approx(expected, abs=1e-6)]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("dimensions", [[5.0, 5.0], "5.0,5.0"])
+@pytest.mark.parametrize(
+    "degrees, expected_width, expected_height",
+    [
+        # the 60 px side is closer to horizontal: 5 / 60 and 5 / 30 unit per pixel
+        (0.0, 10.0, 40 / 6),
+        (30.0, 10.0, 40 / 6),
+        # the 30 px side is closer to horizontal: 5 / 30 and 5 / 60 unit per pixel
+        (60.0, 20.0, 40 / 12),
+        (90.0, 20.0, 40 / 12),
+    ],
+)
+def test_equal_reference_dimensions_calibrate_each_side_by_its_own_length(
+    degrees: float,
+    expected_width: float,
+    expected_height: float,
+    dimensions: Union[str, List[float]],
+    tensor: bool,
+) -> None:
+    # given: a reference of 60 x 30 px declared as 5 x 5 units, and an object
+    # of 120 x 40 px
+    reference = _turned_reference(degrees, tensor=tensor)
+    objects = upright([[100, 100, 220, 140]], tensor=tensor)
+
+    # when
+    result = _run_v2(tensor, reference, objects, dimensions)
+
+    # then: there is no larger number to pair; each side keeps its own scale
+    assert result[0]["width"] == pytest.approx(expected_width)
+    assert result[0]["height"] == pytest.approx(expected_height)
+
+
+@BOTH_REPRESENTATIONS
+@BOTH_ORDERS
+def test_width_of_the_object_takes_the_scale_of_the_reference_side_closer_to_horizontal(
+    dimensions: Union[str, Tuple[float, float], List[float]], tensor: bool
+) -> None:
+    # given: a reference of 60 x 20 px declared as 6 x 3 units: 0.1 unit per
+    # pixel along its long side and 0.15 along its short side
+    objects = upright([[100, 100, 220, 140]], tensor=tensor)
+    lying = _turned_reference(20.0, tensor=tensor, sides=(60.0, 20.0))
+    standing = _turned_reference(70.0, tensor=tensor, sides=(60.0, 20.0))
+
+    # when
+    by_lying = _run_v2(tensor, lying, objects, dimensions)
+    by_standing = _run_v2(tensor, standing, objects, dimensions)
+
+    # then: the object is 120 px wide and 40 px high
+    assert by_lying == [
+        pytest.approx({"width": 12.0, "height": 6.0, "longer": 12.0, "shorter": 6.0})
+    ]
+    assert by_standing == [
+        pytest.approx({"width": 18.0, "height": 4.0, "longer": 18.0, "shorter": 4.0})
+    ]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("reference_degrees", [-20.0, 30.0, 60.0, 90.0])
+def test_names_of_the_measured_sides_do_not_depend_on_the_reference(
+    reference_degrees: float, tensor: bool
+) -> None:
+    # given: 120 x 40 px at 60 degrees; its 40 px side is closer to horizontal
+    steep = (200.0, 150.0, 120.0, 40.0, 60.0, 0.9, "forklift")
+    reference = _turned_reference(reference_degrees, tensor=tensor)
+
+    # when
+    result = _run_v2(tensor, reference, oriented(steep, tensor=tensor))
+
+    # then
+    assert result == [
+        pytest.approx(
+            {"width": 4.0, "height": 12.0, "longer": 12.0, "shorter": 4.0}, abs=1e-6
+        )
+    ]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize(
+    "width_pixels, height_pixels, width_actual, height_actual, expected",
+    [
+        (60.0, 30.0, 6.0, 3.0, (6.0, 3.0)),
+        (60.0, 30.0, 3.0, 6.0, (6.0, 3.0)),
+        (30.0, 60.0, 6.0, 3.0, (3.0, 6.0)),
+        (30.0, 60.0, 3.0, 6.0, (3.0, 6.0)),
+        (60.0, 30.0, 5.0, 5.0, (5.0, 5.0)),
+        # equal sides keep the order given
+        (40.0, 40.0, 3.0, 6.0, (3.0, 6.0)),
+        (40.0, 40.0, 6.0, 3.0, (6.0, 3.0)),
+        # so do sides that differ by rounding only: one part in a thousand million
+        (40.0, 40.00000004, 6.0, 3.0, (6.0, 3.0)),
+        (40.00000004, 40.0, 3.0, 6.0, (3.0, 6.0)),
+        # one part in a hundred thousand is a longer side
+        (40.0, 40.0004, 6.0, 3.0, (3.0, 6.0)),
+    ],
+)
+def test_pair_reference_dimensions_by_length(
+    width_pixels: float,
+    height_pixels: float,
+    width_actual: float,
+    height_actual: float,
+    expected: Tuple[float, float],
+    tensor: bool,
+) -> None:
+    result = _v2(tensor).pair_reference_dimensions_by_length(
+        width_pixels=width_pixels,
+        height_pixels=height_pixels,
+        width_actual=width_actual,
+        height_actual=height_actual,
+    )
+
+    assert result == expected
+
+
+# name -> builder of a reference that is not an oriented detection
+OTHER_REFERENCES = {
+    "box, wide": lambda tensor: upright([[10, 10, 70, 40]], tensor=tensor),
+    "box, tall": lambda tensor: upright([[10, 10, 40, 70]], tensor=tensor),
+    "box, square": lambda tensor: upright([[10, 10, 50, 50]], tensor=tensor),
+    "mask, wide": lambda tensor: upright(
+        [[10, 10, 70, 40]], tensor=tensor, masks=box_masks([[10, 10, 70, 40]])
+    ),
+    "mask, tall": lambda tensor: upright(
+        [[10, 10, 40, 70]], tensor=tensor, masks=box_masks([[10, 10, 40, 70]])
+    ),
+    "polygon, wide": lambda tensor: [[10, 10], [70, 10], [70, 40], [10, 40]],
+    "polygon, tall": lambda tensor: [[10, 10], [40, 10], [40, 70], [10, 70]],
+    "polygon, turned by 60 degrees": lambda tensor: [
+        [100.0, 100.0],
+        [130.0, 151.96],
+        [104.02, 166.96],
+        [74.02, 115.0],
+    ],
+}
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("case", sorted(OTHER_REFERENCES))
+def test_other_references_keep_the_rule_of_v1(case: str, tensor: bool) -> None:
+    # given: v1 gives the first number to the side closer to horizontal
+    results = {}
+    for dimensions in [(6.0, 3.0), (3.0, 6.0)]:
+        for name, block in [
+            ("v1", _v1(tensor).SizeMeasurementBlockV1()),
+            ("v2", _v2(tensor).SizeMeasurementBlockV2()),
+        ]:
+            results[name, dimensions] = block.run(
+                OTHER_REFERENCES[case](tensor),
+                upright(OBJECT_BOXES, tensor=tensor),
+                dimensions,
+            )["dimensions"]
+
+    # then: v2 gives what v1 gives, and the order of the numbers still matters
+    assert results["v2", (6.0, 3.0)] == results["v1", (6.0, 3.0)]
+    assert results["v2", (3.0, 6.0)] == results["v1", (3.0, 6.0)]
+    assert results["v2", (6.0, 3.0)][0] is not None
+    assert results["v2", (6.0, 3.0)][0] != pytest.approx(results["v2", (3.0, 6.0)][0])
+
+
 @BOTH_REPRESENTATIONS
 def test_empty_oriented_predictions(tensor: bool) -> None:
     empty_objects = _run_v2(
@@ -532,6 +803,18 @@ def test_workflow_measures_oriented_predictions() -> None:
     assert result["dimensions"][0] == pytest.approx(
         {"width": 12.0, "height": 4.0, "longer": 12.0, "shorter": 4.0}, abs=1e-4
     )
+
+
+@pytest.mark.parametrize("degrees", [20.0, 45.0, 70.0, 90.0])
+def test_workflow_calibrates_by_a_turned_oriented_reference(degrees: float) -> None:
+    result = run_oriented_workflow(
+        WORKFLOW_STEPS,
+        WORKFLOW_OUTPUTS,
+        reference=oriented_payload((100.0, 100.0, 60.0, 30.0, degrees, 0.8, "card")),
+        objects=oriented_payload(MEASURED),
+    )
+
+    assert result["dimensions"] == [pytest.approx(TWELVE_BY_FOUR, abs=1e-6)]
 
 
 def test_workflow_with_empty_oriented_predictions() -> None:
