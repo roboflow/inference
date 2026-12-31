@@ -151,9 +151,12 @@ for contributor and maintainer responsibilities.
     image. A negative offset that uses up the width or the height of a box
     fails with an input error.
   - `DetectionsRename` gives names and class ids by the same rules as for
-    other detections. Each box keeps its `heading` flag, and `class_heading`
-    of the prediction follows the new names. A mapping that gives one name to
-    boxes with and without a front fails with an input error.
+    other detections. Each box keeps its `heading` flag. `class_heading` of
+    the prediction (the per-class front table) follows the whole mapping, also
+    for classes without a detection in the image, so the table does not depend
+    on what the image holds. A mapping that gives one name to a class with a
+    front and a class without fails with an input error on every image, also
+    on an image without detections.
   - The `size` property is the area of the box itself. Before, it was the
     area of its upright bounds (2.44 times too large for a 120x40 box at 30
     degrees). This changes results of existing Workflows that read `size` of

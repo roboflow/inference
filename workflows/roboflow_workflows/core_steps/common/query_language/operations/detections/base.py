@@ -425,8 +425,14 @@ def _rename_detections(
         new_class_ids.append(new_class_id)
     if is_native_obb(detections):
         # Oriented detections: each row keeps its heading and the header's
-        # per-class heading table follows the new names (raises on a conflict).
-        return relabel_native(detections, new_class_names, new_class_ids=new_class_ids)
+        # per-class heading table follows the whole class map, also for classes
+        # without a row (raises on a conflict).
+        return relabel_native(
+            detections,
+            new_class_names,
+            new_class_ids=new_class_ids,
+            class_map=class_map,
+        )
     detections_copy.data["class_name"] = np.array(new_class_names, dtype=object)
     detections_copy.class_id = np.array(new_class_ids, dtype=int)
     return detections_copy
@@ -1460,7 +1466,8 @@ def _rename_native_obb_tensor_native(
 ) -> TensorNativeDetections:
     """Rename oriented detections: names and class ids follow the rules of the
     ordinary path; each row keeps its heading and the header's per-class heading
-    table follows the new names (``relabel_native`` raises on a conflict)."""
+    table follows the whole class map, also for classes without a row
+    (``relabel_native`` raises on a conflict)."""
     # Oriented rows carry their own class name; it wins over the id -> name map.
     original_class_names = [
         str(entry["class_name"]) for entry in detections.bboxes_metadata or []
@@ -1486,7 +1493,12 @@ def _rename_native_obb_tensor_native(
         class_map.get(class_name, class_name) for class_name in original_class_names
     ]
     new_class_ids = [new_class_mapping[class_name] for class_name in new_class_names]
-    return relabel_native(detections, new_class_names, new_class_ids=new_class_ids)
+    return relabel_native(
+        detections,
+        new_class_names,
+        new_class_ids=new_class_ids,
+        class_map=class_map,
+    )
 
 
 def _detections_to_dictionary_tensor_native(

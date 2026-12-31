@@ -1426,20 +1426,39 @@ def _native_rows(
 
 
 def relabel_native(
-    detections: Any, new_names: Iterable[str], *, new_class_ids: Optional[Any] = None
+    detections: Any,
+    new_names: Iterable[str],
+    *,
+    new_class_ids: Optional[Any] = None,
+    class_map: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Return a copy with new class names, keeping each row's heading.
 
     A row keeps its own ``heading`` flag: the box still has, or still lacks, a
-    front. The header ``class_heading`` table is rebuilt in three steps:
+    front. The header ``class_heading`` table is rebuilt in one of two ways.
+
+    Without ``class_map`` the caller gives new names per row only, and the
+    table follows the rows, in three steps:
 
     1. keep the entries of classes that no row was renamed away from;
     2. drop the entries of classes that at least one row was renamed away from;
     3. add ``new name -> heading`` for every row.
 
-    Step 3 raises when a row disagrees with a kept entry or with another row, so
-    one class name never stands for both headed and unheaded boxes. A swap of two
-    names is therefore allowed.
+    With ``class_map`` (old class name -> new class name) the caller renames
+    whole classes, and the table follows the map, in two steps:
+
+    1. rename every entry of the table through the map, in one pass, whether or
+       not a row holds that class; a class that the map does not list keeps its
+       name;
+    2. add ``new name -> heading`` for every row.
+
+    The last step of either way raises when a row disagrees with an entry or
+    with another row. With ``class_map``, step 1 raises when two classes with
+    different flags get one name. So one class name never stands for both
+    headed and unheaded boxes, and a swap of two names is allowed. With
+    ``class_map`` the table and the error do not depend on which classes have
+    rows: the same table and the same map give the same result for every image,
+    also for one without rows.
 
     Class ids are kept unless ``new_class_ids`` is given. The helper writes what
     it is given and does not check that one class id stands for one class name:
@@ -1454,7 +1473,9 @@ def relabel_native(
     * the header ``class_names`` map of a tensor carrier (one name per class
       id). The entries of ids that no row holds any more are removed, and every
       id that rows hold gets the new name of the first such row, as Detections
-      Combine does. Other entries are kept.
+      Combine does. Other entries are kept, except that with ``class_map`` an
+      entry whose class the map renames is removed: no row holds its id, so
+      the id of the new name is not known.
 
     When class ids change in tensor mode, the per-box host mirror is dropped and
     the new ``class_id`` tensor keeps the dtype and the device of the old one.
@@ -1467,13 +1488,18 @@ def relabel_native(
         new_names: One class name per row, in row order.
         new_class_ids: Optional whole-number class id per row; a sequence, an
             array or a tensor.
+        class_map: Optional map of old class names to new class names. Give it
+            when ``new_names`` come from such a map, so that the
+            ``class_heading`` table follows the whole map and not only the
+            classes that have rows.
 
     Returns:
         A new carrier of the same type.
 
     Raises:
-        RuntimeInputError: If the new names give one class two different
-            ``heading`` values.
+        RuntimeInputError: If the new names, or ``class_map`` applied to the
+            ``class_heading`` table, give one class two different ``heading``
+            values.
         ValueError: If the lengths do not match the rows, or if the carrier
             lacks class names, headings or the ``class_heading`` table.
     """
@@ -1491,13 +1517,22 @@ def relabel_native(
             raise ValueError(f"Expected {count} class ids; got {len(class_ids)}.")
     if not isinstance(header.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
-    renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
-    class_heading = {
-        name: bool(value)
-        for name, value in header["class_heading"].items()
-        if name not in renamed_away
-    }
-    for name, heading in zip(new_names, headings):
+    class_heading: Dict[str, bool] = {}
+    assigned: List[Tuple[str, Any]] = []
+    if class_map is None:
+        renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
+        class_heading = {
+            name: bool(value)
+            for name, value in header["class_heading"].items()
+            if name not in renamed_away
+        }
+    else:
+        # Every entry moves in one pass: a swap and a chain do not collide.
+        assigned = [
+            (str(class_map.get(name, name)), value)
+            for name, value in header["class_heading"].items()
+        ]
+    for name, heading in [*assigned, *zip(new_names, headings)]:
         if class_heading.setdefault(name, bool(heading)) != bool(heading):
             raise RuntimeInputError(
                 public_message=f"Cannot assign class '{name}' to oriented detections "
@@ -1512,6 +1547,7 @@ def relabel_native(
         class_id: name
         for class_id, name in (header.get("class_names") or {}).items()
         if class_id not in vacated
+        and (class_map is None or class_map.get(name, name) == name)
     }
     class_names.update(zip(reversed(class_ids), reversed(new_names)))
 

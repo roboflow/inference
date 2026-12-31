@@ -846,6 +846,140 @@ def test_relabel_native_of_an_empty_carrier(kind: str) -> None:
     assert_native_invariants(result)
 
 
+SWAP = {"forklift": "pallet", "pallet": "forklift"}
+# What a caller that renames by a map passes for a row of each class.
+ROWS_BY_CONTENT = {
+    "both": (FORKLIFT, PALLET),
+    "forklift": (FORKLIFT,),
+    "pallet": (PALLET,),
+    "empty": (),
+}
+
+
+def relabel_by_map(detections: Any, class_map: dict) -> Any:
+    names = [class_map.get(row[0], row[0]) for row in rows(detections)]
+    return relabel_native(detections, names, class_map=class_map)
+
+
+@pytest.mark.parametrize("content", ["both", "forklift", "pallet", "empty"])
+@pytest.mark.parametrize(
+    "class_map, expected",
+    [
+        (SWAP, {"pallet": True, "forklift": False}),
+        ({"forklift": "truck", "pallet": "box"}, {"truck": True, "box": False}),
+        ({"forklift": "truck"}, {"truck": True, "pallet": False}),
+        # A chain is one step: the forklift does not go on to `box`.
+        ({"forklift": "pallet", "pallet": "box"}, {"pallet": True, "box": False}),
+        ({"crate": "box"}, {"forklift": True, "pallet": False}),
+        ({}, {"forklift": True, "pallet": False}),
+    ],
+    ids=["swap", "two-new-names", "one-new-name", "chain", "unknown-class", "empty"],
+)
+def test_relabel_native_with_class_map_renames_the_whole_class_table(
+    kind: str, content: str, class_map: dict, expected: dict
+) -> None:
+    detections = build(kind, *ROWS_BY_CONTENT[content])
+    before = deepcopy(detections)
+
+    result = relabel_by_map(detections, class_map)
+
+    assert header(result)["class_heading"] == expected
+    assert [row[0] for row in rows(result)] == [
+        class_map.get(row[-1], row[-1]) for row in ROWS_BY_CONTENT[content]
+    ]
+    assert_native_invariants(result)
+    assert_same_carrier(detections, before)
+
+
+@pytest.mark.parametrize("content", ["both", "forklift", "pallet", "empty"])
+@pytest.mark.parametrize(
+    "class_map, name",
+    [
+        ({"forklift": "vehicle", "pallet": "vehicle"}, "vehicle"),
+        ({"forklift": "pallet"}, "pallet"),
+        ({"pallet": "forklift"}, "forklift"),
+    ],
+    ids=["two-onto-new", "headed-onto-unheaded", "unheaded-onto-headed"],
+)
+def test_relabel_native_with_class_map_raises_on_a_merge_of_two_headings(
+    kind: str, content: str, class_map: dict, name: str
+) -> None:
+    detections = build(kind, *ROWS_BY_CONTENT[content])
+    before = deepcopy(detections)
+
+    with pytest.raises(
+        RuntimeInputError,
+        match=f"Cannot assign class '{name}' to oriented detections with and "
+        "without a heading",
+    ) as error:
+        relabel_by_map(detections, class_map)
+
+    assert error.value.context == "workflow_execution | native_obb"
+    assert_same_carrier(detections, before)
+
+
+def test_relabel_native_with_class_map_merges_classes_with_one_heading(
+    kind: str,
+) -> None:
+    detections = build(
+        kind,
+        FORKLIFT,
+        class_heading={"forklift": True, "reach_truck": True, "pallet": False},
+    )
+
+    result = relabel_by_map(
+        detections, {"forklift": "vehicle", "reach_truck": "vehicle"}
+    )
+
+    assert header(result)["class_heading"] == {"vehicle": True, "pallet": False}
+    assert_native_invariants(result)
+
+
+def test_relabel_native_with_class_map_still_checks_every_row(kind: str) -> None:
+    detections = build(kind, FORKLIFT, PALLET)
+
+    # The map moves the table entry of `forklift` to `truck` (with a front);
+    # the caller gives that name to the pallet, which has none.
+    with pytest.raises(RuntimeInputError, match="'truck'"):
+        relabel_native(detections, ["truck", "truck"], class_map={"forklift": "truck"})
+
+
+def test_relabel_native_without_class_map_follows_the_rows_only(kind: str) -> None:
+    detections = build(kind, PALLET)
+
+    result = relabel_native(detections, ["box"])
+    explicit = relabel_native(detections, ["box"], class_map=None)
+
+    # No row was renamed away from `forklift`: its entry stays.
+    assert header(result)["class_heading"] == {"forklift": True, "box": False}
+    assert header(explicit)["class_heading"] == {"forklift": True, "box": False}
+    # Without a map, a row may take the name of a class that has no row.
+    swapped = relabel_native(build(kind, FORKLIFT, PALLET), ["pallet", "forklift"])
+    assert header(swapped)["class_heading"] == {"pallet": True, "forklift": False}
+
+
+def test_relabel_native_with_class_map_drops_stale_tensor_class_names() -> None:
+    detections = build("tensor", PALLET)
+    # Entries for classes that no row holds, as a filtered prediction has.
+    detections.image_metadata["class_names"].update({0: "forklift", 9: "crate"})
+    class_map = {"forklift": "truck", "pallet": "box"}
+
+    with_map = relabel_native(
+        detections, ["box"], new_class_ids=[1024], class_map=class_map
+    )
+    without_map = relabel_native(detections, ["box"], new_class_ids=[1024])
+
+    # `forklift` is renamed and no row holds id 0: the entry would name a class
+    # that the table no longer lists. The entry of the other class stays.
+    assert with_map.image_metadata["class_heading"] == {"truck": True, "box": False}
+    assert with_map.image_metadata["class_names"] == {9: "crate", 1024: "box"}
+    assert without_map.image_metadata["class_names"] == {
+        0: "forklift",
+        9: "crate",
+        1024: "box",
+    }
+
+
 def test_relabel_native_rejects_wrong_lengths_and_a_missing_class_table(
     kind: str,
 ) -> None:

@@ -16,7 +16,7 @@ Expected values are computed by hand for one 120x40 box at 30 degrees:
 """
 
 import math
-from typing import Any, List, Optional, Type, Union
+from typing import Any, Dict, List, Optional, Type, Union
 
 import numpy as np
 import pytest
@@ -465,9 +465,13 @@ def test_empty_oriented_prediction_stays_an_oriented_prediction(
 
     result = execute_operations(detections, operations=[operation])
 
+    expected = serialise_native_obb(detections)
+    if operation["type"] == "DetectionsRename":
+        # The class table follows the map on an image without detections too.
+        expected["class_heading"] = {"truck": True, "pallet": False}
     assert_native_invariants(result)
     assert len(result) == 0
-    assert serialise_native_obb(result) == serialise_native_obb(detections)
+    assert serialise_native_obb(result) == expected
 
 
 def test_size_of_an_empty_oriented_prediction_is_an_empty_list(tensor: bool) -> None:
@@ -671,7 +675,10 @@ def test_workflow_with_query_language_blocks_on_empty_oriented_input() -> None:
     for name in ("transformed", "large"):
         assert result[name]["task_type"] == "oriented-object-detection"
         assert result[name]["predictions"] == []
-        assert result[name]["class_heading"] == CLASS_HEADING
+    # `transformed` renames forklift to truck: the class table follows the map
+    # on an image without detections too.
+    assert result["transformed"]["class_heading"] == {"truck": True, "pallet": False}
+    assert result["large"]["class_heading"] == CLASS_HEADING
     assert result["sizes"] == []
 
 
@@ -782,3 +789,333 @@ def test_size_of_oriented_model_output_merged_by_detections_stitch_v1(
         engine.close()
 
     assert result["property"] == pytest.approx([expected], abs=1e-3)
+
+
+# ------------------------------------------- rename: the whole class table
+
+FRAMES = {
+    "both": (FORKLIFT, PALLET),
+    "forklift": (FORKLIFT,),
+    "pallet": (PALLET,),
+    "empty": (),
+}
+SWAP = {"forklift": "pallet", "pallet": "forklift"}
+TWO_NEW_NAMES = {"forklift": "truck", "pallet": "box"}
+# Each of these gives one name to a class with a front and a class without.
+MERGING_MAPS = [
+    {"forklift": "vehicle", "pallet": "vehicle"},
+    {"forklift": "pallet"},
+]
+
+
+def rename(class_map: dict, strict: bool) -> dict:
+    return {"type": "DetectionsRename", "class_map": class_map, "strict": strict}
+
+
+def class_heading_of(detections: Union[sv.Detections, Detections]) -> dict:
+    return serialise_native_obb(detections)["class_heading"]
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_swap_gives_one_class_table_whatever_the_image_holds(
+    tensor: bool, strict: bool, frame: str
+) -> None:
+    detections = oriented(tensor, *FRAMES[frame])
+    before = serialise_native_obb(detections)
+
+    result = execute_operations(detections, operations=[rename(SWAP, strict)])
+
+    assert_native_invariants(result)
+    assert class_heading_of(result) == {"pallet": True, "forklift": False}
+    expected_rows = {"forklift": ("pallet", True), "pallet": ("forklift", False)}
+    assert [(row[0], row[2]) for row in rows_of(result)] == [
+        expected_rows[row[-1]] for row in FRAMES[frame]
+    ]
+    assert serialise_native_obb(detections) == before
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+def test_rename_swap_class_ids(tensor: bool, strict: bool) -> None:
+    both = execute_operations(
+        oriented(tensor, FORKLIFT, PALLET), operations=[rename(SWAP, strict)]
+    )
+    one = execute_operations(
+        oriented(tensor, FORKLIFT), operations=[rename(SWAP, strict)]
+    )
+
+    # Strict mode numbers the new names in alphabetical order. Non-strict mode
+    # reuses the id of a name that the image holds and takes the offset for a
+    # name that it does not hold.
+    assert [row[:3] for row in rows_of(both)] == [
+        ("pallet", 1, True),
+        ("forklift", 0, False),
+    ]
+    assert [row[:3] for row in rows_of(one)] == [
+        ("pallet", 1 if strict else 1024, True)
+    ]
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_moves_the_table_entry_of_a_class_without_a_detection(
+    tensor: bool, strict: bool, frame: str
+) -> None:
+    detections = oriented(tensor, *FRAMES[frame])
+
+    result = execute_operations(detections, operations=[rename(TWO_NEW_NAMES, strict)])
+
+    assert_native_invariants(result)
+    assert class_heading_of(result) == {"truck": True, "box": False}
+    assert [row[0] for row in rows_of(result)] == [
+        TWO_NEW_NAMES[row[-1]] for row in FRAMES[frame]
+    ]
+
+
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_of_one_class_gives_one_class_table_whatever_the_image_holds(
+    tensor: bool, frame: str
+) -> None:
+    detections = oriented(tensor, *FRAMES[frame])
+
+    result = execute_operations(
+        detections, operations=[rename({"forklift": "truck"}, False)]
+    )
+
+    assert_native_invariants(result)
+    assert class_heading_of(result) == {"truck": True, "pallet": False}
+
+
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_chain_is_applied_in_one_step(tensor: bool, frame: str) -> None:
+    detections = oriented(tensor, *FRAMES[frame])
+
+    result = execute_operations(
+        detections,
+        operations=[rename({"forklift": "pallet", "pallet": "box"}, False)],
+    )
+
+    # The forklift becomes a pallet and stays one; the pallet becomes a box.
+    assert_native_invariants(result)
+    assert class_heading_of(result) == {"pallet": True, "box": False}
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "non-strict"])
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_that_merges_a_headed_and_an_unheaded_class_raises_on_every_image(
+    tensor: bool, strict: bool, frame: str
+) -> None:
+    detections = oriented(tensor, *FRAMES[frame])
+    before = serialise_native_obb(detections)
+
+    with pytest.raises(
+        RuntimeInputError,
+        match="Cannot assign class 'vehicle' to oriented detections with and "
+        "without a heading",
+    ):
+        execute_operations(detections, operations=[rename(MERGING_MAPS[0], strict)])
+
+    assert serialise_native_obb(detections) == before
+
+
+@pytest.mark.parametrize("frame", ["both", "forklift", "pallet", "empty"])
+def test_rename_onto_a_class_with_another_heading_raises_on_every_image(
+    tensor: bool, frame: str
+) -> None:
+    # Non-strict mode: strict mode first requires the pallet in the map.
+    detections = oriented(tensor, *FRAMES[frame])
+
+    with pytest.raises(RuntimeInputError, match="Cannot assign class 'pallet'"):
+        execute_operations(detections, operations=[rename(MERGING_MAPS[1], False)])
+
+
+def test_rename_may_merge_two_classes_with_the_same_heading(tensor: bool) -> None:
+    reach_truck = (300.0, 200.0, 50.0, 20.0, 10.0, 2, True, "reach_truck")
+    response = payload(FORKLIFT, reach_truck)
+    response["class_heading"]["reach_truck"] = True
+    detections = native_obb_from_inference(response)
+    if tensor:
+        detections = native_obb_to_tensor(detections)
+
+    result = execute_operations(
+        detections,
+        operations=[rename({"forklift": "vehicle", "reach_truck": "vehicle"}, False)],
+    )
+
+    assert_native_invariants(result)
+    assert class_heading_of(result) == {"vehicle": True, "pallet": False}
+    assert [row[:3] for row in rows_of(result)] == [
+        ("vehicle", 1024, True),
+        ("vehicle", 1024, True),
+    ]
+
+
+def test_rename_after_a_filter_drops_the_stale_tensor_class_names_entry() -> None:
+    # Tensor mode: a filtered prediction keeps the id -> name entry of a class
+    # that lost its rows. The rename removes the entry of a renamed class.
+    detections = oriented(True, PALLET)
+    detections.image_metadata["class_names"][0] = "forklift"
+
+    result = detections_base._rename_native_obb_tensor_native(
+        detections=detections,
+        class_map=TWO_NEW_NAMES,
+        strict=False,
+        new_classes_id_offset=1024,
+    )
+
+    assert result.image_metadata["class_heading"] == {"truck": True, "box": False}
+    assert result.image_metadata["class_names"] == {1024: "box"}
+    assert detections.image_metadata["class_names"] == {0: "forklift", 1: "pallet"}
+
+
+def test_upright_rename_does_not_reach_the_oriented_helper(
+    tensor: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any, **__: Any) -> None:
+        raise AssertionError("relabel_native called for upright detections")
+
+    monkeypatch.setattr(detections_base, "relabel_native", fail)
+
+    renamed = execute_operations(
+        upright(tensor), operations=[rename({"car": "van", "bus": "car"}, True)]
+    )
+
+    assert upright_class_names(renamed) == ["van", "car"]
+    assert [int(class_id) for class_id in renamed.class_id] == [1, 0]
+
+
+class TileModel:
+    """An oriented model that answers each tile with the rows given for it."""
+
+    def __init__(self, rows_per_tile: Dict[int, tuple]) -> None:
+        self._rows_per_tile = rows_per_tile
+
+    def add_model(self, **_: Optional[str]) -> None:
+        pass
+
+    def run_oriented_object_detection(self, images: List[dict], **_: Any) -> List[dict]:
+        responses = []
+        for index, image in enumerate(images):
+            height, width = image["value"].shape[:2]
+            response = payload(*self._rows_per_tile.get(index, ()))
+            response["image"] = {"width": width, "height": height}
+            responses.append(response)
+        return responses
+
+
+SMALL_FORKLIFT = (50.0, 50.0, 10.0, 6.0, 30.0, 0, True, "forklift")
+SMALL_PALLET = (60.0, 70.0, 12.0, 8.0, 0.0, 1, False, "pallet")
+
+
+def _rename_and_stitch(rows_per_tile: Dict[int, tuple], class_map: dict) -> dict:
+    workflow = {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/image_slicer@v2",
+                "name": "slicer",
+                "image": "$inputs.image",
+                "slice_width": 200,
+                "slice_height": 200,
+                "overlap_ratio_width": 0.0,
+                "overlap_ratio_height": 0.0,
+            },
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "model",
+                "images": "$steps.slicer.slices",
+                "model_id": "forklifts/1",
+            },
+            _step("renamed", "$steps.model.predictions", [rename(class_map, False)]),
+            {
+                "type": "roboflow_core/detections_stitch@v1",
+                "name": "stitched",
+                "reference_image": "$inputs.image",
+                "predictions": "$steps.renamed.predictions",
+                "overlap_filtering_strategy": "none",
+                "iou_threshold": 0.3,
+            },
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "stitched",
+                "selector": "$steps.stitched.predictions",
+            }
+        ],
+    }
+    engine = ExecutionEngine.init(
+        workflow_definition=workflow,
+        init_parameters={
+            "workflows_core.model_manager": TileModel(rows_per_tile),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    try:
+        [result] = engine.run(
+            runtime_parameters={"image": np.zeros((400, 400, 3), dtype=np.uint8)},
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+    return result["stitched"]
+
+
+# The expected values are literals, so the NumPy run and the tensor run of this
+# test (the process flag chooses) are held to the same result.
+@pytest.mark.parametrize(
+    "class_map, class_heading, expected_rows",
+    [
+        (
+            {"forklift": "truck"},
+            {"truck": True, "pallet": False},
+            [("truck", 1024, True), ("pallet", 1, False)],
+        ),
+        (
+            TWO_NEW_NAMES,
+            {"truck": True, "box": False},
+            [("truck", 1025, True), ("box", 1024, False)],
+        ),
+        # Non-strict ids are given per tile: each tile holds one class, so each
+        # new name takes the offset (the id rule of the ordinary path).
+        (
+            SWAP,
+            {"pallet": True, "forklift": False},
+            [("pallet", 1024, True), ("forklift", 1024, False)],
+        ),
+    ],
+    ids=["one-class", "two-classes", "swap"],
+)
+def test_rename_then_detections_stitch_v1_with_different_classes_per_tile(
+    class_map: dict, class_heading: dict, expected_rows: list
+) -> None:
+    # The forklift is in the first tile only, the pallet in the second only.
+    stitched = _rename_and_stitch({0: (SMALL_FORKLIFT,), 1: (SMALL_PALLET,)}, class_map)
+
+    assert stitched["task_type"] == "oriented-object-detection"
+    assert stitched["class_heading"] == class_heading
+    assert [
+        (row["class"], row["class_id"], row["heading"])
+        for row in stitched["predictions"]
+    ] == expected_rows
+    # The second tile starts at x = 200.
+    assert [row["obb"][:2] for row in stitched["predictions"]] == [
+        pytest.approx([50.0, 50.0]),
+        pytest.approx([260.0, 70.0]),
+    ]
+
+
+def test_rename_then_detections_stitch_v1_with_the_same_classes_per_tile() -> None:
+    both = (SMALL_FORKLIFT, SMALL_PALLET)
+
+    stitched = _rename_and_stitch({0: both, 1: both}, {"forklift": "truck"})
+
+    assert stitched["class_heading"] == {"truck": True, "pallet": False}
+    assert [row["class"] for row in stitched["predictions"]] == [
+        "truck",
+        "pallet",
+        "truck",
+        "pallet",
+    ]
