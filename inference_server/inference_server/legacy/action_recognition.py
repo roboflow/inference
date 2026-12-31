@@ -51,6 +51,7 @@ MAX_ACTION_RECOGNITION_RESPONSE_BYTES = get_integer_from_env(
     "MAX_ACTION_RECOGNITION_RESPONSE_BYTES", default=64 * 1024 * 1024
 )
 _COSMOS_REASONER_CLASS = "Cosmos3EdgeReasoner"
+_COSMOS_ACTION_RECOGNITION_CLASS = "Cosmos3EdgeActionRecognition"
 _CLASS_UNION_MODEL_CLASSES = frozenset({"VJepaActionRecognition"})
 _DISCONNECT_POLL_SECONDS = 0.25
 _DISCONNECTED_MESSAGE = "Action-recognition caller disconnected."
@@ -184,6 +185,41 @@ def ensure_action_recognition_route(model_id: str, route: Route) -> None:
     raise LegacyHTTPError(400, f"Model {model_id!r} is a {route.task_type} model.")
 
 
+def ensure_route_takes_prompt(
+    model_id: str, route: Route, prompt: Optional[str]
+) -> None:
+    """Refuse a prompt the model behind ``route`` would not answer under.
+
+    Only zero-shot Cosmos 3 takes one. A model with its own class list was
+    trained under a fixed prompt, and other architectures read no text.
+
+    Args:
+        model_id: Model id as the caller named it, for the message.
+        route: Resolved route of an action recognition model.
+        prompt: The caller's prompt, or ``None`` when none was sent.
+
+    Raises:
+        LegacyHTTPError: 400 for a blank prompt, or for a prompt sent to a
+            model that is not zero-shot Cosmos 3.
+    """
+    if prompt is None:
+        return
+    if not prompt.strip():
+        raise LegacyHTTPError(400, "prompt must not be blank.")
+    if route.model_class_name != _COSMOS_ACTION_RECOGNITION_CLASS:
+        raise LegacyHTTPError(
+            400,
+            f"Model {model_id!r} does not take a prompt; only zero-shot "
+            f"Cosmos 3 action recognition does.",
+        )
+    if route.class_names:
+        raise LegacyHTTPError(
+            400,
+            f"Model {model_id!r} is a fine-tuned Cosmos 3 model, which answers "
+            f"as trained only under its training prompt and does not take one.",
+        )
+
+
 async def classify_video(
     route: Route,
     api_key: Optional[str],
@@ -192,6 +228,7 @@ async def classify_video(
     video_type: str,
     video_value: Any,
     class_filter: Optional[List[str]],
+    prompt: Optional[str] = None,
     confidence: Optional[Confidence] = None,
     include_candidates: bool = False,
     model_monitoring: bool = True,
@@ -222,6 +259,8 @@ async def classify_video(
         video_value: The URL, or the base64 text of the clip.
         class_filter: Classes a fine-tuned model should report; ``None`` for
             all of them.
+        prompt: Instruction for zero-shot Cosmos 3, sent to the model only
+            when given; ``None`` keeps the model's own.
         confidence: Optional prediction threshold for models that score spans.
         include_candidates: Also return every scored span before the
             threshold. A numeric ``confidence`` is applied locally to the same
@@ -323,6 +362,8 @@ async def classify_video(
                     "class_names": class_filter,
                     "fps": window.sample_fps,
                 }
+                if prompt is not None:
+                    params["prompt"] = prompt
                 if (
                     route.supports_observed_duration
                     and window.duration_seconds is not None
