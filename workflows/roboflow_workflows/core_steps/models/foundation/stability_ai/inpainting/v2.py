@@ -13,6 +13,10 @@ import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import is_native_obb, native_corners
 from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_masks
+from roboflow_workflows.core_steps.models.foundation.stability_ai import (
+    DEPRECATION_MESSAGE,
+    LONG_DESCRIPTION,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -41,18 +45,7 @@ from roboflow_workflows.prototypes.block import (
 )
 from supervision import Color
 
-LONG_DESCRIPTION = """
-The block wraps
-[Stability AI inpainting API](https://platform.stability.ai/docs/legacy/grpc-api/features/inpainting#Python) and
-let users use instance segmentation results to change the content of images in a creative way.
-
-Predictions of an oriented object detection model are accepted too: the area to inpaint is then
-the rotated box of every detection (after a perspective correction: its warped quadrilateral).
-"""
-
-SHORT_DESCRIPTION = (
-    "Use segmentation masks or oriented boxes to inpaint objects within an image."
-)
+SHORT_DESCRIPTION = "Deprecated. This block can no longer edit masked regions."
 
 API_HOST = "https://api.stability.ai"
 ENDPOINT = "/v2beta/stable-image/edit/inpaint"
@@ -83,6 +76,8 @@ class BlockManifest(WorkflowBlockManifest):
         json_schema_extra={
             "name": "Stability AI Inpainting",
             "version": "v2",
+            "deprecated": True,
+            "deprecation_message": DEPRECATION_MESSAGE,
             "short_description": SHORT_DESCRIPTION,
             "long_description": LONG_DESCRIPTION,
             "license": "Apache-2.0",

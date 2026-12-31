@@ -10,6 +10,10 @@ import numpy as np
 import requests
 import supervision as sv
 from pydantic import ConfigDict, Field
+from roboflow_workflows.core_steps.models.foundation.stability_ai import (
+    DEPRECATION_MESSAGE,
+    LONG_DESCRIPTION,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -36,17 +40,7 @@ from roboflow_workflows.prototypes.block import (
 )
 from supervision import Color
 
-LONG_DESCRIPTION = """
-The block wraps 
-[Stability AI outpainting API](https://platform.stability.ai/docs/api-reference#tag/Edit/paths/~1v2beta~1stable-image~1edit~1outpaint/post) and 
-let users use object detection results to change the content of images in a creative way.
-
-The block sends crop of the image to the API together with directions where to outpaint.
-As a result, the API returns the image with outpainted regions.
-At least one of `left`, `right`, `up`, `down` must be provided, otherwise original image is returned.
-"""
-
-SHORT_DESCRIPTION = "Use object detection bounding box to crop the image and to outpaint within given directions."
+SHORT_DESCRIPTION = "Deprecated. This block can no longer extend images."
 
 API_HOST = "https://api.stability.ai"
 ENDPOINT = "/v2beta/stable-image/edit/outpaint"
@@ -77,6 +71,8 @@ class BlockManifest(WorkflowBlockManifest):
         json_schema_extra={
             "name": "Stability AI Outpainting",
             "version": "v1",
+            "deprecated": True,
+            "deprecation_message": DEPRECATION_MESSAGE,
             "short_description": SHORT_DESCRIPTION,
             "long_description": LONG_DESCRIPTION,
             "license": "Apache-2.0",

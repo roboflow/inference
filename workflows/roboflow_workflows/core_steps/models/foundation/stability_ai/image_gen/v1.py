@@ -6,6 +6,10 @@ import cv2
 import numpy as np
 import requests
 from pydantic import ConfigDict, Field
+from roboflow_workflows.core_steps.models.foundation.stability_ai import (
+    DEPRECATION_MESSAGE,
+    LONG_DESCRIPTION,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
     OutputDefinition,
@@ -33,13 +37,7 @@ from roboflow_workflows.prototypes.block import (
     third_party_model,
 )
 
-LONG_DESCRIPTION = """
-The block wraps [Stability AI image generation API](https://platform.stability.ai/docs/api-reference#tag/Generate) and let users generate new images from text, or create variations of existing images.
-"""
-
-SHORT_DESCRIPTION = (
-    "generate new images from text, or create variations of existing images."
-)
+SHORT_DESCRIPTION = "Deprecated. This block can no longer generate images."
 
 API_HOST = "https://api.stability.ai"
 ENDPOINT = {
@@ -54,6 +52,8 @@ class BlockManifest(WorkflowBlockManifest):
         json_schema_extra={
             "name": "Stability AI Image Generation",
             "version": "v1",
+            "deprecated": True,
+            "deprecation_message": DEPRECATION_MESSAGE,
             "short_description": SHORT_DESCRIPTION,
             "long_description": LONG_DESCRIPTION,
             "license": "Apache-2.0",
