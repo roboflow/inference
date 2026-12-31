@@ -922,7 +922,7 @@ sv.Detections(
         'parent_id': array(['image.[0]'], dtype='<U9'),
         'image_dimensions': array([[425, 640]]),
         'prediction_type': array(['rle-instance-segmentation'], dtype='<U26'),
-        'rle_masks': array([{'size': [425, 640], 'counts': 'encoded_rle_string'}], dtype=object),
+        'rle_mask': array([{'size': [425, 640], 'counts': 'encoded_rle_string'}], dtype=object),
         # ... other standard fields
     }
 )
@@ -1019,7 +1019,7 @@ sv.Detections(
         'parent_id': array(['image.[0]'], dtype='<U9'),
         'image_dimensions': array([[425, 640]]),
         'inference_id': array(['51dfa8d5-261c-4dcb-ab30-9aafe9b52379'], dtype='<U36'),
-        'prediction_type': array(['instance-segmentation'], dtype='<U16'),
+        'prediction_type': array(['keypoint-detection'], dtype='<U18'),
         'root_parent_id': array(['image.[0]'], dtype='<U9'),
         'root_parent_coordinates': array([[0, 0]]),
         'root_parent_dimensions': array([[425, 640]]),
