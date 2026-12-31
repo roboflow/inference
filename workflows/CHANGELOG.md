@@ -18,6 +18,37 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- New versions of the tracking blocks accept oriented detections
+  (`oriented_object_detection_prediction`) and return them as oriented
+  detections. For other detections each new version returns what the previous
+  version returns. The previous versions are unchanged and stay available.
+  - `roboflow_core/trackers_bytetrack@v2`, `roboflow_core/trackers_sort@v2`,
+    `roboflow_core/trackers_ocsort@v2` and `roboflow_core/trackers_botsort@v2`
+    match oriented boxes by their upright bounds, as v1 does. Tracked boxes
+    keep their corners, heading and class table and get a tracker id. A frame
+    without tracked boxes now gives empty oriented detections on all three
+    outputs; with the default NumPy data representation v1 returns empty
+    ordinary detections there.
+  - `roboflow_core/stabilize_detections@v3` smooths the four corners of an
+    oriented box and restores a missing box by moving its last known corners.
+    v2 changes only the upright bounds, so its serialized oriented output is
+    its input. A box that turned or changed its proportions between two frames
+    is a parallelogram after smoothing and is returned as a quadrilateral.
+    When the smoothed corners do not form a convex box, the box of the current
+    frame is returned without smoothing.
+  - `roboflow_core/track_class_lock@v2` writes the locked class into an
+    oriented detection and rebuilds the class table (`class_heading`). The
+    detection keeps its own `heading`. A class has a front for all of its
+    detections or for none. A track remembers whether its locked class had a
+    front on the frame that locked it; when that frame does not hold the
+    class, on the last frame that counted a vote for it. When the locked class
+    had a front then and the detection has none, or the reverse, the detection
+    is returned as it came in on that frame, with `class_locked` set to False.
+    The same holds when the class table of the frame says that the locked
+    class has a front and the detection has none, or the reverse. Votes and
+    the lock are not affected.
+  The Workflow JSON of tracked oriented detections states the tracker id in
+  `tracker_id`, as for other detections (see "Changed" below).
 - Add `roboflow_core/detections_consensus@v2`. It also accepts oriented detections (`oriented_object_detection_prediction`), alone or together with ordinary detections. For an image whose sources all hold ordinary detections it returns what v1 returns. Detections Consensus v1 is unchanged. When at least one source of an image holds oriented detections:
   - Boxes are matched by the overlap of their true footprints: the four corners of an oriented box, the upright box of an ordinary detection. v1 compares upright bounds, so it matches two thin boxes that cross each other. Between an ordinary and an oriented detection, the overlap is that of the upright box and the oriented polygon. A thin, rotated object can stay below the default `iou_threshold` of 0.3 even when the ordinary box is exactly the upright bounds of the oriented box: an oriented box of 200 x 20 px turned by 45 degrees overlaps its upright bounds by about 0.165. Tune `iou_threshold` when ordinary and oriented sources are combined.
   - The output is oriented detections. Each consensus detection is one of the matched oriented detections, unchanged (corners, front, detection ID), with the confidence aggregated over all matched detections.

@@ -95,6 +95,15 @@ OTHER_BLOCKS = {
             "instant_first_frame_activation": True,
         },
     ),
+    "trackers_botsort@v2": (
+        "tracked_detections",
+        {
+            **IMAGE,
+            "detections": "$inputs.predictions",
+            "enable_cmc": True,
+            "instant_first_frame_activation": True,
+        },
+    ),
 }
 # These accepted (H, W) already, but not (H, W, 1).
 HW_BLOCKS = {
