@@ -1329,8 +1329,12 @@ def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]
     The parent boxes, and so the boxes Roll-Up moves into them, are stated in
     the image the parent prediction was made on. When that image is a crop of
     another image, the result must describe the crop: its size, its parents
-    and its offset in the root image. A crop is recognised by a non-zero
-    ``root_parent_coordinates``.
+    and its offset in the root image.
+
+    An image with an offset in its root image (a non-zero
+    ``root_parent_coordinates``) is a crop. An image without an offset is the
+    root image, or a crop cut at the corner (0, 0) of it. The frame tells them
+    apart (``_is_root_image``).
 
     A value is read from the header, or from the first row when the header
     lacks it: oriented detections keep the frame in the header, other
@@ -1347,8 +1351,8 @@ def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]
     Returns:
         The values of ``_PARENT_FRAME_KEYS`` and, when the header states it,
         the frame id; or ``None`` when the prediction does not state all of
-        ``_PARENT_FRAME_KEYS`` or its image has no offset in its root image.
-        For ``None`` the header is built as for crops of the root image.
+        ``_PARENT_FRAME_KEYS`` or its image is the root image. For ``None``
+        the header is built as for crops of the root image.
     """
     frame = {}
     for key in _PARENT_FRAME_KEYS:
@@ -1363,12 +1367,44 @@ def _frame_of_parent_on_crop(parent_prediction: sv.Detections) -> Optional[dict]
             if key in (PARENT_ID_KEY, ROOT_PARENT_ID_KEY)
             else np.asarray(value).tolist()
         )
-    if not any(frame[ROOT_PARENT_COORDINATES_KEY]):
+    if _is_root_image(frame, oriented=is_native_obb(parent_prediction)):
         return None
     frame_id = parent_prediction.metadata.get(UNPROJECTABLE_FRAME_ID_KEY)
     if frame_id is not None:
         frame[UNPROJECTABLE_FRAME_ID_KEY] = frame_id
     return frame
+
+
+def _is_root_image(frame: dict, oriented: bool) -> bool:
+    """Tell whether the image of the parent prediction is its root image.
+
+    An image with an offset in its root image is a crop of it. Without an
+    offset the origin decides nothing: a crop cut at (0, 0) of the root image
+    has none either. The identity and the size of the frame then decide.
+
+    Oriented detections name the image they were made on in the header, so
+    that image is the root image when the header names the root image.
+
+    Other detections name it in their rows, and Detection Offset writes the
+    detection a box grew from there. For them the image is also the root image
+    when it has the size of the root image. A crop cut at (0, 0) that covers
+    its whole root image is therefore read as the root image.
+
+    Args:
+        frame: The values of ``_PARENT_FRAME_KEYS`` of the parent prediction.
+        oriented: Whether the parent prediction holds oriented detections.
+
+    Returns:
+        ``True`` when the header is to be built as for crops of the root image.
+    """
+    if any(frame[ROOT_PARENT_COORDINATES_KEY]):
+        return False
+    if frame[PARENT_ID_KEY] == frame[ROOT_PARENT_ID_KEY]:
+        return True
+    return (
+        not oriented
+        and frame[IMAGE_DIMENSIONS_KEY] == frame[ROOT_PARENT_DIMENSIONS_KEY]
+    )
 
 
 def _header_on_parent_crop(
