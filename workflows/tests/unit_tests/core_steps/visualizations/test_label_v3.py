@@ -13,9 +13,20 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_oriented_detection_labels,
 )
 
+from roboflow_workflows.core_steps.common.oriented import (
+    native_obb_from_inference,
+    native_obb_to_tensor,
+)
+from roboflow_workflows.core_steps.common.utils import (
+    attach_parents_coordinates_to_sv_detections,
+)
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+
 from .oriented_inputs import (
     ALL_KINDS,
     QUADRILATERAL,
+    SECOND,
+    TENSOR,
     TILTED,
     UPRIGHT_KINDS,
     UntouchedInput,
@@ -194,6 +205,174 @@ def test_label_v3_texts_of_two_oriented_boxes_keep_their_order() -> None:
         "90, 60 60x30",
     ]
     assert _texts(oriented(TILTED, second), "Area") == ["4800", "1800"]
+
+
+THIRD = (300.0, 220.0, 50.0, 20.0, 10.0, 0.7, 0, True, "forklift-2", "forklift")
+# Tracker ids per row (`None`: the row has none) and the labels to draw.
+TRACKER_ID_LABELS = [
+    ([42, None], ["42", "No Tracker ID"]),
+    ([None, 42], ["No Tracker ID", "42"]),
+    # 0 is an id.
+    ([0, None], ["0", "No Tracker ID"]),
+    ([None, 0], ["No Tracker ID", "0"]),
+    ([42, 43], ["42", "43"]),
+    ([0, 0], ["0", "0"]),
+    ([None, None], ["No Tracker ID", "No Tracker ID"]),
+    ([42], ["42"]),
+    ([None], ["No Tracker ID"]),
+    ([1, None, 3], ["1", "No Tracker ID", "3"]),
+    ([None, 2, None], ["No Tracker ID", "2", "No Tracker ID"]),
+]
+
+
+def _tracked_payload(tracker_ids: list) -> dict:
+    """Oriented detections JSON; a row without a tracker id states none."""
+    payload = oriented_payload(*(TILTED, SECOND, THIRD)[: len(tracker_ids)])
+    for row, tracker_id in zip(payload["predictions"], tracker_ids):
+        if tracker_id is not None:
+            row["tracker_id"] = tracker_id
+    return payload
+
+
+def _tracked(tracker_ids: list):
+    """Build the carrier of the active representation from the JSON."""
+    detections = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(_tracked_payload(tracker_ids)),
+        workflow_image(grey()),
+    )
+    return native_obb_to_tensor(detections) if TENSOR else detections
+
+
+class _AnnotatorTexts:
+    """Record the labels `sv.LabelAnnotator.annotate` gets, and still draw."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __enter__(self):
+        annotate, calls = sv.LabelAnnotator.annotate, self.calls
+
+        def spy(annotator, *args, **kwargs):
+            calls.append([str(label) for label in kwargs["labels"]])
+            return annotate(annotator, *args, **kwargs)
+
+        self._patch = mock.patch.object(sv.LabelAnnotator, "annotate", spy)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *_):
+        self._patch.stop()
+
+
+@pytest.mark.parametrize("tracker_ids, expected", TRACKER_ID_LABELS)
+def test_label_v3_shows_the_tracker_id_of_each_oriented_box(
+    tracker_ids: list, expected: list
+) -> None:
+    predictions = _tracked(tracker_ids)
+    untouched = UntouchedInput(predictions)
+
+    with _AnnotatorTexts() as texts:
+        _draw(predictions, grey(), text="Tracker Id")
+
+    assert texts.calls == [expected]
+    untouched.check()
+
+
+@pytest.mark.parametrize("tracker_ids, expected", TRACKER_ID_LABELS)
+def test_label_v3_shows_the_tracker_id_of_each_oriented_box_in_a_workflow(
+    tracker_ids: list, expected: list
+) -> None:
+    with _AnnotatorTexts() as texts:
+        run_workflow(
+            step={
+                "type": TYPE,
+                "image": "$inputs.image",
+                "predictions": "$inputs.predictions",
+                "text": "Tracker Id",
+            },
+            predictions_inputs={"predictions": _tracked_payload(tracker_ids)},
+            pixels=grey(),
+        )
+
+    assert texts.calls == [expected]
+
+
+def test_label_v3_draws_the_tracker_id_of_a_partly_tracked_oriented_input() -> None:
+    def drawn(tracker_ids: list) -> np.ndarray:
+        return _draw(_tracked(tracker_ids), grey(), text="Tracker Id")
+
+    with_42, with_43 = drawn([42, None]), drawn([43, None])
+
+    assert not np.array_equal(with_42, with_43)
+    assert not np.array_equal(with_42, drawn([None, None]))
+    assert not np.array_equal(with_42, drawn([None, 42]))
+    assert not np.array_equal(with_42, drawn([42, 43]))
+    # The label of the first box alone changed: the second box says the same.
+    ys, xs = np.nonzero(changed(with_42, with_43))
+    first, second = TILTED[:2], SECOND[:2]
+    assert all(
+        np.hypot(x - first[0], y - first[1]) < np.hypot(x - second[0], y - second[1])
+        for x, y in zip(xs, ys)
+    )
+
+
+@pytest.mark.parametrize("tracker_ids", [[42, None], [None, 42], [0, None], [42, 43]])
+def test_label_v3_matches_v2_for_partly_tracked_upright_input_in_a_workflow(
+    tracker_ids: list,
+) -> None:
+    # What v2 draws for such an input is kept, whatever it is.
+    payload = _tracked_payload(tracker_ids)
+    del payload["class_heading"]
+    payload["task_type"] = "object-detection"
+    for row in payload["predictions"]:
+        x, y, width, height, _ = row.pop("obb")
+        del row["heading"]
+        row.update(x=x, y=y, width=width, height=height)
+    drawn = []
+    for version in ("v2", "v3"):
+        engine = ExecutionEngine.init(
+            workflow_definition={
+                "version": "1.0",
+                "inputs": [
+                    {"type": "WorkflowImage", "name": "image"},
+                    {
+                        "type": "WorkflowBatchInput",
+                        "name": "predictions",
+                        "kind": ["object_detection_prediction"],
+                    },
+                ],
+                "steps": [
+                    {
+                        "type": f"roboflow_core/label_visualization@{version}",
+                        "name": "step",
+                        "image": "$inputs.image",
+                        "predictions": "$inputs.predictions",
+                        "text": "Tracker Id",
+                    }
+                ],
+                "outputs": [
+                    {
+                        "type": "JsonField",
+                        "name": "image",
+                        "selector": "$steps.step.image",
+                    }
+                ],
+            },
+            init_parameters={},
+        )
+        try:
+            with _AnnotatorTexts() as texts:
+                [result] = engine.run(
+                    runtime_parameters={"image": grey(), "predictions": [payload]}
+                )
+        finally:
+            engine.close()
+        drawn.append((texts.calls, result["image"].numpy_image))
+
+    (previous_texts, previous), (current_texts, current) = drawn
+    assert current_texts == previous_texts
+    assert np.array_equal(current, previous)
+    assert not np.array_equal(current, grey())
 
 
 @pytest.mark.parametrize("text_position", sorted(ANCHORED))
