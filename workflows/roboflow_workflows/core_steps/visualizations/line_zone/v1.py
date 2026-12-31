@@ -186,9 +186,8 @@ class LineCounterZoneVisualizationBlockV1(VisualizationBlock):
         count_out: int,
         opacity: float,
     ) -> BlockResult:
-        h, w, *_ = image.numpy_image.shape
         zone_fingerprint = hashlib.md5(str(zone).encode()).hexdigest()
-        key = f"{zone_fingerprint}_{color}_{opacity}_{w}_{h}"
+        key = f"{zone_fingerprint}_{color}_{opacity}_{image.numpy_image.shape}"
         x1, y1 = zone[0]
         x2, y2 = zone[1]
         if key not in self._cache:

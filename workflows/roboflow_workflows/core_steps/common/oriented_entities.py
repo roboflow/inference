@@ -1,6 +1,6 @@
 """Native OBB response entities shared by server and Workflow schema introspection."""
 
-from typing import Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import (
     BaseModel,
@@ -113,7 +113,7 @@ class OrientedWorkflowRectanglePrediction(
 
     @model_validator(mode="before")
     @classmethod
-    def _accept_model_row(cls, value):
+    def _accept_model_row(cls, value: Any) -> Any:
         # A row object of the model response stays valid here, as it was.
         if isinstance(value, OrientedObjectDetectionPrediction) and not isinstance(
             value, cls
@@ -154,6 +154,14 @@ class OrientedWorkflowInferenceResponse(CvInferenceResponse):
     )
     class_heading: Dict[str, bool] = Field(
         description="Frozen class heading capabilities."
+    )
+    frame_parent_id: Optional[str] = Field(
+        default=None,
+        description="Identity of the image or crop the predictions were made on. "
+        "Present only when the parent_id of a prediction names something else, "
+        "such as the detection it was made from; the parent_id of every other "
+        "prediction then equals this value. When absent, the parent_id of the "
+        "first prediction is that identity.",
     )
     original_image: Optional[InferenceResponseImage] = Field(
         default=None,

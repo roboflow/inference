@@ -40,6 +40,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 from supervision.config import CLASS_NAME_DATA_FIELD
 
 SHORT_DESCRIPTION: str = (
@@ -216,8 +217,8 @@ def apply_template_matching(
     apply_nms: bool,
     nms_threshold: float,
 ) -> sv.Detections:
-    img_gray = cv2.cvtColor(image.numpy_image, cv2.COLOR_BGR2GRAY)
-    template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+    img_gray = convert_bgr_image_to_gray(image.numpy_image)
+    template_gray = convert_bgr_image_to_gray(template)
     w, h = template_gray.shape[::-1]
     res = cv2.matchTemplate(img_gray, template_gray, cv2.TM_CCOEFF_NORMED)
     loc = np.where(res >= matching_threshold)

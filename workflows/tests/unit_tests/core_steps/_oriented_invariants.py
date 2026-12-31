@@ -10,6 +10,8 @@ cannot import each other:
 Change both together. A test in ``workflows/tests`` fails when they differ.
 """
 
+from typing import Any
+
 import numpy as np
 import supervision as sv
 from roboflow_workflows.core_steps.common.oriented import (
@@ -37,7 +39,7 @@ from roboflow_workflows.execution_engine.constants import (
 )
 
 
-def assert_native_invariants(detections, *, atol: float = 1e-3) -> None:
+def assert_native_invariants(detections: Any, *, atol: float = 1e-3) -> None:
     """Check the rules every block output with oriented detections must keep.
 
     The rules:
