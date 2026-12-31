@@ -1,3 +1,4 @@
+import email
 import time
 from typing import List, Optional, Union
 from unittest import mock
@@ -473,3 +474,41 @@ def test_sink_disabling(send_email_using_smtp_server_mock: MagicMock) -> None:
         "throttling_status": False,
         "message": "Sink was disabled by parameter `disable_sink`",
     }
+
+
+@mock.patch.object(v1, "establish_smtp_connection")
+def test_send_email_using_smtp_server_delivers_to_cc_and_bcc_without_bcc_header(
+    establish_smtp_connection_mock: MagicMock,
+) -> None:
+    # given
+    smtp_server_mock = MagicMock()
+    establish_smtp_connection_mock.return_value.__enter__.return_value = (
+        smtp_server_mock
+    )
+
+    # when
+    result = send_email_using_smtp_server(
+        sender_email="sender@gmail.com",
+        receiver_email=["receiver@gmail.com"],
+        cc_receiver_email=["cc_receiver@gmail.com"],
+        bcc_receiver_email=["bcc_receiver@gmail.com"],
+        subject="some-subject",
+        message="my-message",
+        attachments={},
+        smtp_server="smtp.gmail.com",
+        smtp_port=465,
+        sender_email_password="xxx",
+    )
+
+    # then
+    assert result == (False, "Notification sent successfully")
+    sender, recipients, message = smtp_server_mock.sendmail.call_args.args
+    assert sender == "sender@gmail.com"
+    assert recipients == [
+        "receiver@gmail.com",
+        "cc_receiver@gmail.com",
+        "bcc_receiver@gmail.com",
+    ]
+    headers = email.message_from_string(message)
+    assert headers["Cc"] == "cc_receiver@gmail.com"
+    assert headers["Bcc"] is None
