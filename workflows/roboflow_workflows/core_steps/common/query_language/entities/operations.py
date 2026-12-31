@@ -2,6 +2,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
+    ActionRecognitionPredictionProperty,
     ActionRecognitionProperty,
     ClassificationProperty,
     DetectionsProperty,
@@ -272,6 +273,40 @@ class ActionRecognitionPropertyExtract(OperationDefinition):
             "a frame bound returns null and skips the remaining operations in the chain."
         )
     )
+
+
+class ActionRecognitionPredictionsPropertyExtract(OperationDefinition):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "description": "Read one field from each entry of a list of action "
+            "ranges, such as an Action Recognition Model timeline or its new or "
+            "completed actions. Returns one value per range, in list order.",
+            "compound": False,
+            "input_kind": [ACTION_RECOGNITION_PREDICTION_KIND],
+            "output_kind": [LIST_OF_VALUES_KIND],
+        },
+    )
+    type: Literal["ActionRecognitionPredictionsPropertyExtract"]
+    property_name: ActionRecognitionPredictionProperty = Field(
+        description=(
+            "Range field to return. confidence is null for a range from an "
+            "unscored model."
+        )
+    )
+
+
+class ActionRecognitionPredictionsToDictionaries(OperationDefinition):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "description": "Convert action ranges to a list of dictionaries for "
+            "JSON payloads. Each range uses the class key and includes confidence "
+            "only when the model provides a score.",
+            "compound": False,
+            "input_kind": [ACTION_RECOGNITION_PREDICTION_KIND],
+            "output_kind": [LIST_OF_VALUES_KIND],
+        },
+    )
+    type: Literal["ActionRecognitionPredictionsToDictionaries"]
 
 
 class ClassificationPropertyExtract(OperationDefinition):
@@ -701,6 +736,8 @@ AllOperationsType = Annotated[
         DetectionsSelection,
         SortDetections,
         ActionRecognitionPropertyExtract,
+        ActionRecognitionPredictionsPropertyExtract,
+        ActionRecognitionPredictionsToDictionaries,
         ClassificationPropertyExtract,
         ConvertImageToJPEG,
         ConvertImageToBase64,
