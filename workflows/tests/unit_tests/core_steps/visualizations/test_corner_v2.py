@@ -3,9 +3,12 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, List, Optional, Union
+
 import numpy as np
 import pytest
 import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -57,7 +60,11 @@ BETWEEN_MARKERS = [(184, 117), (210, 132)]
 BOUNDS_CORNERS = [(138, 102), (261, 197), (138, 197), (261, 102)]
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -159,7 +166,7 @@ def test_corner_v2_draws_an_unturned_oriented_box_as_v1_draws_its_bounds() -> No
     ],
 )
 def test_corner_v2_colors_each_oriented_box_by_the_color_axis(
-    color_axis: str, tracker_ids, expected: list
+    color_axis: str, tracker_ids: Optional[List[int]], expected: list
 ) -> None:
     # Class 0 with corner 0 at (158, 102); class 1, unturned, 60 x 30 around
     # (90, 60), with corner 0 at (60, 45).

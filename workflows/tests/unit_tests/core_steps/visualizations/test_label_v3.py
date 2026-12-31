@@ -3,6 +3,7 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, Union
 from unittest import mock
 
 import numpy as np
@@ -16,6 +17,10 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
 from roboflow_workflows.core_steps.common.oriented import (
     native_obb_from_inference,
     native_obb_to_tensor,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    TensorNativeDetections,
+    TensorNativePrediction,
 )
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
@@ -88,7 +93,11 @@ def _label_box(output: np.ndarray, source: np.ndarray) -> dict:
     }
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -99,12 +108,14 @@ def _draw(predictions, pixels, **parameters):
     return pixels_of(result)
 
 
-def _texts(predictions, text: str) -> list:
+def _texts(
+    predictions: Union[sv.Detections, TensorNativePrediction], text: str
+) -> list:
     """Run the block and return the label texts it drew."""
     module, recorded = block_module(CURRENT), []
     build = module.build_oriented_detection_labels
 
-    def spy(*args, **kwargs):
+    def spy(*args: Any, **kwargs: Any) -> Any:
         labels = build(*args, **kwargs)
         recorded.append([str(label) for label in labels])
         return labels
@@ -234,7 +245,7 @@ def _tracked_payload(tracker_ids: list) -> dict:
     return payload
 
 
-def _tracked(tracker_ids: list):
+def _tracked(tracker_ids: list) -> Union[sv.Detections, TensorNativeDetections]:
     """Build the carrier of the active representation from the JSON."""
     detections = attach_parents_coordinates_to_sv_detections(
         native_obb_from_inference(_tracked_payload(tracker_ids)),
@@ -246,13 +257,13 @@ def _tracked(tracker_ids: list):
 class _AnnotatorTexts:
     """Record the labels `sv.LabelAnnotator.annotate` gets, and still draw."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.calls = []
 
-    def __enter__(self):
+    def __enter__(self) -> "_AnnotatorTexts":
         annotate, calls = sv.LabelAnnotator.annotate, self.calls
 
-        def spy(annotator, *args, **kwargs):
+        def spy(annotator: sv.LabelAnnotator, *args: Any, **kwargs: Any) -> np.ndarray:
             calls.append([str(label) for label in kwargs["labels"]])
             return annotate(annotator, *args, **kwargs)
 
@@ -260,7 +271,7 @@ class _AnnotatorTexts:
         self._patch.start()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: Any) -> None:
         self._patch.stop()
 
 
@@ -472,7 +483,7 @@ def test_label_v3_siblings_declare_the_same_block() -> None:
     assert_siblings_declare_the_same_block(CURRENT)
 
 
-def _plain(corners, **data) -> sv.Detections:
+def _plain(corners: Union[np.ndarray, list], **data: np.ndarray) -> sv.Detections:
     corners = np.asarray(corners, dtype=np.float64).reshape(-1, 4, 2)
     return sv.Detections(
         xyxy=np.concatenate((corners.min(axis=1), corners.max(axis=1)), axis=1),

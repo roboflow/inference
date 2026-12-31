@@ -3,8 +3,12 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, List, Optional, Union
+
 import numpy as np
 import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -46,7 +50,11 @@ RED = {"color_palette": "CUSTOM", "custom_colors": ["#FF0000", "#00FF00"]}
 RED_BGR, GREEN_BGR, GREY_BGR = [0, 0, 255], [0, 255, 0], [100, 100, 100]
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -118,7 +126,7 @@ def test_color_v2_blends_with_the_given_opacity() -> None:
     ],
 )
 def test_color_v2_colors_each_oriented_box_by_the_color_axis(
-    color_axis: str, tracker_ids, expected: list
+    color_axis: str, tracker_ids: Optional[List[int]], expected: list
 ) -> None:
     # Two boxes: class 0 around (200, 150) and class 1 around (90, 60).
     second = (90.0, 60.0, 60.0, 30.0, -20.0, 0.8, 1, False, "pallet-1", "pallet")

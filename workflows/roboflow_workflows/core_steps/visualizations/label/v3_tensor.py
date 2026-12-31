@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional, Type, Union
+from typing import Any, List, Literal, Optional, Type, Union
 
 import supervision as sv
 from pydantic import ConfigDict, Field
@@ -216,7 +216,7 @@ class LabelManifestV3(ColorableVisualizationManifest):
 
 
 class LabelVisualizationBlockV3(ColorableVisualizationBlock):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
 

@@ -18,7 +18,8 @@ so its upright bounds are (138.04, 102.68, 261.96, 197.32): 11,728 px², against
 import importlib
 import inspect
 import math
-from typing import Any, Dict, List, Optional
+from types import ModuleType
+from typing import Any, Dict, List, Optional, Tuple, Type, Union
 
 import numpy as np
 import pycocotools.mask as mask_utils
@@ -28,6 +29,10 @@ from roboflow_workflows.core_steps.common.oriented import (
     native_obb_from_inference,
     native_obb_to_tensor,
     serialise_native_obb,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    TensorNativeDetections,
+    TensorNativePrediction,
 )
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
@@ -47,6 +52,10 @@ from roboflow_workflows.execution_engine.entities.types import (
     OBJECT_DETECTION_PREDICTION_KIND,
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
+)
+from roboflow_workflows.prototypes.block import (
+    WorkflowBlock,
+    WorkflowBlockManifest,
 )
 
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
@@ -85,7 +94,7 @@ ALL_KINDS = [
 ]
 
 
-def block_module(path: str):
+def block_module(path: str) -> ModuleType:
     """Import a block module by its NumPy path, or its tensor sibling in tensor mode."""
     name = f"roboflow_workflows.core_steps.{path}" + ("_tensor" if TENSOR else "")
     return importlib.import_module(name)
@@ -97,7 +106,7 @@ def both_siblings(path: str) -> list:
     return [importlib.import_module(name), importlib.import_module(name + "_tensor")]
 
 
-def make_block(module, **init_parameters):
+def make_block(module: ModuleType, **init_parameters: Any) -> WorkflowBlock:
     classes = [
         value
         for value in vars(module).values()
@@ -110,7 +119,7 @@ def make_block(module, **init_parameters):
     return classes[0](**init_parameters)
 
 
-def run_block(block, **overrides) -> dict:
+def run_block(block: WorkflowBlock, **overrides: Any) -> dict:
     """Call ``run`` with the manifest defaults for everything not overridden."""
     fields = block.get_manifest().model_fields
     arguments = {}
@@ -145,7 +154,7 @@ def workflow_image(pixels: np.ndarray) -> WorkflowImageData:
     )
 
 
-def oriented_payload(*rows) -> dict:
+def oriented_payload(*rows: tuple) -> dict:
     """Build the JSON a workflow receives for oriented detections."""
     return {
         "task_type": "oriented-object-detection",
@@ -197,14 +206,14 @@ def quadrilateral_payload() -> dict:
     return payload
 
 
-def _carrier(payload: dict):
+def _carrier(payload: dict) -> Union[sv.Detections, TensorNativeDetections]:
     detections = attach_parents_coordinates_to_sv_detections(
         native_obb_from_inference(payload), workflow_image(grey())
     )
     return native_obb_to_tensor(detections) if TENSOR else detections
 
 
-def oriented(*rows):
+def oriented(*rows: tuple) -> Union[sv.Detections, TensorNativeDetections]:
     """Build the carrier the Oriented Object Detection Model block emits.
 
     Without arguments: the one tilted box. ``oriented(TILTED, SECOND)`` adds a
@@ -213,15 +222,17 @@ def oriented(*rows):
     return _carrier(oriented_payload(*(rows or (TILTED,))))
 
 
-def empty_oriented():
+def empty_oriented() -> Union[sv.Detections, TensorNativeDetections]:
     return _carrier(oriented_payload())
 
 
-def quadrilateral():
+def quadrilateral() -> Union[sv.Detections, TensorNativeDetections]:
     return _carrier(quadrilateral_payload())
 
 
-def with_tracker_ids(predictions, tracker_ids: List[int]):
+def with_tracker_ids(
+    predictions: Union[sv.Detections, TensorNativeDetections], tracker_ids: List[int]
+) -> Union[sv.Detections, TensorNativeDetections]:
     """Return oriented predictions that carry tracker ids."""
     from dataclasses import replace
 
@@ -293,7 +304,9 @@ def _upright_sv(kind: str) -> sv.Detections:
     )
 
 
-def upright(kind: str = "object_detection", first_row: int = 0):
+def upright(
+    kind: str = "object_detection", first_row: int = 0
+) -> Union[sv.Detections, TensorNativePrediction]:
     """Build ordinary detections: three overlapping boxes of two classes.
 
     ``kind`` is one of ``UPRIGHT_KINDS``: the four kinds of prediction the
@@ -333,13 +346,13 @@ def changed(output: np.ndarray, source: np.ndarray) -> np.ndarray:
     return (output != source).any(axis=2)
 
 
-def count_within(count, limits) -> bool:
+def count_within(count: Union[int, np.integer], limits: Tuple[int, int]) -> bool:
     """Tell whether a pixel count lies within ``(low, high)``, both included."""
     low, high = limits
     return low <= int(count) <= high
 
 
-def at(array: np.ndarray, points) -> list:
+def at(array: np.ndarray, points: List[Tuple[int, int]]) -> list:
     """Read ``array`` at ``(x, y)`` points."""
     return [array[y, x].tolist() for x, y in points]
 
@@ -347,7 +360,9 @@ def at(array: np.ndarray, points) -> list:
 class UntouchedInput:
     """Check that a block leaves its oriented input as it got it."""
 
-    def __init__(self, predictions):
+    def __init__(
+        self, predictions: Union[sv.Detections, TensorNativeDetections]
+    ) -> None:
         self._predictions = predictions
         self._before = serialise_native_obb(predictions)
         assert_native_invariants(predictions)
@@ -408,7 +423,9 @@ def run_workflow(
     return result["image"].numpy_image
 
 
-def input_kinds(manifest, field: str = "predictions") -> List[str]:
+def input_kinds(
+    manifest: Type[WorkflowBlockManifest], field: str = "predictions"
+) -> List[str]:
     """Read the kinds a manifest field accepts, from the block's JSON schema."""
     return [
         kind["name"]
@@ -416,13 +433,15 @@ def input_kinds(manifest, field: str = "predictions") -> List[str]:
     ]
 
 
-def assert_image_output(manifest) -> None:
+def assert_image_output(manifest: Type[WorkflowBlockManifest]) -> None:
     assert manifest.describe_outputs() == [
         OutputDefinition(name="image", kind=[IMAGE_KIND])
     ]
 
 
-def assert_siblings_declare_the_same_block(path: str, field: str = "predictions"):
+def assert_siblings_declare_the_same_block(
+    path: str, field: str = "predictions"
+) -> None:
     """Check that the NumPy and the tensor manifest describe one block."""
     numpy_manifest, tensor_manifest = (
         make_block(module).get_manifest() for module in both_siblings(path)

@@ -3,8 +3,12 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, Union
+
 import numpy as np
 import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -52,7 +56,11 @@ BESIDE_FRONT_EDGE = [(253, 181)]
 ON_UPRIGHT_BOUNDS = [(138, 102), (261, 197), (200, 102), (138, 150), (261, 102)]
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     block = make_block(block_module(CURRENT))
     result = run_block(
         block,

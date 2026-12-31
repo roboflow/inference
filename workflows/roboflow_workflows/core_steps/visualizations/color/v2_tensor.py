@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional, Type, Union
+from typing import Any, List, Literal, Optional, Type, Union
 
 import cv2
 import supervision as sv
@@ -149,7 +149,7 @@ class ColorManifest(ColorableVisualizationManifest):
 
 
 class ColorVisualizationBlockV2(ColorableVisualizationBlock):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
 

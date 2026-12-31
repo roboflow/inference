@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional, Tuple, Type, Union
+from typing import Any, List, Literal, Optional, Tuple, Type, Union
 
 import numpy as np
 import supervision as sv
@@ -170,7 +170,7 @@ class PixelateManifest(PredictionsVisualizationManifest):
 
 
 class PixelateVisualizationBlockV2(PredictionsVisualizationBlock):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
 

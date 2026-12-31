@@ -3,8 +3,12 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, Union
+
 import numpy as np
 import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -47,7 +51,11 @@ def _bright_noise() -> np.ndarray:
     return np.maximum(noise(), 1)
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),

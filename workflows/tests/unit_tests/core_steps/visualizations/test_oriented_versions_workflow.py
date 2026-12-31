@@ -7,6 +7,7 @@ seams other workflow tests use.
 """
 
 from copy import deepcopy
+from typing import Any
 from unittest import mock
 
 import cv2
@@ -54,13 +55,13 @@ STEPS = {
 class FixedModel:
     """A model manager that answers with fixed oriented detections."""
 
-    def __init__(self, payload: dict):
+    def __init__(self, payload: dict) -> None:
         self._payload = payload
 
-    def add_model(self, **_) -> None:
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, **_) -> list:
+    def run_oriented_object_detection(self, **_: Any) -> list:
         return [deepcopy(self._payload)]
 
 
@@ -132,7 +133,7 @@ def _definition() -> dict:
 
 
 @pytest.fixture
-def outputs(bundled_fonts) -> dict:
+def outputs(bundled_fonts: None) -> dict:
     reply = mock.MagicMock(status_code=200)
     reply.content = cv2.imencode(".png", GENERATED)[1].tobytes()
     inpainting = block_module("models.foundation.stability_ai.inpainting.v2")
@@ -170,7 +171,9 @@ def _pixels(serialized: dict) -> np.ndarray:
     )
 
 
-def test_the_filter_passes_the_tilted_box_on_as_oriented_detections(outputs) -> None:
+def test_the_filter_passes_the_tilted_box_on_as_oriented_detections(
+    outputs: dict,
+) -> None:
     forklifts = outputs["forklifts"]
 
     assert forklifts["task_type"] == "oriented-object-detection"
@@ -181,7 +184,7 @@ def test_the_filter_passes_the_tilted_box_on_as_oriented_detections(outputs) -> 
 
 
 @pytest.mark.parametrize("name", sorted(STEPS) + ["comparison"])
-def test_every_new_version_draws_in_the_workflow(outputs, name: str) -> None:
+def test_every_new_version_draws_in_the_workflow(outputs: dict, name: str) -> None:
     pixels = _pixels(outputs[name])
     unannotated = _pixels(outputs["unannotated"])
 
@@ -191,7 +194,9 @@ def test_every_new_version_draws_in_the_workflow(outputs, name: str) -> None:
     assert (np.abs(pixels.astype(int) - unannotated.astype(int)) > 60).any()
 
 
-def test_region_blocks_work_on_the_rotated_box_in_the_workflow(outputs) -> None:
+def test_region_blocks_work_on_the_rotated_box_in_the_workflow(
+    outputs: dict,
+) -> None:
     # Both images went through the same JPEG compression: a pixel the block
     # leaves alone differs by far less than 128, summed over the channels.
     unannotated = _pixels(outputs["unannotated"]).astype(int)

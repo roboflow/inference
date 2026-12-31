@@ -3,9 +3,15 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
+from typing import Any, Union
+
 import numpy as np
 import pytest
 import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import (
+    TensorNativeDetections,
+    TensorNativePrediction,
+)
 
 from .oriented_inputs import (
     INSIDE,
@@ -46,7 +52,12 @@ COMPARISON_KINDS = [
 ]
 
 
-def _draw(predictions_a, predictions_b, pixels, **parameters):
+def _draw(
+    predictions_a: Union[sv.Detections, TensorNativePrediction],
+    predictions_b: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -58,7 +69,7 @@ def _draw(predictions_a, predictions_b, pixels, **parameters):
     return pixels_of(result)
 
 
-def _bounds_of_the_tilted_box():
+def _bounds_of_the_tilted_box() -> Union[sv.Detections, TensorNativeDetections]:
     """An ordinary detection whose box is the upright bounds of the tilted box."""
     detections = sv.Detections(
         xyxy=np.array([[138.0, 102.0, 262.0, 198.0]]),

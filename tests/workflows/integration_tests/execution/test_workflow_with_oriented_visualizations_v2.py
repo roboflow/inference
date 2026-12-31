@@ -316,7 +316,9 @@ def _window(image: np.ndarray, x: float, y: float, radius: int) -> np.ndarray:
     return image[y - radius : y + radius + 1, x - radius : x + radius + 1]
 
 
-def _changed_near(output: np.ndarray, source: np.ndarray, obb, u, v) -> bool:
+def _changed_near(
+    output: np.ndarray, source: np.ndarray, obb: List[float], u: float, v: float
+) -> bool:
     x, y = _to_image(obb, u, v)
     radius = _radius(u, v)
     return not np.array_equal(

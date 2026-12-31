@@ -1,5 +1,5 @@
 import copy
-from typing import List, Literal, Optional, Type, Union
+from typing import Any, List, Literal, Optional, Type, Union
 
 import supervision as sv
 from pydantic import ConfigDict, Field
@@ -179,7 +179,7 @@ class ModelComparisonManifest(VisualizationManifest):
 
 
 class ModelComparisonVisualizationBlockV2(PredictionsVisualizationBlock):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.annotatorCache = {}
 

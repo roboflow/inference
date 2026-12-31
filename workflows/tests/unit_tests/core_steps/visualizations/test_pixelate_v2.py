@@ -4,6 +4,7 @@ Runs in both data representations (see ``oriented_inputs``).
 """
 
 from dataclasses import replace
+from typing import Any, Union
 
 import numpy as np
 import pytest
@@ -11,6 +12,10 @@ import supervision as sv
 from roboflow_workflows.core_steps.common.oriented import (
     native_corners,
     native_obb_to_sv,
+)
+from roboflow_workflows.core_steps.common.tensor_native import (
+    TensorNativeDetections,
+    TensorNativePrediction,
 )
 
 from .oriented_inputs import (
@@ -51,7 +56,11 @@ MOVED = (225.0, 150.0, 120.0, 40.0, 0.0) + TILTED[5:]
 MOVED_BOUNDS = np.array([[165.0, 130.0, 285.0, 170.0]])
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -117,7 +126,9 @@ def test_pixelate_v2_pixelates_the_tilted_box_and_not_its_bounds(
     untouched.check()
 
 
-def _with_bounds_left_behind(predictions, pixels: float = 25.0):
+def _with_bounds_left_behind(
+    predictions: Union[sv.Detections, TensorNativeDetections], pixels: float = 25.0
+) -> Union[sv.Detections, TensorNativeDetections]:
     """Move the upright bounds left and keep the corners.
 
     Stabilize Detections v2 leaves oriented detections like this: it smooths

@@ -4,11 +4,14 @@ Runs in both data representations. The Stability AI API is never called:
 ``requests.post``, the block's only way out, is replaced.
 """
 
+from typing import Any, Tuple, Union
 from unittest import mock
 
 import cv2
 import numpy as np
 import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 from roboflow_workflows.execution_engine.entities.base import OutputDefinition
 from roboflow_workflows.execution_engine.entities.types import IMAGE_KIND
 
@@ -50,7 +53,11 @@ def _reply() -> mock.MagicMock:
     return reply
 
 
-def _inpaint(path: str, segmentation_mask, **parameters):
+def _inpaint(
+    path: str,
+    segmentation_mask: Union[sv.Detections, TensorNativePrediction],
+    **parameters: Any,
+) -> Tuple[dict, Any]:
     """Run a version of the block; return ``(result, request)``."""
     module = block_module(path)
     if "preset" in parameters:
@@ -70,7 +77,7 @@ def _inpaint(path: str, segmentation_mask, **parameters):
     return result, post.call_args
 
 
-def _sent_mask(request) -> np.ndarray:
+def _sent_mask(request: Any) -> np.ndarray:
     """Decode the mask the block sent: white marks the area to inpaint."""
     return cv2.imdecode(
         np.frombuffer(request.kwargs["files"]["mask"], np.uint8),

@@ -5,10 +5,13 @@ are those of Label Visualization v3; ``test_label_v3`` also tests the shared
 text builder on its own.
 """
 
+from typing import Any, Union
 from unittest import mock
 
 import numpy as np
 import pytest
+import supervision as sv
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 
 from .oriented_inputs import (
     ALL_KINDS,
@@ -75,7 +78,11 @@ def _label_box(output: np.ndarray, source: np.ndarray) -> dict:
     }
 
 
-def _draw(predictions, pixels, **parameters):
+def _draw(
+    predictions: Union[sv.Detections, TensorNativePrediction],
+    pixels: np.ndarray,
+    **parameters: Any,
+) -> np.ndarray:
     result = run_block(
         make_block(block_module(CURRENT)),
         image=workflow_image(pixels),
@@ -86,12 +93,14 @@ def _draw(predictions, pixels, **parameters):
     return pixels_of(result)
 
 
-def _texts(predictions, text: str) -> list:
+def _texts(
+    predictions: Union[sv.Detections, TensorNativePrediction], text: str
+) -> list:
     """Run the block and return the label texts it drew."""
     module, recorded = block_module(CURRENT), []
     build = module.build_oriented_detection_labels
 
-    def spy(*args, **kwargs):
+    def spy(*args: Any, **kwargs: Any) -> Any:
         labels = build(*args, **kwargs)
         recorded.append([str(label) for label in labels])
         return labels
