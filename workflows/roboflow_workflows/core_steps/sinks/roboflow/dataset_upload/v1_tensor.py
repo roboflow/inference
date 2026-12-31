@@ -495,7 +495,7 @@ def is_downscaled_oriented_prediction(
         return False
     if not is_native_obb(prediction) or len(prediction) == 0:
         return False
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     return width > max_image_size[0] or height > max_image_size[1]
 
 
@@ -529,7 +529,7 @@ def reject_downscaled_oriented_prediction(
         max_image_size=max_image_size,
     ):
         return
-    height, width = image.numpy_image.shape[:2]
+    height, width = image.get_height_and_width()
     raise RuntimeInputError(
         public_message="The Roboflow Dataset Upload block cannot upload "
         f"oriented detections for an image of size {width}x{height}, "

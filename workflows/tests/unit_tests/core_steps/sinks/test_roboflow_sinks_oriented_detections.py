@@ -18,15 +18,17 @@ import json
 import logging
 import math
 import tarfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
 from unittest import mock
 
 import numpy as np
 import pytest
 import supervision as sv
+import torch
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.common.oriented import (
     is_native_obb,
@@ -140,8 +142,6 @@ def _upright() -> Union[sv.Detections, TensorNativeDetections]:
                 "image_dimensions": np.array([[HEIGHT, WIDTH]]),
             },
         )
-    import torch
-
     from inference_models.models.base.object_detection import Detections
 
     return Detections(
@@ -1129,6 +1129,150 @@ def test_dataset_upload_of_an_upright_batch_does_not_touch_the_quota_early(
     assert result == 2 * _REGISTERED
     # One credit per item, taken right before that item is registered.
     assert [call[0] for call in order.mock_calls] == 2 * ["take", "register"]
+
+
+# The tensor blocks read the image size from the tensor shape. An upload that
+# is skipped must not copy the image to NumPy; an upload that happens copies it
+# once, to encode it.
+_tensor_images_only = pytest.mark.skipif(
+    not TENSOR, reason="Only the tensor blocks receive images held as tensors"
+)
+_BATCH = 4
+
+
+def _tensor_images(width: int = WIDTH, height: int = HEIGHT) -> List[WorkflowImageData]:
+    return [
+        WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id="image"),
+            tensor_image=torch.zeros((3, height, width), dtype=torch.uint8),
+        )
+        for _ in range(_BATCH)
+    ]
+
+
+@contextmanager
+def _images_read_as_numpy() -> Iterator[Set[int]]:
+    """Collect the ids of the images whose NumPy form is read inside the block."""
+    read_images: Set[int] = set()
+    numpy_image = WorkflowImageData.numpy_image
+
+    def read(image: WorkflowImageData) -> np.ndarray:
+        read_images.add(id(image))
+        return numpy_image.fget(image)
+
+    with mock.patch.object(WorkflowImageData, "numpy_image", property(read)):
+        yield read_images
+
+
+def _upload_counting_numpy_images(
+    version: str,
+    images: List[WorkflowImageData],
+    client: mock.MagicMock,
+    **parameters: Any,
+) -> Tuple[BlockResult, int]:
+    """Run the upload and count the images whose NumPy form was read."""
+    predictions = [_oriented() for _ in images]
+    with _images_read_as_numpy() as read_images:
+        result = _upload(
+            version,
+            predictions,
+            client,
+            images=images,
+            real_quota=True,
+            **parameters,
+        )
+    return result, len(read_images)
+
+
+_SKIPPED_UPLOADS = [
+    ("v2", "sampling", dict(data_percentage=0.0)),
+    ("v2", "sampling", dict(data_percentage=0.0, max_image_size=_HALF)),
+    ("v1", "usage quota", dict(minutely_usage_limit=0)),
+    ("v2", "usage quota", dict(minutely_usage_limit=0)),
+    ("v1", "usage quota", dict(minutely_usage_limit=0, max_image_size=_HALF)),
+    ("v2", "usage quota", dict(minutely_usage_limit=0, max_image_size=_HALF)),
+    ("v1", "disabled", dict(disable_sink=True)),
+    ("v2", "disabled", dict(disable_sink=True)),
+]
+
+
+@_tensor_images_only
+@pytest.mark.parametrize("version, reason, parameters", _SKIPPED_UPLOADS)
+def test_dataset_upload_does_not_convert_the_image_of_a_skipped_upload(
+    version: str, reason: str, parameters: Dict[str, Any]
+) -> None:
+    client = _platform_client()
+
+    result, converted = _upload_counting_numpy_images(
+        version, _tensor_images(), client, **parameters
+    )
+
+    assert len(result) == _BATCH
+    assert all(reason in item["message"] for item in result), result
+    assert client.register_image_at_roboflow.call_count == 0
+    assert converted == 0
+
+
+@_tensor_images_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_does_not_convert_the_image_before_a_background_upload(
+    version: str,
+) -> None:
+    client, executor = _platform_client(), mock.MagicMock()
+
+    result, converted = _upload_counting_numpy_images(
+        version,
+        _tensor_images(),
+        client,
+        thread_pool_executor=executor,
+        fire_and_forget=True,
+    )
+
+    assert len(result) == _BATCH
+    assert executor.submit.call_count == _BATCH
+    assert client.register_image_at_roboflow.call_count == 0
+    assert converted == 0
+
+
+@_tensor_images_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("credits", [_BATCH, 2])
+def test_dataset_upload_converts_only_the_images_it_uploads(
+    version: str, credits: int
+) -> None:
+    client = _platform_client()
+
+    result, converted = _upload_counting_numpy_images(
+        version, _tensor_images(), client, minutely_usage_limit=credits
+    )
+
+    assert result == credits * _REGISTERED + (_BATCH - credits) * _QUOTA_SKIP
+    assert client.register_image_at_roboflow.call_count == credits
+    assert converted == credits
+
+
+@_tensor_images_only
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_dataset_upload_rejects_a_downscaled_tensor_image_without_converting_it(
+    version: str,
+) -> None:
+    client = _platform_client()
+    images = _tensor_images(width=_WIDE)
+    predictions = [_oriented() for _ in images]
+
+    with _images_read_as_numpy() as read_images:
+        with pytest.raises(RuntimeInputError, match=f"{_WIDE}x{HEIGHT}"):
+            _upload(
+                version,
+                predictions,
+                client,
+                images=images,
+                real_quota=True,
+                max_image_size=_LIMIT,
+            )
+
+    assert client.register_image_at_roboflow.call_count == 0
+    assert len(read_images) == 0
 
 
 def _upload_step(version: str, max_image_size: tuple) -> dict:
