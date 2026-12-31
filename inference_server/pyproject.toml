@@ -1,6 +1,6 @@
 [project]
 name = "inference-server"
-version = "1.12.1"
+version = "1.13.0"
 description = "FastAPI inference server — direct client for inference-model-manager"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -35,10 +35,10 @@ onnx-cu118 = ["inference-model-manager[onnx-cu118]"]
 onnx-cu12 = ["inference-model-manager[onnx-cu12]"]
 onnx-jp6-cu126 = ["inference-model-manager[onnx-jp6-cu126]"]
 trt10-runtime = ["inference-model-manager[trt10-runtime]"]
-workflows = ["roboflow-workflows>=0.10.0"]
+workflows = ["roboflow-workflows>=0.11.0"]
 streams = ["streamvision[webrtc,workflows]>=0.2.5", "modal>=1.7,<2"]
-enterprise = ["roboflow-workflows[enterprise]>=0.10.0"]
-databricks = ["roboflow-workflows[databricks]>=0.10.0"]
+enterprise = ["roboflow-workflows[enterprise]>=0.11.0"]
+databricks = ["roboflow-workflows[databricks]>=0.11.0"]
 redis = ["redis~=5.0.0"]
 otel = [
   "opentelemetry-api~=1.45.2",
