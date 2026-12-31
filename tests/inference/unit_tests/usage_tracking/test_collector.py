@@ -3756,3 +3756,37 @@ def test_flush_keeps_persisted_usage_until_its_api_key_is_seen_again(
     delivered_rows = post_mock.call_args.kwargs["json"]
     assert sum(row["processed_frames"] for row in delivered_rows) == 6
     assert collector._queue.empty()
+
+
+def test_offload_to_api_does_not_log_api_keys_of_unsent_payloads(
+    usage_collector_with_mocked_threads,
+):
+    # given
+    collector = usage_collector_with_mocked_threads
+    api_key = "secret-api-key"
+    collector._queue = Queue()
+    # With hashing disabled the payload is keyed by the API key itself.
+    collector._api_keys_hashing_enabled = False
+    collector._hashed_api_keys = {api_key: api_key}
+    payload = {api_key: {"resource": {"processed_frames": 1}}}
+
+    # when
+    with mock.patch(
+        "inference.usage_tracking.collector.OFFLINE_MODE", False
+    ), mock.patch(
+        "inference.usage_tracking.collector.send_usage_payload",
+        return_value={api_key},
+    ), mock.patch.object(
+        collector._plan_details,
+        "get_api_key_plan",
+        return_value={collector._plan_details._is_enterprise_col_name: False},
+    ), mock.patch(
+        "inference.usage_tracking.collector.logger"
+    ) as logger_mock:
+        collector._offload_to_api(payloads=[payload])
+
+    # then
+    logged = [str(call) for method in logger_mock.method_calls for call in method.args]
+    assert any("Failed to send usage payloads" in entry for entry in logged)
+    assert not any(api_key in entry for entry in logged)
+    assert collector._queue.qsize() == 1

@@ -861,9 +861,11 @@ class UsageCollector:
                 ),
             )
             if api_keys_hashes_failed:
+                # With hashing disabled the "hashes" are the API keys themselves,
+                # so only their count is logged.
                 logger.debug(
-                    "Failed to send usage following usage payloads: %s",
-                    api_keys_hashes_failed,
+                    "Failed to send usage payloads of %s API keys",
+                    len(api_keys_hashes_failed),
                 )
             for api_key_hash in list(payload.keys()):
                 if api_key_hash not in api_keys_hashes_failed:
