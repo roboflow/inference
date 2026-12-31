@@ -192,3 +192,51 @@ def test_reading_directions(reading_direction):
     )
     result = stitch_ocr_detections(detections, reading_direction=reading_direction)
     assert result == {"ocr_text": "A"}  # Should work with any direction
+
+
+@pytest.mark.parametrize(
+    "reading_direction, expected",
+    [
+        ("left_to_right", "H I\nB Y E"),
+        ("right_to_left", "I H\nE Y B"),
+    ],
+)
+def test_delimiter_is_not_added_around_the_line_separator(
+    reading_direction: str, expected: str
+) -> None:
+    """Test that the delimiter goes only between the elements of a line."""
+    detections = create_test_detections(
+        xyxy=np.array(
+            [
+                [10, 0, 20, 10],  # "H"
+                [30, 0, 40, 10],  # "I"
+                [10, 20, 20, 30],  # "B"
+                [30, 20, 40, 30],  # "Y"
+                [50, 20, 60, 30],  # "E"
+            ]
+        ),
+        class_names=["H", "I", "B", "Y", "E"],
+    )
+    result = stitch_ocr_detections(
+        detections, reading_direction=reading_direction, delimiter=" "
+    )
+    assert result == {"ocr_text": expected}
+
+
+def test_vertical_delimiter_is_not_added_around_the_column_separator() -> None:
+    """Test that the delimiter goes only between the elements of a column."""
+    detections = create_test_detections(
+        xyxy=np.array(
+            [
+                [20, 10, 30, 20],  # "上"
+                [20, 30, 30, 40],  # "下"
+                [0, 10, 10, 20],  # "左"
+                [0, 30, 10, 40],  # "右"
+            ]
+        ),
+        class_names=["上", "下", "左", "右"],
+    )
+    result = stitch_ocr_detections(
+        detections, reading_direction="vertical_top_to_bottom", delimiter="-"
+    )
+    assert result == {"ocr_text": "左-右 上-下"}
