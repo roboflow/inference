@@ -56,11 +56,11 @@ for contributor and maintainer responsibilities.
   lists them as optional fields. A Workflow input where only some oriented
   detections hold `nearest_target_distance` is refused, as for other
   detections. One where only some hold `velocity` or `smoothed_velocity` is
-  refused as well: state the value for every detection or for none. With
-  `ENABLE_TENSOR_DATA_REPRESENTATION`, the output of Detections Combine v1 or
-  Detections Stitch v1 after Nearest Neighbor Detection Match v1 or Velocity
-  v1 on one input can be such JSON. The response of the Oriented Object
-  Detection Model outside Workflows (HTTP API, SDK) is unchanged.
+  refused as well: state the value for every detection or for none. A
+  Workflow input where only some oriented detections hold `tracker_id` is
+  accepted and read without tracker ids, as for other detections. The
+  response of the Oriented Object Detection Model outside Workflows (HTTP
+  API, SDK) is unchanged.
   Existing workflows get new keys in their JSON where oriented detections pass
   through one of the blocks below. These blocks do not accept the output of the
   Oriented Object Detection Model directly; oriented detections reach them
@@ -85,17 +85,22 @@ for contributor and maintainer responsibilities.
   Oriented detections whose inputs differ in these values still join.
   Detections Combine v1 and Detections Stitch v1 keep the values each
   detection came in with, in both data representations: a detection without a
-  value gets no key. So they accept tracked and untracked oriented detections
-  together, and the detections that came in with a `tracker_id` have the key,
-  as for other detections. Before, that failed: with
-  `ENABLE_TENSOR_DATA_REPRESENTATION` when the output was serialized, with the
-  default NumPy data representation in the step (`All or none of the
-  'tracker_id' fields must be None`). One exception, with the default NumPy
-  data representation: `velocity`, `smoothed_velocity` and
-  `nearest_target_distance` are left out of the output of the two blocks when
-  one of their inputs has none, because a response states them for every
-  detection or for none. Detections Consensus v1 accepts such inputs as well
-  and returns what it returned before: its output never holds these values.
+  value gets no key. Four values are the exception: `tracker_id`, `velocity`,
+  `smoothed_velocity` and `nearest_target_distance`. The output of the two
+  blocks states each of them for every detection or for none. When one input
+  has none, the value is left out of the whole output, in both data
+  representations. So the two blocks accept tracked and untracked oriented
+  detections together, and their output is untracked: no detection has a
+  `tracker_id`. A tracking block after them (for example Time in Zone v2 or
+  Velocity v1) reports `tracker_id not initialized`, as it does for other
+  untracked detections. Before, joining tracked and untracked oriented
+  detections failed: with `ENABLE_TENSOR_DATA_REPRESENTATION` when the output
+  was serialized, with the default NumPy data representation in the step
+  (`All or none of the 'tracker_id' fields must be None`). The JSON of the
+  two blocks is accepted again as a Workflow input of kind
+  `oriented_object_detection_prediction`. Detections Consensus v1 accepts
+  such inputs as well and returns what it returned before: its output never
+  holds these values.
 - A Workflow input of kind `oriented_object_detection_prediction` whose
   detections name different `parent_id` values now keeps the `parent_id` of
   each detection in Workflow JSON. Before, every detection got the `parent_id`

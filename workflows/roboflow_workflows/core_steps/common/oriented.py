@@ -110,6 +110,11 @@ def _plain(value: Any) -> Any:
 # none: a NumPy column of vectors cannot hold "no value" for one row, so the
 # blocks that read it (Property Definition, Detections Filter) would take the
 # row as having one.
+# A carrier states `tracker_id` in every row or in none as well, as ordinary
+# detections do: the tracking blocks only check whether a carrier has tracker
+# ids. `native_obb_from_inference` does not refuse a response that states
+# `tracker_id` in some rows only. It reads such a response without tracker
+# ids, as the reader of ordinary detections does.
 # Not written, as before:
 # * `points`, `polygon`, `rect`/`width`/`height`/`angle` and `keypoints`: they
 #   describe a mask or keypoints, which oriented detections do not have;
@@ -441,8 +446,10 @@ def native_obb_from_inference(response):
         if len(set(parent_ids)) > 1:
             result.data[SOURCE_DETECTION_ID_KEY] = np.asarray(parent_ids, dtype=str)
     tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
-    if any(value is not None for value in tracker_ids):
-        result.tracker_id = _optional_column(tracker_ids)
+    # Tracker ids are kept only when every row states one (see
+    # `_OPTIONAL_ROW_FIELDS`).
+    if rows and all(value is not None for value in tracker_ids):
+        result.tracker_id = np.asarray(tracker_ids)
     stated = [NEAREST_TARGET_DISTANCE_KEY in row for row in rows]
     if any(stated) and not all(stated):
         raise ValueError(
@@ -765,7 +772,8 @@ def _native_obb_to_sv(detections):
 
         entries = [{**stated, **e} for e in detections.bboxes_metadata or []]
         # Device host mirrors are derived caches, not SV detection columns.
-        # Tracker ids go where `sv.Detections` holds them.
+        # Tracker ids go where `sv.Detections` holds them, and only when every
+        # row has one: `sv.Detections` states them for every row or for none.
         keys = set().union(*(e.keys() for e in entries))
         keys = keys.difference(HOST_MIRROR_KEYS, (TRACKER_ID_KEY,))
         tracker_ids = [e.get(TRACKER_ID_KEY) for e in entries]
@@ -774,8 +782,8 @@ def _native_obb_to_sv(detections):
             confidence=detections.confidence.detach().cpu().numpy(),
             class_id=detections.class_id.detach().cpu().numpy(),
             tracker_id=(
-                _optional_column(tracker_ids)
-                if any(value is not None for value in tracker_ids)
+                np.asarray(tracker_ids)
+                if entries and all(value is not None for value in tracker_ids)
                 else None
             ),
             data={
@@ -847,9 +855,13 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
     the carriers right before ``sv.Detections.merge``. It makes the columns
     equal:
 
-    * the tracker id and every optional value that a row may lack are kept. A
-      carrier without the column gets one that holds ``None`` in every row,
-      the form such a column has after ``native_obb_from_inference``;
+    * every optional value that a row may lack is kept. A carrier without the
+      column gets one that holds ``None`` in every row, the form such a column
+      has after ``native_obb_from_inference``;
+    * tracker ids are stated for every row or for none. When one carrier has
+      no tracker ids, they are removed from the others. No carrier gets
+      ``None`` as a tracker id: the tracking blocks only check whether
+      ``tracker_id`` is set, and would take ``None`` for one track;
     * ``velocity``, ``smoothed_velocity`` and ``nearest_target_distance`` are
       stated in every row or in none. When one carrier lacks such a column, it
       is removed from the others. No value is made up for a row;
@@ -916,8 +928,8 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
                 if key in kept and key not in data:
                     data[key] = np.full(len(carrier), None, dtype=object)
             changes["data"] = data
-        if any(tracked) and not has_tracker_ids:
-            changes["tracker_id"] = np.full(len(carrier), None, dtype=object)
+        if has_tracker_ids and not all(tracked):
+            changes["tracker_id"] = None
         if mark and not has_mark:
             changes["metadata"] = {
                 **carrier.metadata,
@@ -927,6 +939,36 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
             result[index] = replace(carrier, **changes)
 
     return result
+
+
+def drop_native_obb_values_stated_in_some_rows(entries: List[dict]) -> None:
+    """Remove from tensor rows the values that only some of them state.
+
+    The rows of a tensor carrier are separate dicts, so joined rows can state
+    ``tracker_id``, ``velocity``, ``smoothed_velocity`` or
+    ``nearest_target_distance`` in some rows only. Workflow JSON and a NumPy
+    carrier state each of these values in every row or in none (see
+    ``_OPTIONAL_ROW_FIELDS``). Call this function on the joined rows of
+    oriented detections: the result holds what
+    ``align_native_obb_optional_values`` leaves in NumPy carriers.
+
+    A row states a value when it has the key and the value is not ``None``.
+    The ``None`` of ``nearest_target_distance`` means "no target" and counts
+    as stated.
+
+    Args:
+        entries: The per-row dicts of the joined detections. They are changed
+            in place, so pass copies of the input rows.
+    """
+    for key in (TRACKER_ID_KEY,) + _EVERY_ROW_OR_NONE_KEYS:
+        stated = [
+            key in entry
+            and (entry[key] is not None or key == NEAREST_TARGET_DISTANCE_KEY)
+            for entry in entries
+        ]
+        if any(stated) and not all(stated):
+            for entry in entries:
+                entry.pop(key, None)
 
 
 def _move_native_obb_perspective_transform_to_root(
@@ -1218,9 +1260,11 @@ def native_obb_to_sv(detections: Any) -> sv.Detections:
 
     Tracker ids of a tensor carrier (the per-row ``tracker_id`` entry) become
     ``tracker_id`` of the result, where ``sv.Detections`` holds them, and not
-    a data column. When only some rows of a tensor carrier have a tracker id
-    or another optional value (``_OPTIONAL_ROW_FIELDS``), the other rows hold
-    ``None`` (in every cell, for ``velocity`` and ``smoothed_velocity``).
+    a data column. When only some rows of a tensor carrier have a tracker id,
+    the result has no tracker ids: ``sv.Detections`` states them for every
+    row or for none. When only some rows have another optional value
+    (``_OPTIONAL_ROW_FIELDS``), the other rows hold ``None`` (in every cell,
+    for ``velocity`` and ``smoothed_velocity``).
     ``native_obb_to_tensor`` gives such a row no entry again, except
     for ``nearest_target_distance``, whose ``None`` is a value ("no target").
 

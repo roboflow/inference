@@ -15,14 +15,12 @@ import pytest
 import shapely
 import supervision as sv
 import torch
-from roboflow_workflows.core_steps.common.oriented import CORNERS, _corners
+from roboflow_workflows.core_steps.common.oriented import _corners
 from roboflow_workflows.core_steps.common.oriented_geometry import (
     corners_to_masks,
     corners_to_xyxy,
     grow_obb,
     min_area_obb,
-    obb_anchor_points,
-    obb_angle,
     obb_side_lengths,
     oriented_iou,
     quad_area,
@@ -39,9 +37,6 @@ from roboflow_workflows.core_steps.visualizations.common.annotators.model_compar
 )
 from shapely.geometry import Polygon
 
-BOX_POSITIONS = [
-    position for position in sv.Position if position is not sv.Position.CENTER_OF_MASS
-]
 EMPTY = np.empty((0, 4, 2))
 # One point, one line, NaN and inf: the boxes no function may choke on.
 POINT = [[3.0, 3.0]] * 4
@@ -86,13 +81,18 @@ def random_boxes(count: int, seed: int, span: float = 600.0) -> np.ndarray:
 TILTED = np.array([box(200, 150, 120, 40, 30)])
 
 
+def front_angle(corners: np.ndarray) -> np.ndarray:
+    """Direction of corner0 -> corner1 in radians."""
+    front = corners[:, 1] - corners[:, 0]
+    return np.arctan2(front[:, 1], front[:, 0])
+
+
 # ------------------------------------------------------------ measurements
 
 
 def test_measurements_of_a_120_by_40_box_at_30_degrees() -> None:
     assert quad_area(TILTED) == pytest.approx([4800.0])
     assert obb_side_lengths(TILTED) == pytest.approx(np.array([[120.0, 40.0]]))
-    assert obb_angle(TILTED) == pytest.approx([math.radians(30)])
     # width*cos + height*sin = 123.92, width*sin + height*cos = 94.64
     assert corners_to_xyxy(TILTED) == pytest.approx(
         np.array([[138.0385, 102.6795, 261.9615, 197.3205]]), abs=1e-4
@@ -106,7 +106,6 @@ def test_measurements_of_a_trapezoid() -> None:
     assert obb_side_lengths(trapezoid) == pytest.approx(
         np.array([[10.0, math.hypot(2, 4)]])
     )
-    assert obb_angle(trapezoid) == pytest.approx([0.0])
     assert corners_to_xyxy(trapezoid).tolist() == [[0.0, 0.0, 10.0, 4.0]]
 
 
@@ -115,35 +114,6 @@ def test_quad_area_ignores_winding_order_and_position() -> None:
 
     assert quad_area(TILTED[:, ::-1]) == pytest.approx([4800.0])
     assert quad_area(far_away) == pytest.approx([4800.0], rel=1e-9)
-
-
-@pytest.mark.parametrize("degrees", [0, 90, 180, -90, -150])
-def test_obb_angle_follows_the_front_edge(degrees: float) -> None:
-    angle = obb_angle(np.array([box(50, 50, 30, 10, degrees)]))[0]
-
-    assert -math.pi < angle <= math.pi
-    assert math.cos(angle) == pytest.approx(math.cos(math.radians(degrees)), abs=1e-9)
-    assert math.sin(angle) == pytest.approx(math.sin(math.radians(degrees)), abs=1e-9)
-
-
-def test_obb_angle_of_an_edge_pointing_left_is_pi() -> None:
-    # The y difference of the first box is a negative zero.
-    leftward = [[1.0, 0.0], [0.0, -0.0], [0.0, 1.0], [1.0, 1.0]]
-    # Native boxes at -pi: the y difference can be -1e-14 next to a negative x,
-    # and arctan2 rounds that to exactly -pi.
-    rng = np.random.default_rng(0)
-    native = np.array(
-        [
-            _corners([*rng.uniform(0, 4000, 2), *rng.uniform(1, 500, 2), -math.pi])
-            for _ in range(200)
-        ]
-    )
-    front = native[:, 1] - native[:, 0]
-
-    assert obb_angle(np.array([leftward])).tolist() == [math.pi]
-    assert (np.arctan2(front[:, 1], front[:, 0]) == -math.pi).any()
-    assert -math.pi not in obb_angle(native).tolist()
-    assert np.abs(obb_angle(native)) == pytest.approx(math.pi)
 
 
 def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
@@ -166,7 +136,7 @@ def test_inputs_may_be_lists_or_tensors_and_are_not_modified() -> None:
 
 @pytest.mark.parametrize("shape", [(4, 2), (1, 3, 2), (2, 4, 3), (8,)])
 def test_wrong_shapes_are_rejected(shape: tuple) -> None:
-    for function in (corners_to_xyxy, obb_side_lengths, obb_angle, quad_area):
+    for function in (corners_to_xyxy, obb_side_lengths, quad_area):
         with pytest.raises(ValueError, match=r"\(N, 4, 2\)"):
             function(np.zeros(shape))
     with pytest.raises(ValueError, match=r"\(N, 4, 2\)"):
@@ -179,9 +149,7 @@ def test_empty_input_gives_empty_results() -> None:
     for empty in (EMPTY, [], np.empty((0,)), torch.empty((0, 4, 2))):
         assert corners_to_xyxy(empty).shape == (0, 4)
         assert obb_side_lengths(empty).shape == (0, 2)
-        assert obb_angle(empty).shape == (0,)
         assert quad_area(empty).shape == (0,)
-        assert obb_anchor_points(empty, sv.Position.CENTER).shape == (0, 2)
         assert grow_obb(empty, 3, 4).shape == (0, 4, 2)
         assert translate_obb(empty, 3, 4).shape == (0, 4, 2)
         assert oriented_iou(empty, empty).shape == (0, 0)
@@ -205,10 +173,8 @@ def test_zero_area_boxes() -> None:
         [0, 0, 3, 3],
     ]
     assert obb_side_lengths(degenerate)[:2].tolist() == [[0.0, 0.0], [10.0, 0.0]]
-    assert obb_angle(degenerate)[:2].tolist() == [0.0, 0.0]
     # Only `quad_area` shows that the slanted line has no footprint.
     assert quad_area(degenerate).tolist() == [0.0, 0.0, 0.0]
-    assert obb_anchor_points(degenerate, "TOP_LEFT")[:2].tolist() == [[3, 3], [0, 0]]
     assert oriented_iou(degenerate, degenerate).tolist() == [[0.0] * 3] * 3
     assert oriented_iou(degenerate, TILTED).tolist() == [[0.0]] * 3
     assert np.array_equal(grow_obb(degenerate, 5, 5), degenerate)
@@ -234,49 +200,6 @@ def test_non_finite_boxes_give_the_documented_results_without_a_warning() -> Non
     assert masks.area.tolist() == [0, 0]
     with pytest.raises(ValueError, match="finite"):
         min_area_obb(broken)
-
-
-# ---------------------------------------------------------------- anchors
-
-
-@pytest.mark.parametrize("position", BOX_POSITIONS)
-def test_anchor_points_equal_supervision(position: sv.Position) -> None:
-    rng = np.random.default_rng(5)
-    special = [box(50, 50, 20, 20, degrees) for degrees in (0, 45, 90, 135, -45)]
-    special += [box(50, 50, 30, 10, degrees) for degrees in (0, 90, 180, -90)]
-    special += [TRAPEZOID, POINT, LINE]
-    quadrilaterals = random_boxes(200, seed=3) + rng.uniform(-8, 8, (200, 4, 2))
-    corners = np.concatenate(
-        (random_boxes(2_000, seed=11), np.array(special), quadrilaterals)
-    )
-    detections = sv.Detections(xyxy=corners_to_xyxy(corners), data={CORNERS: corners})
-
-    expected = detections.get_anchors_coordinates(position)
-
-    assert np.array_equal(obb_anchor_points(corners, position), expected)
-    assert np.array_equal(obb_anchor_points(corners, position.value), expected)
-
-
-def test_anchor_points_are_image_relative() -> None:
-    # Turned by 180 degrees: corner 0 is at the bottom right of the screen.
-    upside_down = np.array([box(50, 50, 30, 10, 180)])
-
-    assert obb_anchor_points(upside_down, "TOP_LEFT") == pytest.approx(
-        np.array([[35.0, 45.0]])
-    )
-    assert obb_anchor_points(upside_down, "BOTTOM_CENTER") == pytest.approx(
-        np.array([[50.0, 55.0]])
-    )
-    assert obb_anchor_points(TILTED, "CENTER") == pytest.approx(
-        np.array([[200.0, 150.0]])
-    )
-
-
-def test_anchor_points_reject_center_of_mass_and_unknown_positions() -> None:
-    with pytest.raises(ValueError, match="not supported"):
-        obb_anchor_points(TILTED, sv.Position.CENTER_OF_MASS)
-    with pytest.raises(ValueError):
-        obb_anchor_points(TILTED, "MIDDLE")
 
 
 # ---------------------------------------------------------------- overlap
@@ -550,7 +473,7 @@ def test_oriented_iou_of_boxes_that_abut_exactly_is_zero() -> None:
 def test_oriented_iou_of_random_boxes_that_abut_exactly_is_zero() -> None:
     boxes = random_boxes(2_000, seed=83)
     widths_heights = obb_side_lengths(boxes)
-    angles = obb_angle(boxes)
+    angles = front_angle(boxes)
     neighbours = translate_obb(
         boxes,
         -widths_heights[:, 1] * np.sin(angles),
@@ -759,7 +682,7 @@ def test_grow_obb_keeps_centre_angle_and_corner_order() -> None:
     grown = grow_obb(TILTED, 20, 10)
 
     assert grown == pytest.approx(np.array([box(200, 150, 140, 50, 30)]))
-    assert obb_angle(grown) == pytest.approx(obb_angle(TILTED))
+    assert front_angle(grown) == pytest.approx(front_angle(TILTED))
 
 
 def test_grow_obb_accepts_one_value_per_box_and_negative_values() -> None:
@@ -833,14 +756,12 @@ def test_grow_obb_scales_a_quadrilateral_about_the_mean_of_its_corners() -> None
     grown = grow_obb(parallelogram, 5, 0)
 
     # Written out by hand: every corner twice as far from (5, 2), the mean of
-    # the corners and the CENTER anchor. The area centroid, (5, 11/6), moves.
+    # the corners. The area centroid, (5, 11/6), moves.
     assert doubled == pytest.approx(
         np.array([[[-5.0, -2.0], [15.0, -2.0], [11.0, 6.0], [-1.0, 6.0]]])
     )
-    assert obb_anchor_points(trapezoid, sv.Position.CENTER).tolist() == [[5.0, 2.0]]
-    assert obb_anchor_points(doubled, sv.Position.CENTER) == pytest.approx(
-        np.array([[5.0, 2.0]])
-    )
+    assert trapezoid.mean(axis=1).tolist() == [[5.0, 2.0]]
+    assert doubled.mean(axis=1) == pytest.approx(np.array([[5.0, 2.0]]))
     assert obb_side_lengths(grown) == pytest.approx(np.array([[15.0, 5.0]]))
     assert quad_area(grown) == pytest.approx([60.0])
     # Both sides at zero: every corner is the mean of the corners.
@@ -895,7 +816,7 @@ def test_min_area_obb_around_two_boxes_in_a_row() -> None:
 
     expected = np.array(box(100 + step[0] / 2, 100 + step[1] / 2, 80, 20, 30))
     assert fitted == pytest.approx(expected, abs=1e-9)
-    assert obb_angle(fitted[None]) == pytest.approx([math.radians(30)])
+    assert front_angle(fitted[None]) == pytest.approx([math.radians(30)])
 
 
 @pytest.mark.parametrize(
