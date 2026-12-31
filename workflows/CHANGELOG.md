@@ -16,6 +16,52 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- New versions of five blocks that rewrite detection geometry accept oriented
+  detections (`oriented_object_detection_prediction`, the output of the
+  Oriented Object Detection Model) and return oriented detections. For every
+  other kind of prediction a new version returns what the version before it
+  returns. The earlier versions are unchanged and stay available; for oriented
+  detections they keep working on the upright bounds.
+  - `roboflow_core/detection_offset@v2` grows an oriented box along its own
+    axes, around its centre and at its angle: `offset_width` is added to the
+    side along the front of the box, `offset_height` to the other side. The
+    amounts follow the rule for upright boxes (`offset // 2` pixels per side,
+    or the percentage of that side in whole pixels). An oriented box is not
+    clipped to the image. As for upright boxes, each grown box gets a new
+    `detection_id`, and its `parent_id` in Workflow JSON is the
+    `detection_id` of the box it grew from.
+  - `roboflow_core/detections_merge@v3` merges oriented detections into the
+    smallest rotated rectangle around them. The merged detection has no front
+    (`heading` is false). The step fails with an input error when `class_name`
+    is a class that has a front in the input.
+  - `roboflow_core/detections_list_rollup@v2` moves oriented detections made on
+    crops into the parent image and returns one oriented prediction. Boxes of
+    one class whose rotated footprints overlap are merged into the smallest
+    rotated rectangle around them; a merged box of a class with a front keeps
+    the front direction of the first box of its group. Its `parent_detection`
+    input also accepts oriented detections.
+  - `roboflow_core/detections_classes_replacement@v2` replaces the class of
+    oriented detections without touching their geometry. Every detection keeps
+    its `heading` flag and the class table of the prediction is rebuilt. The
+    step fails with an input error when one class name would stand for boxes
+    with and without a front. When no detection gets a class, the output is an
+    empty oriented prediction that keeps the image frame.
+  - `roboflow_core/detections_stitch@v2` moves oriented detections of crops
+    into the reference image; the output states the size of the reference
+    image. With `nms`, overlap is the exact overlap of the rotated boxes, per
+    class. The `nmm` strategy fails with an input error for oriented
+    detections. Oriented predictions with and without the `prediction_type`
+    and `inference_id` columns can be stitched together. As in Detections
+    Stitch v1, the output states `tracker_id`, `velocity`, `smoothed_velocity`
+    and `nearest_target_distance` for every detection or for none: when one
+    crop with detections has none, the value is left out of the whole output.
+    So tracked and untracked crops give an untracked output.
+  The type names without a version (`DetectionOffset`,
+  `DetectionsClassesReplacement`, `DetectionsListRollUp`) still select
+  version 1.
+
 ### Changed
 
 - Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
