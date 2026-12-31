@@ -5,8 +5,10 @@ current latest version of a block that is about to get an OBB-aware version,
 and pins the observed behaviour for the NumPy and the tensor representation.
 Nothing here describes desired behaviour. The pinned versions stay registered
 and unchanged when OBB-aware versions are added next to them, so these cases
-keep passing. A change that edits a pinned version on purpose (the sinks that
-start to reject oriented detections) updates its own cases.
+keep passing. A change that edits a pinned version on purpose updates its own
+cases: the cases of Dataset Upload state the behaviour after such a change
+(the tensor blocks reject an oriented upload for a downscaled image). Vision
+Events and Vision Event Bundle keep recording the upright bounds.
 
 Outcome classes:
 
@@ -35,7 +37,7 @@ import tarfile
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Tuple, Union
 from unittest import mock
 from uuid import UUID
 
@@ -64,6 +66,7 @@ from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_sv_detections,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAME_KEY,
     INFERENCE_ID_KEY,
@@ -1082,11 +1085,18 @@ def _dataset_upload(version: str) -> Callable[[], dict]:
     def case() -> dict:
         module = _module(f"sinks.roboflow.dataset_upload.{version}")
         implementation = _module("sinks.roboflow.dataset_upload.v1")
+        client_calls = []
 
-        def register(predictions: Union[sv.Detections, Detections]) -> mock.MagicMock:
+        def register(
+            predictions: Union[sv.Detections, Detections],
+            max_image_size: Tuple[int, int] = (1920, 1080),
+        ) -> mock.MagicMock:
             client = mock.MagicMock()
             client.get_roboflow_workspace.return_value = "workspace"
             client.register_image_at_roboflow.return_value = {"id": "image-1"}
+            client.register_image_at_roboflow.side_effect = (
+                lambda **_: client_calls.append("image") or {"id": "image-1"}
+            )
             block = _block(
                 module,
                 cache=mock.MagicMock(**{"get.return_value": None}),
@@ -1107,6 +1117,7 @@ def _dataset_upload(version: str) -> Callable[[], dict]:
                     usage_quota_name="quota",
                     fire_and_forget=False,
                     image_name=None,
+                    max_image_size=max_image_size,
                 )
             assert result == [
                 {
@@ -1127,6 +1138,29 @@ def _dataset_upload(version: str) -> Callable[[], dict]:
             except (AttributeError, TypeError, ValueError):
                 is_uuid4 = False
             return "a new uuid4" if is_uuid4 else f"other: {value!r}"
+
+        def downscaled() -> str:
+            # The 400x300 px image is stored as 200x150 px.
+            uploads_before = len(client_calls)
+            try:
+                client = register(_obb(), max_image_size=(WIDTH // 2, HEIGHT // 2))
+            except RuntimeInputError as error:
+                assert "oriented detections" in str(error)
+                assert len(client_calls) == uploads_before
+                return "raises RuntimeInputError before any upload"
+            upload = client.annotate_image_at_roboflow.call_args.kwargs
+            annotation = json.loads(upload["annotation_content"])
+            [row] = annotation["predictions"]
+            scaled = (
+                annotation["image"] == {"width": WIDTH // 2, "height": HEIGHT // 2}
+                and np.allclose(row["obb"], [100.0, 75.0, 60.0, 20.0, math.radians(30)])
+                and row["heading"] is True
+            )
+            return (
+                "oriented JSON with the box scaled with the image"
+                if scaled
+                else f"other: {json.dumps(annotation, sort_keys=True)}"
+            )
 
         client = register(_obb())
         generated = registered_inference_id(client)
@@ -1163,6 +1197,7 @@ def _dataset_upload(version: str) -> Callable[[], dict]:
             # On main these blocks registered the image without one.
             "registered inference id, response with an id": stated,
             "registered inference id, response without an id": generated,
+            "image larger than max_image_size": downscaled(),
         }
 
     return case
@@ -1237,11 +1272,27 @@ _TRACKER = {
         "empty frame": "keeps the OBB header",
     },
 }
-_UPLOAD = {
+_UPLOAD_KEPT = {
     "annotation": "oriented JSON with the true box",
     "annotation file type": "json",
     "registered inference id, response with an id": "the id of the response",
     "registered inference id, response without an id": "a new uuid4",
+}
+# The tensor block downscales the image and not the oriented boxes, so it
+# rejects that one case instead of uploading a misplaced annotation.
+_UPLOAD = {
+    "numpy": {
+        **_UPLOAD_KEPT,
+        "image larger than max_image_size": (
+            "oriented JSON with the box scaled with the image"
+        ),
+    },
+    "tensor": {
+        **_UPLOAD_KEPT,
+        "image larger than max_image_size": (
+            "raises RuntimeInputError before any upload"
+        ),
+    },
 }
 
 # name -> (case, expectation). An expectation is one dict for both

@@ -16,8 +16,184 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- New versions of the tracking blocks accept oriented detections
+  (`oriented_object_detection_prediction`) and return them as oriented
+  detections. For other detections each new version returns what the previous
+  version returns. The previous versions are unchanged and stay available.
+  - `roboflow_core/trackers_bytetrack@v2`, `roboflow_core/trackers_sort@v2`,
+    `roboflow_core/trackers_ocsort@v2` and `roboflow_core/trackers_botsort@v2`
+    match oriented boxes by their upright bounds, as v1 does. Tracked boxes
+    keep their corners, heading and class table and get a tracker id. A frame
+    without tracked boxes now gives empty oriented detections on all three
+    outputs; with the default NumPy data representation v1 returns empty
+    ordinary detections there.
+  - `roboflow_core/stabilize_detections@v3` smooths the four corners of an
+    oriented box and restores a missing box by moving its last known corners.
+    v2 changes only the upright bounds, so its serialized oriented output is
+    its input. A box that turned or changed its proportions between two frames
+    is a parallelogram after smoothing and is returned as a quadrilateral.
+    When the smoothed corners do not form a convex box, the box of the current
+    frame is returned without smoothing.
+  - `roboflow_core/track_class_lock@v2` writes the locked class into an
+    oriented detection and rebuilds the class table (`class_heading`). The
+    detection keeps its own `heading`. A class has a front for all of its
+    detections or for none. A track remembers whether its locked class had a
+    front on the frame that locked it; when that frame does not hold the
+    class, on the last frame that counted a vote for it. When the locked class
+    had a front then and the detection has none, or the reverse, the detection
+    is returned as it came in on that frame, with `class_locked` set to False.
+    The same holds when the class table of the frame says that the locked
+    class has a front and the detection has none, or the reverse. Votes and
+    the lock are not affected.
+  The Workflow JSON of tracked oriented detections states the tracker id in
+  `tracker_id`, as for other detections (see "Changed" below).
+- Add `roboflow_core/detections_consensus@v2`. It also accepts oriented detections (`oriented_object_detection_prediction`), alone or together with ordinary detections. For an image whose sources all hold ordinary detections it returns what v1 returns. Detections Consensus v1 is unchanged. When at least one source of an image holds oriented detections:
+  - Boxes are matched by the overlap of their true footprints: the four corners of an oriented box, the upright box of an ordinary detection. v1 compares upright bounds, so it matches two thin boxes that cross each other. Between an ordinary and an oriented detection, the overlap is that of the upright box and the oriented polygon. A thin, rotated object can stay below the default `iou_threshold` of 0.3 even when the ordinary box is exactly the upright bounds of the oriented box: an oriented box of 200 x 20 px turned by 45 degrees overlaps its upright bounds by about 0.165. Tune `iou_threshold` when ordinary and oriented sources are combined.
+  - The output is oriented detections. Each consensus detection is one of the matched oriented detections, unchanged (corners, front, detection ID), with the confidence aggregated over all matched detections.
+  - `detections_merge_coordinates_aggregation` selects that detection: `max` and `min` take the largest and the smallest polygon area, `average` takes the highest confidence. Coordinates are not averaged.
+  - The class is selected as in v1. When no matched oriented detection has that class, the class of the selected oriented detection is used.
+  - A group of matched detections without an oriented detection is dropped, also when it has `required_votes` votes from ordinary sources. With an oriented source that holds no matching detection (for example an empty one), the result can therefore hold no detections, with `object_present` false and an empty `presence_confidence`, although the ordinary sources agree. This is intended.
+  - Sources of oriented detections must use the same image coordinate system; otherwise the step fails with an input error.
+  - A source of ordinary detections is checked against the oriented sources only by what it states about its image. The crop offset in the parent image is always compared. The size of the parent image, the size of the image, and the crop offset and size in the root image are compared only when no oriented source states a perspective transform (blocks that move pixels, for example Perspective Correction, write one). A field that a source does not state is read as that of a top-level image where this is known, and is not compared otherwise. A difference in a compared field fails with an input error. So not every different offset or size is rejected: with a perspective transform, an ordinary source of another image size passes.
+  - Ordinary detections do not record a flip, resize or perspective warp, so the block cannot tell whether an ordinary source was made on the same warped image as an oriented source or on the original one: run all sources of one consensus step on the same image. v1 has the same limit.
+  - Known limit: ordinary and oriented predictions of the same crop can fail this check after they were written to Workflow JSON and sent back as Workflow inputs. The two kinds of JSON state the crop offset in different ways, so the block reads two different offsets for a crop that does not start at (0, 0), and the step fails with an input error. The same predictions pass when they come straight from the model blocks.
+  - For a group that holds both ordinary and oriented detections, the confidence threshold is applied with a tolerance of 1e-7, so that both data representations decide alike.
+  - With several sources of oriented detections, class IDs follow the sorted class names of those sources, so the ID of a class can differ from its ID in the original predictions. Compare the result with the original predictions by class name, not by class ID.
+  - Two consensus detections that would share a detection ID get new IDs.
+  - A consensus detection keeps the values that blocks added to the selected detection (for example `tracker_id`, `area_px`, and its source detection, written as `parent_id`), as Detections Combine does. A consensus detection whose selected detection has no such value gets none. `nearest_target_distance`, `velocity` and `smoothed_velocity` are kept only when every consensus detection of the image has them.
+  - The `tracker_id` of a consensus detection is the one of the selected oriented detection. When every source has its own tracker, the selected source can change between frames, and the `tracker_id` of the object changes with it. Place the tracking block after Detections Consensus when an object must keep one identity.
+  - With `ENABLE_TENSOR_DATA_REPRESENTATION`, the option `raise_on_class_name_conflict` applies to an image whose sources are all ordinary detections. It is ignored for an image with at least one source of oriented detections.
+  - A source of oriented detections built without the `prediction_type` and `inference_id` data columns is accepted.
+- New versions of ten blocks accept oriented detections (the output of the
+  Oriented Object Detection Model) and work on the rotated box instead of its
+  upright bounds. A box that a perspective correction turned into a
+  quadrilateral is handled as that quadrilateral. For every other kind of
+  prediction a new version gives the same result as the version before it.
+  The earlier versions stay available and unchanged, and the type names
+  without a version (for example `BoundingBoxVisualization`) still select
+  version 1.
+  - `roboflow_core/bounding_box_visualization@v2` draws the outline of the
+    rotated box. The new `front_edge` option (on by default) draws the front
+    edge of every box whose class has a front three times as thick as the
+    outline, in the color of the box. `roundness` does not apply to oriented
+    boxes.
+  - `roboflow_core/color_visualization@v2`, `roboflow_core/blur_visualization@v2`
+    and `roboflow_core/pixelate_visualization@v2` fill, blur and pixelate the
+    inside of the rotated box.
+  - `roboflow_core/background_color_visualization@v2` keeps the rotated box
+    clear and covers the rest.
+  - `roboflow_core/model_comparison_visualization@v2` compares rotated boxes.
+    Each of its two inputs can be oriented or not.
+  - `roboflow_core/corner_visualization@v2` puts its markers on the four
+    corners of the rotated box, along the edges of the box.
+  - `roboflow_core/label_visualization@v3` and
+    `roboflow_core/rich_label_visualization@v2`: the "Dimensions" text shows
+    the center and the two sides of the rotated box, where the versions
+    before showed the size of the upright bounds. The "Area" text is the area
+    of the rotated box and the label is anchored on the rotated box, as in
+    the versions before. `CENTER_OF_MASS` still needs a mask.
+  - `roboflow_core/stability_ai_inpainting@v2` accepts oriented detections
+    in `segmentation_mask` and inpaints the rotated boxes.
+- Add `roboflow_core/size_measurement@v2`, `roboflow_core/mask_area_measurement@v2`,
+  `roboflow_core/distance_measurement@v2` and `roboflow_core/overlap_analysis@v2`.
+  They accept oriented detections (rotated boxes) and measure the rotated box
+  itself. For other detections each block gives the result of its v1. The v1
+  blocks are unchanged: for an oriented detection they still measure its
+  upright bounding box.
+  - Size Measurement v2 measures an oriented box along its own sides. The side
+    closer to horizontal is the width, as for masks. For an oriented reference
+    the larger number of `reference_dimensions` is matched to the longer side
+    of the reference box and the smaller number to the shorter side, so the
+    calibration does not depend on how the reference is turned or on the order
+    of the two numbers. For other references (boxes, masks, polygons) the v1
+    rule holds: the first number belongs to the side closer to horizontal.
+  - Mask Area Measurement v2 reports the area of the rotated box (4,800 px² for
+    a box of 120 × 40 px at any angle) and returns oriented detections. Each
+    detection holds `area_px` and `area_converted`, for later steps and in
+    Workflow JSON, as for other detections.
+    The block returns a copy and leaves its input unchanged, so other steps
+    that read the same prediction do not see the two values (v1 writes them
+    into its input).
+  - Distance Measurement v2 measures an oriented reference object along its
+    own sides, so the calibration does not depend on how the object is turned:
+    `reference_width` belongs to the box's own width and `reference_height`
+    to its other side. The gap between the two objects is measured as before,
+    between their bounding boxes along the selected axis.
+  - Overlap Analysis v2 compares an oriented detection by its four corners. A
+    pair whose bounding boxes overlap while the rotated boxes do not is not
+    reported.
+- New versions of five blocks that rewrite detection geometry accept oriented
+  detections (`oriented_object_detection_prediction`, the output of the
+  Oriented Object Detection Model) and return oriented detections. For every
+  other kind of prediction a new version returns what the version before it
+  returns. The earlier versions are unchanged and stay available; for oriented
+  detections they keep working on the upright bounds.
+  - `roboflow_core/detection_offset@v2` grows an oriented box along its own
+    axes, around its centre and at its angle: `offset_width` is added to the
+    side along the front of the box, `offset_height` to the other side. The
+    amounts follow the rule for upright boxes (`offset // 2` pixels per side,
+    or the percentage of that side in whole pixels). An oriented box is not
+    clipped to the image. As for upright boxes, each grown box gets a new
+    `detection_id`, and its `parent_id` in Workflow JSON is the
+    `detection_id` of the box it grew from.
+  - `roboflow_core/detections_merge@v3` merges oriented detections into the
+    smallest rotated rectangle around them. The merged detection has no front
+    (`heading` is false). The step fails with an input error when `class_name`
+    is a class that has a front in the input.
+  - `roboflow_core/detections_list_rollup@v2` moves oriented detections made on
+    crops into the parent image and returns one oriented prediction. Boxes of
+    one class whose rotated footprints overlap are merged into the smallest
+    rotated rectangle around them; a merged box of a class with a front keeps
+    the front direction of the first box of its group. Its `parent_detection`
+    input also accepts oriented detections.
+  - `roboflow_core/detections_classes_replacement@v2` replaces the class of
+    oriented detections without touching their geometry. Every detection keeps
+    its `heading` flag and the class table of the prediction is rebuilt. The
+    step fails with an input error when one class name would stand for boxes
+    with and without a front. When no detection gets a class, the output is an
+    empty oriented prediction that keeps the image frame.
+  - `roboflow_core/detections_stitch@v2` moves oriented detections of crops
+    into the reference image; the output states the size of the reference
+    image. With `nms`, overlap is the exact overlap of the rotated boxes, per
+    class. The `nmm` strategy fails with an input error for oriented
+    detections. Oriented predictions with and without the `prediction_type`
+    and `inference_id` columns can be stitched together. As in Detections
+    Stitch v1, the output states `tracker_id`, `velocity`, `smoothed_velocity`
+    and `nearest_target_distance` for every detection or for none: when one
+    crop with detections has none, the value is left out of the whole output.
+    So tracked and untracked crops give an untracked output.
+  The type names without a version (`DetectionOffset`,
+  `DetectionsClassesReplacement`, `DetectionsListRollUp`) still select
+  version 1.
+
 ### Changed
 
+- Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
+  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now log a
+  warning when they record an event for oriented detections (which reach their
+  `predictions` input for example through Detections Filter). The recorded
+  event is unchanged: it holds the upright bounds of each oriented box as an
+  ordinary box, and not the oriented shape. The warning is logged once for
+  each recorded event, and not when the sink is disabled or in cooldown, or
+  when the prediction holds no box.
+- Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model
+  Monitoring Inference Aggregator
+  (`roboflow_core/model_monitoring_inference_aggregator@v1`) now accept the
+  `predictions` output of the Oriented Object Detection Model directly. Before,
+  such a Workflow did not compile. Model Monitoring Inference Aggregator takes
+  `model_id` from a step output only, and the Oriented Object Detection Model
+  has no `model_id` output, so the id must come from another step.
+- With `ENABLE_TENSOR_DATA_REPRESENTATION`, Roboflow Dataset Upload v1 and v2
+  now fail with an input error when they would upload oriented detections for
+  an image larger than `max_image_size`. Before, they stored the downscaled
+  image with the oriented boxes in the coordinates of the original image.
+  Raise `max_image_size` to the image size, or set `persist_predictions` to
+  false. Uploads of oriented detections for images within `max_image_size`,
+  and all uploads with the default NumPy data representation, are unchanged:
+  they send the oriented boxes. A registration skipped by `data_percentage`,
+  or by the usage quota when `fire_and_forget` is false, is still skipped.
 - Workflow JSON for oriented detections now holds the values that blocks add
   to a detection, as the JSON for other detections does. Before, an oriented
   detection was written with a fixed set of fields, and these values never
@@ -33,11 +209,11 @@ for contributor and maintainer responsibilities.
   lists them as optional fields. A Workflow input where only some oriented
   detections hold `nearest_target_distance` is refused, as for other
   detections. One where only some hold `velocity` or `smoothed_velocity` is
-  refused as well: state the value for every detection or for none. With
-  `ENABLE_TENSOR_DATA_REPRESENTATION`, the output of Detections Combine v1 or
-  Detections Stitch v1 after Nearest Neighbor Detection Match v1 or Velocity
-  v1 on one input can be such JSON. The response of the Oriented Object
-  Detection Model outside Workflows (HTTP API, SDK) is unchanged.
+  refused as well: state the value for every detection or for none. A
+  Workflow input where only some oriented detections hold `tracker_id` is
+  accepted and read without tracker ids, as for other detections. The
+  response of the Oriented Object Detection Model outside Workflows (HTTP
+  API, SDK) is unchanged.
   Existing workflows get new keys in their JSON where oriented detections pass
   through one of the blocks below. These blocks do not accept the output of the
   Oriented Object Detection Model directly; oriented detections reach them
@@ -62,17 +238,22 @@ for contributor and maintainer responsibilities.
   Oriented detections whose inputs differ in these values still join.
   Detections Combine v1 and Detections Stitch v1 keep the values each
   detection came in with, in both data representations: a detection without a
-  value gets no key. So they accept tracked and untracked oriented detections
-  together, and the detections that came in with a `tracker_id` have the key,
-  as for other detections. Before, that failed: with
-  `ENABLE_TENSOR_DATA_REPRESENTATION` when the output was serialized, with the
-  default NumPy data representation in the step (`All or none of the
-  'tracker_id' fields must be None`). One exception, with the default NumPy
-  data representation: `velocity`, `smoothed_velocity` and
-  `nearest_target_distance` are left out of the output of the two blocks when
-  one of their inputs has none, because a response states them for every
-  detection or for none. Detections Consensus v1 accepts such inputs as well
-  and returns what it returned before: its output never holds these values.
+  value gets no key. Four values are the exception: `tracker_id`, `velocity`,
+  `smoothed_velocity` and `nearest_target_distance`. The output of the two
+  blocks states each of them for every detection or for none. When one input
+  has none, the value is left out of the whole output, in both data
+  representations. So the two blocks accept tracked and untracked oriented
+  detections together, and their output is untracked: no detection has a
+  `tracker_id`. A tracking block after them (for example Time in Zone v2 or
+  Velocity v1) reports `tracker_id not initialized`, as it does for other
+  untracked detections. Before, joining tracked and untracked oriented
+  detections failed: with `ENABLE_TENSOR_DATA_REPRESENTATION` when the output
+  was serialized, with the default NumPy data representation in the step
+  (`All or none of the 'tracker_id' fields must be None`). The JSON of the
+  two blocks is accepted again as a Workflow input of kind
+  `oriented_object_detection_prediction`. Detections Consensus v1 accepts
+  such inputs as well and returns what it returned before: its output never
+  holds these values.
 - A Workflow input of kind `oriented_object_detection_prediction` whose
   detections name different `parent_id` values now keeps the `parent_id` of
   each detection in Workflow JSON. Before, every detection got the `parent_id`
@@ -97,6 +278,14 @@ for contributor and maintainer responsibilities.
   either, so it is read back the same. The schema of the kind lists the field
   as optional.
 
+### Deprecated
+
+- Oriented Box Visualization (`roboflow_core/oriented_box_visualization@v1`)
+  is deprecated. Use `roboflow_core/bounding_box_visualization@v2`, which
+  draws oriented boxes with a color palette and can mark their front edge.
+  The block stays registered and draws what it drew, so existing Workflows
+  keep running.
+
 ### Fixed
 
 - With the default NumPy data representation, selecting an oriented object
@@ -108,12 +297,11 @@ for contributor and maintainer responsibilities.
   (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
   other detections do. A prediction without an inference id (a VLM answer, a
   Workflow input without `inference_id`) gets a new one.
-  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
-  output of the Oriented Object Detection Model directly. The change applies
-  to oriented detections that reach them through a block that passes them on
-  (for example Detections Filter): Custom Metadata no longer answers that it
-  received no inference ids, and Model Monitoring Inference Aggregator reports
-  their model type and inference id.
+  The change applies to oriented detections that reach Custom Metadata and
+  Model Monitoring Inference Aggregator, directly or through a block that
+  passes them on (for example Detections Filter): Custom Metadata no longer
+  answers that it received no inference ids, and Model Monitoring Inference
+  Aggregator reports their model type and inference id.
   Dataset Upload v1 and v2 now send the inference id of an oriented prediction
   when they register the image (URL parameter `inference_id`): the id of the
   prediction, or the new one when it had none, as they do for other
@@ -127,7 +315,10 @@ for contributor and maintainer responsibilities.
   Monitoring Inference Aggregator use the inference id of each oriented
   detection that reaches them, in both data representations: a detection that
   a filter removed adds no inference id, and when no detection is left Custom
-  Metadata sends nothing.
+  Metadata sends nothing. Dataset Upload v1 and v2 register the image with the
+  inference id of the first oriented detection that reaches them, in both
+  data representations; when no detection is left they register it without
+  an inference id.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the
@@ -135,6 +326,36 @@ for contributor and maintainer responsibilities.
   to Detections Stitch v1 or Detections Consensus v1 together with detections
   from a model. The step fails with `All data dictionaries must have the same
   keys to merge`. Add the two columns in that block.
+- Query-language operations now follow the oriented box for oriented
+  detections. This applies to every block that runs query-language operations
+  (Detections Filter, Detections Transformation, Property Definition,
+  Expression, Continue If), with both data representations. Results for other
+  detections are unchanged.
+  - `DetectionsShift`, `DetectionsOffset` and `DetectionsRename` accept
+    oriented detections. Before, each raised `does not support native oriented
+    detections`. Their declared input and output kinds now include
+    `oriented_object_detection_prediction`.
+  - `DetectionsShift` moves the corners of each box; its upright bounds follow.
+  - `DetectionsOffset` grows each box along its own axes, around its centre
+    and at the same angle: `offset_x` is added to its width (the side along
+    its front edge), `offset_y` to its height. Boxes are not clamped to the
+    image. A negative offset that uses up the width or the height of a box
+    fails with an input error.
+  - `DetectionsRename` gives names and class ids by the same rules as for
+    other detections. Each box keeps its `heading` flag. `class_heading` of
+    the prediction (the per-class front table) follows the whole mapping, also
+    for classes without a detection in the image, so the table does not depend
+    on what the image holds. A mapping that gives one name to a class with a
+    front and a class without fails with an input error on every image, also
+    on an image without detections.
+  - The `size` property is the area of the box itself. Before, it was the
+    area of its upright bounds (2.44 times too large for a 120x40 box at 30
+    degrees). This changes results of existing Workflows that read `size` of
+    oriented detections: `DetectionsPropertyExtract`,
+    `ExtractDetectionProperty` (for example a size condition in Detections
+    Filter) and `SortDetections` with mode `size`. Oriented detections that
+    carry no corners keep the area of their bounds (Detections Stitch v1 with
+    non-max merging returns such detections with tensor data representation).
 - With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 keeps the
   image of oriented detections that come from Detection Offset v1 when its
   first input is a Workflow input of kind
