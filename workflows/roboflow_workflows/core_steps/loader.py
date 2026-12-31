@@ -923,6 +923,14 @@ else:
     from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v1_tensor import (
         StabilityAIInpaintingBlockV1,
     )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2 import (
+        StabilityAIInpaintingBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2_tensor import (
+        StabilityAIInpaintingBlockV2,
+    )
 
 from roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting.v1 import (
     StabilityAIOutpaintingBlockV1,
@@ -1507,6 +1515,14 @@ else:
         BackgroundColorVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.background_color.v2 import (
+        BackgroundColorVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.background_color.v2_tensor import (
+        BackgroundColorVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.blur.v1 import (
         BlurVisualizationBlockV1,
     )
@@ -1515,12 +1531,28 @@ else:
         BlurVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.blur.v2 import (
+        BlurVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.blur.v2_tensor import (
+        BlurVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.bounding_box.v1 import (
         BoundingBoxVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.bounding_box.v1_tensor import (
         BoundingBoxVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.bounding_box.v2 import (
+        BoundingBoxVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.bounding_box.v2_tensor import (
+        BoundingBoxVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.circle.v1 import (
@@ -1547,12 +1579,28 @@ else:
         ColorVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.color.v2 import (
+        ColorVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.color.v2_tensor import (
+        ColorVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.corner.v1 import (
         CornerVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.corner.v1_tensor import (
         CornerVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.corner.v2 import (
+        CornerVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.corner.v2_tensor import (
+        CornerVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.crop.v1 import (
@@ -1639,6 +1687,14 @@ else:
     from roboflow_workflows.core_steps.visualizations.label.v2_tensor import (
         LabelVisualizationBlockV2,
     )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.label.v3 import (
+        LabelVisualizationBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.label.v3_tensor import (
+        LabelVisualizationBlockV3,
+    )
 
 from roboflow_workflows.core_steps.visualizations.line_zone.v1 import (
     LineCounterZoneVisualizationBlockV1,
@@ -1661,12 +1717,28 @@ else:
         ModelComparisonVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.model_comparison.v2 import (
+        ModelComparisonVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.model_comparison.v2_tensor import (
+        ModelComparisonVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.pixelate.v1 import (
         PixelateVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.pixelate.v1_tensor import (
         PixelateVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.pixelate.v2 import (
+        PixelateVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.pixelate.v2_tensor import (
+        PixelateVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.polygon.v1 import (
@@ -1699,6 +1771,14 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.visualizations.rich_label.v1_tensor import (
         RichLabelVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.rich_label.v2 import (
+        RichLabelVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.rich_label.v2_tensor import (
+        RichLabelVisualizationBlockV2,
     )
 
 from roboflow_workflows.core_steps.visualizations.action_recognition.v1 import (
@@ -2043,9 +2123,12 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CosineSimilarityBlockV1,
         AnomalyHeatmapVisualizationBlockV1,
         BackgroundColorVisualizationBlockV1,
+        BackgroundColorVisualizationBlockV2,
         BarcodeDetectorBlockV1,
         BlurVisualizationBlockV1,
+        BlurVisualizationBlockV2,
         BoundingBoxVisualizationBlockV1,
+        BoundingBoxVisualizationBlockV2,
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
         DetectionsMergeBlockV2,
@@ -2062,9 +2145,11 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PerceptionEncoderModelBlockV1,
         CogVLMBlockV1,
         ColorVisualizationBlockV1,
+        ColorVisualizationBlockV2,
         ConvertGrayscaleBlockV1,
         ContrastEqualizationBlockV1,
         CornerVisualizationBlockV1,
+        CornerVisualizationBlockV2,
         CropVisualizationBlockV1,
         DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
@@ -2108,13 +2193,16 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         LMMForClassificationBlockV1,
         LabelVisualizationBlockV1,
         LabelVisualizationBlockV2,
+        LabelVisualizationBlockV3,
         RichLabelVisualizationBlockV1,
+        RichLabelVisualizationBlockV2,
         ClassificationLabelVisualizationBlockV1,
         LineCounterBlockV1,
         LineCounterBlockV2,
         LineCounterZoneVisualizationBlockV1,
         MaskVisualizationBlockV1,
         ModelComparisonVisualizationBlockV1,
+        ModelComparisonVisualizationBlockV2,
         MorphologicalTransformationBlockV1,
         OCRModelBlockV1,
         OpenAIBlockV1,
@@ -2130,6 +2218,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
+        PixelateVisualizationBlockV2,
         PixelationCountBlockV1,
         PixelationCountBlockV2,
         PolygonVisualizationBlockV1,
@@ -2157,6 +2246,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SegmentAnything3VideoBlockV1,
         SegPreviewBlockV1,
         StabilityAIInpaintingBlockV1,
+        StabilityAIInpaintingBlockV2,
         StabilityAIImageGenBlockV1,
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
