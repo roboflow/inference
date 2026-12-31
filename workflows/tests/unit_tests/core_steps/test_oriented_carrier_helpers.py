@@ -12,6 +12,7 @@ import math
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, Callable
 
 import numpy as np
 import pytest
@@ -70,11 +71,13 @@ TILTED_BOUNDS = [138.0385, 102.6795, 261.9615, 197.3205]
 
 
 @pytest.fixture(params=["numpy", "tensor"])
-def kind(request) -> str:
+def kind(request: pytest.FixtureRequest) -> str:
     return request.param
 
 
-def build(kind: str, *rows, class_heading: dict = None, inference_id: str = None):
+def build(
+    kind: str, *rows: tuple, class_heading: dict = None, inference_id: str = None
+) -> Any:
     """Build the carrier a model block emits for the given rows.
 
     ``inference_id`` is the id the model response states; ``None`` is a
@@ -116,7 +119,7 @@ def build(kind: str, *rows, class_heading: dict = None, inference_id: str = None
     return native_obb_to_tensor(detections) if kind == "tensor" else detections
 
 
-def with_host_mirror(detections):
+def with_host_mirror(detections: Any) -> Any:
     """Attach the per-box host mirror a tensor block can attach."""
     xyxy = detections.xyxy.detach().cpu().numpy()
     for index, entry in enumerate(detections.bboxes_metadata):
@@ -126,34 +129,34 @@ def with_host_mirror(detections):
     return detections
 
 
-def header(detections) -> dict:
+def header(detections: Any) -> dict:
     if isinstance(detections, sv.Detections):
         return detections.metadata
     return detections.image_metadata
 
 
-def xyxy(detections) -> np.ndarray:
+def xyxy(detections: Any) -> np.ndarray:
     values = detections.xyxy
     if not isinstance(detections, sv.Detections):
         values = values.detach().cpu().numpy()
     return np.asarray(values, dtype=np.float64)
 
 
-def class_ids(detections) -> list:
+def class_ids(detections: Any) -> list:
     values = detections.class_id
     if not isinstance(detections, sv.Detections):
         values = values.detach().cpu().numpy()
     return [int(value) for value in values]
 
 
-def row_values(detections, key: str) -> list:
+def row_values(detections: Any, key: str) -> list:
     """Read one per-row value of every row, from either carrier."""
     if isinstance(detections, sv.Detections):
         return [value for value in detections.data[key]]
     return [entry[key] for entry in detections.bboxes_metadata]
 
 
-def same_value(first, second) -> bool:
+def same_value(first: Any, second: Any) -> bool:
     """Compare two carrier values of any depth, dtypes and types included."""
     if isinstance(first, dict):
         return (
@@ -183,7 +186,7 @@ def same_value(first, second) -> bool:
     return type(first) is type(second) and first == second
 
 
-def assert_same_carrier(first, second) -> None:
+def assert_same_carrier(first: Any, second: Any) -> None:
     """Both carriers hold the same values in every field, host mirror included."""
     assert type(first) is type(second)
     for field in ("xyxy", "confidence", "class_id"):
@@ -196,7 +199,7 @@ def assert_same_carrier(first, second) -> None:
         assert same_value(first.image_metadata, second.image_metadata)
 
 
-def rows(detections) -> list:
+def rows(detections: Any) -> list:
     """Read (class, class id, heading, geometry) of every serialized row."""
     return [
         (
@@ -317,7 +320,7 @@ OPTIONAL_COLUMNS = {
 }
 
 
-def with_optional_values(detections, only_rows=(0, 1)):
+def with_optional_values(detections: Any, only_rows: tuple = (0, 1)) -> Any:
     """Add a tracker id and every optional value where blocks put them.
 
     A NumPy carrier holds them for all rows. A tensor carrier holds them in the
@@ -337,7 +340,7 @@ def with_optional_values(detections, only_rows=(0, 1)):
     return replace(detections, bboxes_metadata=entries)
 
 
-def optional_values(detections) -> list:
+def optional_values(detections: Any) -> list:
     """Read, per row, the optional values a carrier holds, as plain values."""
     plain = lambda value: value.tolist() if hasattr(value, "tolist") else value
     if isinstance(detections, sv.Detections):
@@ -369,7 +372,7 @@ EVERY_OPTIONAL_VALUE = [
 ]
 
 
-def serialized_optional_values(detections) -> list:
+def serialized_optional_values(detections: Any) -> list:
     return [
         {key: row[key] for key in ("tracker_id", *OPTIONAL_COLUMNS) if key in row}
         for row in serialise_native_obb(detections)["predictions"]
@@ -912,40 +915,40 @@ def test_assert_native_invariants_rejects_what_is_not_a_native_carrier() -> None
             assert_native_invariants(value)
 
 
-def break_header_flag(detections) -> None:
+def break_header_flag(detections: Any) -> None:
     header(detections)[oriented.NATIVE_OBB] = 1
 
 
-def break_class_heading(detections) -> None:
+def break_class_heading(detections: Any) -> None:
     del header(detections)["class_heading"]
 
 
-def break_image_dimensions(detections) -> None:
+def break_image_dimensions(detections: Any) -> None:
     del header(detections)["image_dimensions"]
 
 
-def break_bounds(detections) -> None:
+def break_bounds(detections: Any) -> None:
     detections.xyxy = detections.xyxy + 5.0
 
 
-def drop_prediction_type(detections) -> None:
+def drop_prediction_type(detections: Any) -> None:
     # The NumPy carrier states it per row; the tensor carrier in its header.
     stated = getattr(detections, "data", None) or detections.image_metadata
     del stated["prediction_type"]
 
 
-def break_heading(detections) -> None:
+def break_heading(detections: Any) -> None:
     header(detections)["class_heading"]["forklift"] = False
 
 
-def break_corners(detections) -> None:
+def break_corners(detections: Any) -> None:
     if isinstance(detections, sv.Detections):
         del detections.data[CORNERS]
     else:
         del detections.bboxes_metadata[0][CORNERS]
 
 
-def collapse_a_box(detections) -> None:
+def collapse_a_box(detections: Any) -> None:
     flat = grow_obb(native_corners(detections), -500, 0)
     if isinstance(detections, sv.Detections):
         detections.data[CORNERS] = flat
@@ -970,7 +973,7 @@ def collapse_a_box(detections) -> None:
     ],
 )
 def test_assert_native_invariants_names_the_broken_rule(
-    kind: str, damage, message: str
+    kind: str, damage: Callable[[Any], None], message: str
 ) -> None:
     detections = build(kind, FORKLIFT, PALLET)
 

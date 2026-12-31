@@ -16,6 +16,7 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_detection_labels,
     compute_adaptive_rich_font_size,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.core_steps.visualizations.rich_label.v1 import TYPE
 from roboflow_workflows.core_steps.visualizations.rich_label.v1 import (
     RichLabelManifest as _NumpyRichLabelManifest,
@@ -110,6 +111,8 @@ class RichLabelVisualizationBlockV1(_NumpyRichLabelVisualizationBlockV1):
         border_radius: Optional[int],
         max_line_length: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)

@@ -267,6 +267,17 @@ def wrap_errors_async(function: callable) -> callable:
     return decorate
 
 
+def _sam3_embedding_payload(
+    inference_input: Union[ImagesReference, List[ImagesReference]],
+    image_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    if image_id is None:
+        return None
+    if isinstance(inference_input, list) and len(inference_input) > 1:
+        raise InvalidParameterError("Only a single image can use an explicit image_id.")
+    return {"image_id": image_id}
+
+
 class InferenceHTTPClient:
     """HTTP client for making inference requests to Roboflow's API.
 
@@ -1942,6 +1953,10 @@ class InferenceHTTPClient:
 
         This method estimates depth maps from images using models like Depth Anything.
 
+        The server accepts one image per request regardless of `max_batch_size`.
+        Lists still use `max_concurrent_requests` to limit parallel requests.
+        Results are returned in input order.
+
         Args:
             inference_input (Union[ImagesReference, List[ImagesReference]]): Input image(s)
                 for depth estimation. Can be file paths, URLs, base64 strings, numpy arrays,
@@ -1997,6 +2012,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return decode_depth_estimation_result(result)
 
@@ -2009,6 +2025,10 @@ class InferenceHTTPClient:
         depth_map_format: str = "json",
     ) -> Union[dict, List[dict]]:
         """Run depth estimation on input image(s) asynchronously.
+
+        The server accepts one image per request regardless of `max_batch_size`.
+        Lists still use `max_concurrent_requests` to limit parallel requests.
+        Results are returned in input order.
 
         Args:
             inference_input (Union[ImagesReference, List[ImagesReference]]): Input image(s)
@@ -2054,6 +2074,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint=endpoint,
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return decode_depth_estimation_result(result)
 
@@ -2106,6 +2127,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam2/segment_image",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return result
 
@@ -2147,6 +2169,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam2/segment_image",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
         return result
 
@@ -2342,6 +2365,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/concept_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2379,6 +2403,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/concept_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors
@@ -2414,6 +2439,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/visual_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2445,6 +2471,7 @@ class InferenceHTTPClient:
             inference_input=inference_input,
             endpoint="/sam3/visual_segment",
             extra_payload=extra_payload,
+            single_image_per_request=True,
         )
 
     @wrap_errors
@@ -2457,18 +2484,17 @@ class InferenceHTTPClient:
 
         Args:
             inference_input: Input image(s) to embed.
-            image_id: Optional cache ID for embeddings. Defaults to None.
+            image_id: Cache ID for a single image. Omit for multiple images
+                so the server can cache each embedding separately.
 
         Returns:
             Embedding results with image_id and processing time.
         """
-        extra_payload = {}
-        if image_id is not None:
-            extra_payload["image_id"] = image_id
         return self._post_images(
             inference_input=inference_input,
             endpoint="/sam3/embed_image",
-            extra_payload=extra_payload if extra_payload else None,
+            extra_payload=_sam3_embedding_payload(inference_input, image_id),
+            single_image_per_request=True,
         )
 
     @wrap_errors_async
@@ -2481,18 +2507,17 @@ class InferenceHTTPClient:
 
         Args:
             inference_input: Input image(s) to embed.
-            image_id: Optional cache ID for embeddings. Defaults to None.
+            image_id: Cache ID for a single image. Omit for multiple images
+                so the server can cache each embedding separately.
 
         Returns:
             Embedding results with image_id and processing time.
         """
-        extra_payload = {}
-        if image_id is not None:
-            extra_payload["image_id"] = image_id
         return await self._post_images_async(
             inference_input=inference_input,
             endpoint="/sam3/embed_image",
-            extra_payload=extra_payload if extra_payload else None,
+            extra_payload=_sam3_embedding_payload(inference_input, image_id),
+            single_image_per_request=True,
         )
 
     @deprecated(
@@ -3391,6 +3416,8 @@ class InferenceHTTPClient:
         endpoint: str,
         model_id: Optional[str] = None,
         extra_payload: Optional[Dict[str, Any]] = None,
+        *,
+        single_image_per_request: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = load_static_inference_input(
             inference_input=inference_input,
@@ -3410,7 +3437,11 @@ class InferenceHTTPClient:
             # double-append them onto the final request.
             parameters=None,
             payload=payload,
-            max_batch_size=self.__inference_configuration.max_batch_size,
+            max_batch_size=(
+                1
+                if single_image_per_request
+                else self.__inference_configuration.max_batch_size
+            ),
             image_placement=ImagePlacement.JSON,
         )
         responses = execute_requests_packages(
@@ -3427,6 +3458,8 @@ class InferenceHTTPClient:
         endpoint: str,
         model_id: Optional[str] = None,
         extra_payload: Optional[Dict[str, Any]] = None,
+        *,
+        single_image_per_request: bool = False,
     ) -> Union[dict, List[dict]]:
         encoded_inference_inputs = await load_static_inference_input_async(
             inference_input=inference_input,
@@ -3446,7 +3479,11 @@ class InferenceHTTPClient:
             # double-append them onto the final request.
             parameters=None,
             payload=payload,
-            max_batch_size=self.__inference_configuration.max_batch_size,
+            max_batch_size=(
+                1
+                if single_image_per_request
+                else self.__inference_configuration.max_batch_size
+            ),
             image_placement=ImagePlacement.JSON,
         )
         responses = await execute_requests_packages_async(
