@@ -63,6 +63,7 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     REQUIRES_GPU_FOR_LOCAL_EXECUTION,
     hosted_endpoint_disabled_by_flag,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import (
     API_BASE_URL,
     CORE_MODEL_SAM3_ENABLED,
@@ -446,14 +447,15 @@ class SegmentAnything3InteractiveBlockV1(WorkflowBlock):
             groups = self._build_prompt_groups(
                 boxes_for_image=boxes_for_image, points=points
             )
-            if single_image.is_tensor_materialised():
+            color_image = ensure_color_image(single_image)
+            if color_image.is_tensor_materialised():
                 # SAM3Torch normalises CHW/HWC itself and expects RGB channel
                 # order - the tensor representation is already RGB.
-                model_image = single_image.tensor_image
+                model_image = color_image.tensor_image
             else:
                 # The numpy representation is BGR; flip to the RGB that the
                 # legacy `load_image_rgb` preprocessing produced.
-                model_image = np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
+                model_image = np.ascontiguousarray(color_image.numpy_image[:, :, ::-1])
             raw_masks, confidences, class_ids, class_names, detection_ids = (
                 [],
                 [],

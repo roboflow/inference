@@ -16,6 +16,13 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- SAM2 Video Tracker, SAM3 Video Tracker and Action Recognition Model now accept a
+  grayscale image, such as the output of Convert Grayscale: their model receives three
+  equal channels. With `ENABLE_TENSOR_DATA_REPRESENTATION=True`, so do SAM 3 and SAM 3
+  Interactive. Action Recognition Model still refuses a one-channel image tensor.
+
 ### Added
 
 - New versions of the tracking blocks accept oriented detections

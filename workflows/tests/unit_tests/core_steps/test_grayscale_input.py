@@ -5,23 +5,31 @@ Transformation v1. Each block runs in a workflow, so these tests cover the numpy
 with `ENABLE_TENSOR_DATA_REPRESENTATION=False` and their tensor siblings with `True`.
 """
 
-from typing import Any
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any, List
+from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
 import pytest
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.errors import StepExecutionError
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     ImageParentMetadata,
+    VideoMetadata,
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
     sv_detections_to_native,
 )
+
+from inference_models import AutoModel, VideoSampling
 
 pytestmark = pytest.mark.usefixtures("bundled_fonts")
 
@@ -116,6 +124,28 @@ HW_BLOCKS = {
 }
 BLOCKS = {**DRAWING_BLOCKS, **OTHER_BLOCKS, **HW_BLOCKS}
 
+# model block -> its parameters
+CLASS_NAMES = {"class_names": ["thing"]}
+POINTS = {"points": [{"x": 50, "y": 50, "positive": True}]}
+VIDEO_TRACKERS = {
+    "segment_anything_2_video@v1": {"boxes": "$inputs.predictions"},
+    "sam3_video@v1": CLASS_NAMES,
+    "sam3_video@v1 visual": {**POINTS, "tracking_mode": "visual"},
+}
+# The numpy versions of these leave the loading of the image to the models provider.
+SAM3_BLOCKS = {
+    "sam3@v1": CLASS_NAMES,
+    "sam3@v2": CLASS_NAMES,
+    "sam3@v3": CLASS_NAMES,
+    "sam3_interactive@v1": POINTS,
+}
+ACTION_RECOGNITION = {"model_id": "some/1", "stride_seconds": 1}
+ACTION_RECOGNITION_BLOCKS = {
+    "roboflow_action_recognition_model@v1": ACTION_RECOGNITION,
+    "roboflow_action_recognition_model@v2": ACTION_RECOGNITION,
+}
+MODEL_BLOCKS = {**VIDEO_TRACKERS, **SAM3_BLOCKS, **ACTION_RECOGNITION_BLOCKS}
+
 
 @pytest.mark.parametrize("pixels, as_tensor", GRAY_INPUTS)
 @pytest.mark.parametrize("block", [*DRAWING_BLOCKS, *OTHER_BLOCKS])
@@ -163,6 +193,47 @@ def test_trailing_channel_axis_does_not_change_the_result(block: str) -> None:
     # then
     expected = _run(block, GRAY)
     np.testing.assert_array_equal(np.squeeze(result), expected)
+
+
+@pytest.mark.parametrize("pixels, as_tensor", GRAY_INPUTS)
+@pytest.mark.parametrize(
+    "block",
+    [
+        *VIDEO_TRACKERS,
+        *[pytest.param(block, marks=requires_tensor_mode) for block in SAM3_BLOCKS],
+    ],
+)
+def test_segmentation_model_receives_a_gray_image_as_rgb(
+    block: str, pixels: np.ndarray, as_tensor: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # when
+    model = _run_with_fake_model(
+        block, pixels, as_tensor=as_tensor, monkeypatch=monkeypatch
+    )
+
+    # then - with three equal channels, RGB and BGR are the same
+    np.testing.assert_array_equal(model.frames, [BGR, BGR])
+
+
+@pytest.mark.parametrize("pixels", [GRAY, GRAY[:, :, None]], ids=["HW", "HW1"])
+@pytest.mark.parametrize("block", ACTION_RECOGNITION_BLOCKS)
+def test_action_recognition_model_receives_a_gray_image_as_rgb(
+    block: str, pixels: np.ndarray, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # when
+    model = _run_with_fake_model(block, pixels, monkeypatch=monkeypatch)
+
+    # then
+    np.testing.assert_array_equal(model.frames, [BGR, BGR])
+
+
+@requires_tensor_mode
+@pytest.mark.parametrize("block", ACTION_RECOGNITION_BLOCKS)
+def test_action_recognition_refuses_a_gray_tensor(
+    block: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(StepExecutionError, match="expects a CHW RGB frame tensor"):
+        _run_with_fake_model(block, GRAY, as_tensor=True, monkeypatch=monkeypatch)
 
 
 @pytest.mark.parametrize("pixels, as_tensor", GRAY_INPUTS)
@@ -246,6 +317,122 @@ def _run(
     if hasattr(result, "xyxy"):
         return torch.as_tensor(result.xyxy).cpu().numpy()
     return result
+
+
+class _FakeModel:
+    """Stand-in for the model of each block: keeps its input frames, finds nothing."""
+
+    class_names = ["thing"]
+    video_sampling = VideoSampling(window_seconds=2, sample_fps=1, min_frames=1)
+    supports_confidence = False
+    supports_observed_duration = False
+
+    def __init__(self) -> None:
+        self.frames: List[np.ndarray] = []
+        self._tracks_concepts = False
+
+    def prompt(self, image: Any, text: Any = None, **_: Any) -> Any:
+        self._tracks_concepts = text is not None
+
+        return self.track(image)
+
+    def track(self, image: Any, **_: Any) -> Any:
+        self._keep([image])
+        masks = np.zeros((0, *GRAY.shape), dtype=bool)
+        object_ids = np.zeros(0, dtype=np.int64)
+        if not self._tracks_concepts:
+            return masks, object_ids, {}
+
+        return SimpleNamespace(
+            masks=masks,
+            object_ids=object_ids,
+            scores=np.zeros(0, dtype=np.float32),
+            boxes=np.zeros((0, 4), dtype=np.float32),
+            prompt_to_object_ids={},
+            state_dict={},
+        )
+
+    def segment(self, model_id: str, images: List[Any], **kwargs: Any) -> List[Any]:
+        self._keep(images)
+        if "prompts" in kwargs:
+            return [[]]
+
+        return [
+            SimpleNamespace(masks=torch.zeros(0, *GRAY.shape), scores=torch.zeros(0))
+        ]
+
+    def infer(self, frames: List[Any], **_: Any) -> List[Any]:
+        self._keep(frames)
+
+        return []
+
+    def _keep(self, frames: List[Any]) -> None:
+        for frame in frames:
+            if isinstance(frame, torch.Tensor):
+                frame = frame.permute(1, 2, 0).cpu().numpy()
+            self.frames.append(frame)
+
+
+def _run_with_fake_model(
+    block: str,
+    pixels: np.ndarray,
+    *,
+    as_tensor: bool = False,
+    monkeypatch: pytest.MonkeyPatch,
+) -> _FakeModel:
+    """Run a workflow with only `block` on two video frames and return its model."""
+    step = {
+        "type": f"roboflow_core/{block.split()[0]}",
+        "name": "block",
+        "images": "$inputs.image",
+        **MODEL_BLOCKS[block],
+    }
+    definition = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowImage", "name": "image"},
+            {"type": "WorkflowBatchInput", "name": "predictions"},
+        ],
+        "steps": [step],
+        "outputs": [
+            {"type": "JsonField", "name": "result", "selector": "$steps.block.*"}
+        ],
+    }
+    frames = [
+        WorkflowImageData.copy_and_replace(
+            origin_image_data=_image(pixels, as_tensor=as_tensor),
+            video_metadata=VideoMetadata(
+                video_identifier="video",
+                frame_number=frame_number,
+                frame_timestamp=datetime(2026, 1, 1),
+                fps=1,
+            ),
+        )
+        for frame_number in range(2)
+    ]
+
+    model = _FakeModel()
+    monkeypatch.setattr(AutoModel, "from_pretrained", lambda **_: model)
+    model_manager = MagicMock()
+    model_manager.load_action_recognition_model.return_value = model
+    model_manager.run_tensor_native_inference.side_effect = model.segment
+
+    engine = ExecutionEngine.init(
+        workflow_definition=definition,
+        init_parameters={
+            "workflows_core.model_manager": model_manager,
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+    )
+    try:
+        engine.run(
+            runtime_parameters={"image": frames, "predictions": [_predictions(1)] * 2}
+        )
+    finally:
+        engine.close()
+
+    return model
 
 
 def _image(pixels: np.ndarray, *, as_tensor: bool) -> WorkflowImageData:

@@ -106,6 +106,7 @@ from roboflow_workflows.prototypes.platform_client import (
     OFFLINE_PLATFORM_CLIENT,
     RoboflowPlatformClient,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 TrackingMode = Literal["concept", "visual"]
@@ -119,8 +120,10 @@ _EMPTY_BOXES = np.zeros((0, 4), dtype=np.float32)
 
 
 def _frame_for_model(single_image: WorkflowImageData) -> np.ndarray:
-    """Convert a workflow BGR image into an HWC RGB model frame."""
-    return np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
+    """Convert a workflow BGR or gray image into an HWC RGB model frame."""
+    bgr_image = convert_gray_image_to_bgr(single_image.numpy_image)
+
+    return np.ascontiguousarray(bgr_image[:, :, ::-1])
 
 
 LONG_DESCRIPTION = """
