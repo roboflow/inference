@@ -32,6 +32,7 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import drop_single_channel_axis
 
 TYPE: str = "roboflow_core/color_visualization@v2"
 SHORT_DESCRIPTION = "Paint a solid color on detected objects in an image."
@@ -242,12 +243,15 @@ class ColorVisualizationBlockV2(ColorableVisualizationBlock):
             predictions.mask = corners_to_masks(
                 native_corners(predictions), scene.shape[:2]
             )
-            if scene.ndim == 2:
-                # A single-channel image: fill a three-channel view of it and
-                # write the result back, so the output keeps one channel.
-                scene[...] = cv2.cvtColor(
+            # `(H, W, 1)` is a single-channel image too: `plane` shares its pixels.
+            plane = drop_single_channel_axis(scene)
+            if plane.ndim == 2:
+                # A single-channel image: fill a three-channel copy of it and
+                # write the result back, so the output keeps one channel and
+                # the layout of the input, as with other predictions.
+                plane[...] = cv2.cvtColor(
                     oriented_annotator.annotate(
-                        scene=cv2.cvtColor(scene, cv2.COLOR_GRAY2BGR),
+                        scene=cv2.cvtColor(plane, cv2.COLOR_GRAY2BGR),
                         detections=predictions,
                     ),
                     cv2.COLOR_BGR2GRAY,
