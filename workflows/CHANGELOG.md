@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Added
+
+- **FastPlateOCR** (`roboflow_core/fast_plate_ocr@v1`) supports remote step execution for both model sizes. The target server must provide `/ocr/fast-plate-ocr`. The block returns the same output fields as local execution, including the optional region and confidence scores.
+
 ### Fixed
 
 - Blocks that raised an error on a grayscale image, such as the output of Convert

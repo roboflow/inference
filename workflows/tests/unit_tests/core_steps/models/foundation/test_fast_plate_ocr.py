@@ -6,6 +6,7 @@ import torch
 from pydantic import ValidationError
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.core_steps.loader import load_blocks
+from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr import v1
 from roboflow_workflows.core_steps.models.foundation.fast_plate_ocr.v1 import (
     BlockManifest,
     FastPlateOCRBlockV1,
@@ -167,7 +168,7 @@ def test_dependent_resource_follows_model_size(model_size: str, model_id: str) -
     assert manifest.discover_dependent_resources() == [
         roboflow_platform_model(
             model_id=model_id,
-            execution_location=ModelExecutionLocation.LOCAL,
+            execution_location=ModelExecutionLocation.ENVIRONMENT_DEFINED,
         )
     ]
     assert model_id in BlockManifest.get_supported_model_variants()
@@ -405,29 +406,60 @@ def test_run_rejects_read_count_mismatch() -> None:
         _ = _block(model_manager).run(images=images)
 
 
-def test_remote_execution_is_rejected_before_loading_model() -> None:
-    # given
+def test_remote_execution_preserves_order_and_optional_outputs(monkeypatch) -> None:
     model_manager = MagicMock()
-    images = _numpy_crops(["crop-a"])
+    images = _numpy_crops(["crop-a", "crop-b", "crop-c"])
+    monkeypatch.setattr(v1, "WORKFLOWS_REMOTE_API_TARGET", "hosted")
+    monkeypatch.setattr(v1, "WORKFLOWS_REMOTE_API_KEY_TRANSPORT", "header")
+    monkeypatch.setattr(v1, "WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_BATCH_SIZE", 2)
+    reads = [
+        _read(text, region="UK", region_prob=0.98, char_probs=[0.99]) for text in "ABC"
+    ]
+    execute = MagicMock(
+        return_value=[
+            MagicMock(json=lambda: reads[:2]),
+            MagicMock(json=lambda: reads[2:]),
+        ]
+    )
+    monkeypatch.setattr(v1, "execute_requests_packages", execute)
 
-    # when
-    with pytest.raises(NotImplementedError, match="LOCAL"):
-        _ = _block(model_manager, StepExecutionMode.REMOTE).run(images=images)
+    result = _block(model_manager, StepExecutionMode.REMOTE).run(
+        images=images,
+        model_size="s",
+        include_region_confidence=True,
+        include_character_confidences=True,
+        remove_pad_char=False,
+    )
 
-    # then
     model_manager.add_model.assert_not_called()
+    first, last = execute.call_args.kwargs["requests_data"]
+    assert first.url == f"{v1.HOSTED_CORE_MODEL_URL}/ocr/fast-plate-ocr"
+    assert first.headers["Authorization"] == "Bearer my-api-key"
+    assert "api_key" not in first.payload
+    assert first.payload["model_id"] == "fast-plate-ocr/s-v2-global"
+    assert first.payload["return_region"] and first.payload["return_confidence"]
+    assert first.payload["remove_pad_char"] is False
+    assert [first.request_elements, last.request_elements] == [2, 1]
+    assert [r["result"] for r in result] == ["A", "B", "C"]
+    assert [r["parent_id"] for r in result] == ["crop-a", "crop-b", "crop-c"]
+    assert all(r["root_parent_id"] == "frame" and "region" not in r for r in result)
+    assert result[0]["region_confidence"] == 0.98
+    assert result[0]["character_confidences"] == [0.99]
 
 
-def test_remote_restriction_is_declared() -> None:
-    # when
+def test_remote_execution_rejects_missing_reads(monkeypatch) -> None:
+    response = MagicMock()
+    response.json.return_value = []
+    monkeypatch.setattr(
+        v1, "execute_requests_packages", MagicMock(return_value=[response])
+    )
+    with pytest.raises(RuntimeError, match="one read per crop"):
+        _block(MagicMock(), StepExecutionMode.REMOTE).run(images=_numpy_crops(["a"]))
+
+
+def test_remote_execution_is_supported() -> None:
     discovery = _manifest().get_actual_restrictions(
         ignore_environment_restrictions=True
     )
-
-    # then
-    assert [item.code for item in discovery.items] == [
-        "remote_step_execution_not_supported"
-    ]
-    assert [r.code for r in BlockManifest.get_restrictions()] == [
-        "remote_step_execution_not_supported"
-    ]
+    assert discovery.complete and discovery.items == []
+    assert BlockManifest.get_restrictions() == []

@@ -1,16 +1,22 @@
 """FastPlateOCR license plate reader block (`roboflow_core/fast_plate_ocr@v1`).
 
-One file serves both image representations. Each batch goes to the model in the
-representation it already has: CHW RGB tensors when every crop carries one
-(tensor mode), HWC BGR NumPy arrays otherwise. The colour order travels with the
-images, so neither mode converts pixels for the model. The outputs are strings,
-floats and lists, so the NumPy and tensor modes share one output contract.
+Local execution keeps the crops in their original representation. Remote
+execution sends the crops to the same reader over HTTP. Both paths use the
+same output mapping and retain the crop and frame identifiers.
 """
 
 from typing import Any, Dict, List, Literal, Optional, Type
 
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.environment import (
+    HOSTED_CORE_MODEL_URL,
+    LOCAL_INFERENCE_API_URL,
+    WORKFLOWS_REMOTE_API_KEY_TRANSPORT,
+    WORKFLOWS_REMOTE_API_TARGET,
+    WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_BATCH_SIZE,
+    WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
     OutputDefinition,
@@ -29,19 +35,24 @@ from roboflow_workflows.execution_engine.entities.types import (
 from roboflow_workflows.execution_engine.entities.workload import (
     Discovery,
     RuntimeRestriction,
-    Severity,
     WorkOperation,
 )
 from roboflow_workflows.prototypes.block import (
     BlockResult,
     DependentResource,
-    ModelExecutionLocation,
     WorkflowBlock,
     WorkflowBlockManifest,
-    actual_restrictions_of,
     roboflow_platform_model,
 )
 from roboflow_workflows.prototypes.models_provider import ModelsProvider
+
+from inference_sdk.http.client import wrap_errors
+from inference_sdk.http.entities import ApiKeyTransport, InferenceConfiguration
+from inference_sdk.http.utils.executors import RequestMethod, execute_requests_packages
+from inference_sdk.http.utils.request_building import (
+    ImagePlacement,
+    prepare_requests_data,
+)
 
 MODEL_IDS = {
     "xs": "fast-plate-ocr/xs-v2-global",
@@ -52,17 +63,6 @@ PREDICTION_TYPE = "ocr"
 REGION_OUTPUT = "region"
 REGION_CONFIDENCE_OUTPUT = "region_confidence"
 CHARACTER_CONFIDENCES_OUTPUT = "character_confidences"
-
-REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE = (
-    "FastPlateOCR only supports LOCAL workflow step execution. "
-    "Set WORKFLOWS_STEP_EXECUTION_MODE=local to run the reader on the Workflow worker."
-)
-REMOTE_STEP_EXECUTION_NOT_SUPPORTED = RuntimeRestriction(
-    code="remote_step_execution_not_supported",
-    severity=Severity.HARD,
-    note="FastPlateOCR runs on the Workflow worker and does not delegate individual steps over HTTP.",
-    applies_to_step_execution_modes=[StepExecutionMode.REMOTE],
-)
 
 LONG_DESCRIPTION = """
 Read the characters on cropped license plates with FastPlateOCR.
@@ -173,15 +173,6 @@ class BlockManifest(WorkflowBlockManifest):
         return ">=1.3.0,<2.0.0"
 
     @classmethod
-    def get_restrictions(cls) -> List[RuntimeRestriction]:
-        """Return the block's coarse execution restrictions.
-
-        Returns:
-            Restrictions that apply on this host, each with a stable ``code``.
-        """
-        return [REMOTE_STEP_EXECUTION_NOT_SUPPORTED]
-
-    @classmethod
     def get_supported_model_variants(cls) -> Optional[List[str]]:
         """Return the model ids that can satisfy this block.
 
@@ -191,12 +182,7 @@ class BlockManifest(WorkflowBlockManifest):
         return list(MODEL_IDS.values())
 
     def discover_dependent_resources(self) -> Optional[List[DependentResource]]:
-        return [
-            roboflow_platform_model(
-                model_id=MODEL_IDS[self.model_size],
-                execution_location=ModelExecutionLocation.LOCAL,
-            )
-        ]
+        return [roboflow_platform_model(model_id=MODEL_IDS[self.model_size])]
 
     def discover_work_operations(self) -> List[WorkOperation]:
         return [WorkOperation.MODEL_INFERENCE]
@@ -204,23 +190,9 @@ class BlockManifest(WorkflowBlockManifest):
     def get_actual_restrictions(
         self, *, ignore_environment_restrictions: bool = False
     ) -> Discovery[RuntimeRestriction]:
-        """Declare that REMOTE step execution is not supported.
-
-        Args:
-            ignore_environment_restrictions: If True, return the declaration
-                with its conditions intact. If False, evaluate configuration
-                predicates against this host.
-
-        Returns:
-            The step's restrictions.
-        """
-        restrictions = actual_restrictions_of(
-            declared=[REMOTE_STEP_EXECUTION_NOT_SUPPORTED],
-            node_id=f"$steps.{getattr(self, 'name', '')}",
-            ignore_environment_restrictions=ignore_environment_restrictions,
+        return Discovery[RuntimeRestriction](
+            items=[], complete=True, unknown_reasons=[]
         )
-
-        return restrictions
 
 
 class FastPlateOCRBlockV1(WorkflowBlock):
@@ -251,74 +223,26 @@ class FastPlateOCRBlockV1(WorkflowBlock):
         include_character_confidences: bool = False,
         remove_pad_char: bool = True,
     ) -> BlockResult:
-        if self._step_execution_mode is StepExecutionMode.REMOTE:
-            raise NotImplementedError(REMOTE_EXECUTION_NOT_SUPPORTED_MESSAGE)
-        if self._step_execution_mode is not StepExecutionMode.LOCAL:
+        if len(images) == 0:
+            return []
+
+        # The model reports region_prob only when both flags are set.
+        model_id = MODEL_IDS[model_size]
+        options = dict(
+            return_region=include_region or include_region_confidence,
+            return_confidence=include_character_confidences
+            or include_region_confidence,
+            remove_pad_char=remove_pad_char,
+        )
+        if self._step_execution_mode is StepExecutionMode.LOCAL:
+            reads = self.run_locally(images, model_id, **options)
+        elif self._step_execution_mode is StepExecutionMode.REMOTE:
+            reads = self.run_remotely(images, model_id, **options)
+        else:
             raise ValueError(
                 f"Unknown step execution mode: {self._step_execution_mode}"
             )
 
-        return self.run_locally(
-            images=images,
-            model_size=model_size,
-            include_region=include_region,
-            include_region_confidence=include_region_confidence,
-            include_character_confidences=include_character_confidences,
-            remove_pad_char=remove_pad_char,
-        )
-
-    def run_locally(
-        self,
-        images: Batch[WorkflowImageData],
-        *,
-        model_size: str,
-        include_region: bool,
-        include_region_confidence: bool,
-        include_character_confidences: bool,
-        remove_pad_char: bool,
-    ) -> BlockResult:
-        """Read every crop of the batch in one model call.
-
-        Args:
-            images: Plate crops, in batch order.
-            model_size: Key of ``MODEL_IDS`` selecting the model.
-            include_region: Whether to output the predicted region.
-            include_region_confidence: Whether to output the region probability.
-            include_character_confidences: Whether to output per-slot confidences.
-            remove_pad_char: Whether to strip padding characters from the text.
-
-        Returns:
-            One output dict per crop, in batch order.
-
-        Raises:
-            RuntimeError: If the model does not return one read per crop.
-        """
-        if len(images) == 0:
-            return []
-
-        model_id = MODEL_IDS[model_size]
-        self._model_manager.add_model(model_id=model_id, api_key=self._api_key)
-
-        if all(image.is_tensor_materialised() for image in images):
-            model_images = [image.tensor_image for image in images]
-            input_color_format = "rgb"
-        else:
-            model_images = [image.numpy_image for image in images]
-            input_color_format = "bgr"
-        # The model reports `region_prob` only when it is asked for both the
-        # region and confidences; `char_probs` then comes back too and is
-        # dropped unless character confidences were requested.
-        reads = self._model_manager.run_fast_plate_ocr(
-            model_id=model_id,
-            images=model_images,
-            input_color_format=input_color_format,
-            api_key=self._api_key,
-            return_region=include_region or include_region_confidence,
-            return_confidence=(
-                include_character_confidences or include_region_confidence
-            ),
-            remove_pad_char=remove_pad_char,
-        )
         if len(reads) != len(images):
             raise RuntimeError(
                 f"FastPlateOCR returned {len(reads)} reads for {len(images)} images."
@@ -336,6 +260,70 @@ class FastPlateOCRBlockV1(WorkflowBlock):
         ]
 
         return results
+
+    def run_locally(
+        self, images: Batch[WorkflowImageData], model_id: str, **options: bool
+    ) -> List[dict]:
+        self._model_manager.add_model(model_id=model_id, api_key=self._api_key)
+        if all(image.is_tensor_materialised() for image in images):
+            model_images = [image.tensor_image for image in images]
+            input_color_format = "rgb"
+        else:
+            model_images = [image.numpy_image for image in images]
+            input_color_format = "bgr"
+        return self._model_manager.run_fast_plate_ocr(
+            model_id=model_id,
+            images=model_images,
+            input_color_format=input_color_format,
+            api_key=self._api_key,
+            **options,
+        )
+
+    @wrap_errors
+    def run_remotely(
+        self, images: Batch[WorkflowImageData], model_id: str, **options: bool
+    ) -> List[dict]:
+        api_url = (
+            HOSTED_CORE_MODEL_URL
+            if WORKFLOWS_REMOTE_API_TARGET == "hosted"
+            else LOCAL_INFERENCE_API_URL
+        )
+        config = InferenceConfiguration(
+            api_key_transport=WORKFLOWS_REMOTE_API_KEY_TRANSPORT
+        )
+        payload = {**config.to_source_parameters(), "model_id": model_id, **options}
+        headers = {}
+        if config.api_key_transport is not ApiKeyTransport.HEADER:
+            payload["api_key"] = self._api_key
+        if config.api_key_transport is not ApiKeyTransport.LEGACY and self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        requests_data = prepare_requests_data(
+            url=f"{api_url.rstrip('/')}/ocr/fast-plate-ocr",
+            encoded_inference_inputs=[(image.base64_image, None) for image in images],
+            headers=headers,
+            parameters={
+                **config.to_source_parameters(include_origin=True),
+                **(config.to_billing_query_parameters() or {}),
+            },
+            payload=payload,
+            max_batch_size=WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_BATCH_SIZE,
+            image_placement=ImagePlacement.JSON,
+        )
+        responses = execute_requests_packages(
+            requests_data=requests_data,
+            request_method=RequestMethod.POST,
+            max_concurrent_requests=WORKFLOWS_REMOTE_EXECUTION_MAX_STEP_CONCURRENT_REQUESTS,
+        )
+        reads = []
+        for batch, response in zip(requests_data, responses):
+            batch_reads = response.json()
+            if (
+                not isinstance(batch_reads, list)
+                or len(batch_reads) != batch.request_elements
+            ):
+                raise RuntimeError("FastPlateOCR expected one read per crop.")
+            reads.extend(batch_reads)
+        return reads
 
 
 def _base_outputs() -> List[OutputDefinition]:

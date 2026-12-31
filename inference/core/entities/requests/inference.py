@@ -104,6 +104,16 @@ class CVInferenceRequest(InferenceRequest):
     )
 
 
+class FastPlateOCRInferenceRequest(BaseRequest):
+    """Read one plate per crop with a global FastPlateOCR model."""
+
+    model_id: Literal["fast-plate-ocr/xs-v2-global", "fast-plate-ocr/s-v2-global"]
+    image: Union[List[InferenceRequestImage], InferenceRequestImage]
+    return_region: bool = False
+    return_confidence: bool = False
+    remove_pad_char: bool = True
+
+
 class DepthEstimationRequest(InferenceRequest):
     """Request for depth estimation.
 
