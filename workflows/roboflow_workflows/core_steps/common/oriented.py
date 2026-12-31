@@ -110,6 +110,11 @@ def _plain(value: Any) -> Any:
 # none: a NumPy column of vectors cannot hold "no value" for one row, so the
 # blocks that read it (Property Definition, Detections Filter) would take the
 # row as having one.
+# A carrier states `tracker_id` in every row or in none as well, as ordinary
+# detections do: the tracking blocks only check whether a carrier has tracker
+# ids. `native_obb_from_inference` does not refuse a response that states
+# `tracker_id` in some rows only. It reads such a response without tracker
+# ids, as the reader of ordinary detections does.
 # Not written, as before:
 # * `points`, `polygon`, `rect`/`width`/`height`/`angle` and `keypoints`: they
 #   describe a mask or keypoints, which oriented detections do not have;
@@ -441,8 +446,10 @@ def native_obb_from_inference(response):
         if len(set(parent_ids)) > 1:
             result.data[SOURCE_DETECTION_ID_KEY] = np.asarray(parent_ids, dtype=str)
     tracker_ids = [row.get(TRACKER_ID_KEY) for row in rows]
-    if any(value is not None for value in tracker_ids):
-        result.tracker_id = _optional_column(tracker_ids)
+    # Tracker ids are kept only when every row states one (see
+    # `_OPTIONAL_ROW_FIELDS`).
+    if rows and all(value is not None for value in tracker_ids):
+        result.tracker_id = np.asarray(tracker_ids)
     stated = [NEAREST_TARGET_DISTANCE_KEY in row for row in rows]
     if any(stated) and not all(stated):
         raise ValueError(
@@ -765,7 +772,8 @@ def _native_obb_to_sv(detections):
 
         entries = [{**stated, **e} for e in detections.bboxes_metadata or []]
         # Device host mirrors are derived caches, not SV detection columns.
-        # Tracker ids go where `sv.Detections` holds them.
+        # Tracker ids go where `sv.Detections` holds them, and only when every
+        # row has one: `sv.Detections` states them for every row or for none.
         keys = set().union(*(e.keys() for e in entries))
         keys = keys.difference(HOST_MIRROR_KEYS, (TRACKER_ID_KEY,))
         tracker_ids = [e.get(TRACKER_ID_KEY) for e in entries]
@@ -774,8 +782,8 @@ def _native_obb_to_sv(detections):
             confidence=detections.confidence.detach().cpu().numpy(),
             class_id=detections.class_id.detach().cpu().numpy(),
             tracker_id=(
-                _optional_column(tracker_ids)
-                if any(value is not None for value in tracker_ids)
+                np.asarray(tracker_ids)
+                if entries and all(value is not None for value in tracker_ids)
                 else None
             ),
             data={
@@ -847,9 +855,13 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
     the carriers right before ``sv.Detections.merge``. It makes the columns
     equal:
 
-    * the tracker id and every optional value that a row may lack are kept. A
-      carrier without the column gets one that holds ``None`` in every row,
-      the form such a column has after ``native_obb_from_inference``;
+    * every optional value that a row may lack is kept. A carrier without the
+      column gets one that holds ``None`` in every row, the form such a column
+      has after ``native_obb_from_inference``;
+    * tracker ids are stated for every row or for none. When one carrier has
+      no tracker ids, they are removed from the others. No carrier gets
+      ``None`` as a tracker id: the tracking blocks only check whether
+      ``tracker_id`` is set, and would take ``None`` for one track;
     * ``velocity``, ``smoothed_velocity`` and ``nearest_target_distance`` are
       stated in every row or in none. When one carrier lacks such a column, it
       is removed from the others. No value is made up for a row;
@@ -916,8 +928,8 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
                 if key in kept and key not in data:
                     data[key] = np.full(len(carrier), None, dtype=object)
             changes["data"] = data
-        if any(tracked) and not has_tracker_ids:
-            changes["tracker_id"] = np.full(len(carrier), None, dtype=object)
+        if has_tracker_ids and not all(tracked):
+            changes["tracker_id"] = None
         if mark and not has_mark:
             changes["metadata"] = {
                 **carrier.metadata,
@@ -927,6 +939,36 @@ def align_native_obb_optional_values(carriers: Sequence[Any]) -> Sequence[Any]:
             result[index] = replace(carrier, **changes)
 
     return result
+
+
+def drop_native_obb_values_stated_in_some_rows(entries: List[dict]) -> None:
+    """Remove from tensor rows the values that only some of them state.
+
+    The rows of a tensor carrier are separate dicts, so joined rows can state
+    ``tracker_id``, ``velocity``, ``smoothed_velocity`` or
+    ``nearest_target_distance`` in some rows only. Workflow JSON and a NumPy
+    carrier state each of these values in every row or in none (see
+    ``_OPTIONAL_ROW_FIELDS``). Call this function on the joined rows of
+    oriented detections: the result holds what
+    ``align_native_obb_optional_values`` leaves in NumPy carriers.
+
+    A row states a value when it has the key and the value is not ``None``.
+    The ``None`` of ``nearest_target_distance`` means "no target" and counts
+    as stated.
+
+    Args:
+        entries: The per-row dicts of the joined detections. They are changed
+            in place, so pass copies of the input rows.
+    """
+    for key in (TRACKER_ID_KEY,) + _EVERY_ROW_OR_NONE_KEYS:
+        stated = [
+            key in entry
+            and (entry[key] is not None or key == NEAREST_TARGET_DISTANCE_KEY)
+            for entry in entries
+        ]
+        if any(stated) and not all(stated):
+            for entry in entries:
+                entry.pop(key, None)
 
 
 def _move_native_obb_perspective_transform_to_root(
@@ -1218,9 +1260,11 @@ def native_obb_to_sv(detections: Any) -> sv.Detections:
 
     Tracker ids of a tensor carrier (the per-row ``tracker_id`` entry) become
     ``tracker_id`` of the result, where ``sv.Detections`` holds them, and not
-    a data column. When only some rows of a tensor carrier have a tracker id
-    or another optional value (``_OPTIONAL_ROW_FIELDS``), the other rows hold
-    ``None`` (in every cell, for ``velocity`` and ``smoothed_velocity``).
+    a data column. When only some rows of a tensor carrier have a tracker id,
+    the result has no tracker ids: ``sv.Detections`` states them for every
+    row or for none. When only some rows have another optional value
+    (``_OPTIONAL_ROW_FIELDS``), the other rows hold ``None`` (in every cell,
+    for ``velocity`` and ``smoothed_velocity``).
     ``native_obb_to_tensor`` gives such a row no entry again, except
     for ``nearest_target_distance``, whose ``None`` is a value ("no target").
 
@@ -1426,20 +1470,39 @@ def _native_rows(
 
 
 def relabel_native(
-    detections: Any, new_names: Iterable[str], *, new_class_ids: Optional[Any] = None
+    detections: Any,
+    new_names: Iterable[str],
+    *,
+    new_class_ids: Optional[Any] = None,
+    class_map: Optional[Dict[str, str]] = None,
 ) -> Any:
     """Return a copy with new class names, keeping each row's heading.
 
     A row keeps its own ``heading`` flag: the box still has, or still lacks, a
-    front. The header ``class_heading`` table is rebuilt in three steps:
+    front. The header ``class_heading`` table is rebuilt in one of two ways.
+
+    Without ``class_map`` the caller gives new names per row only, and the
+    table follows the rows, in three steps:
 
     1. keep the entries of classes that no row was renamed away from;
     2. drop the entries of classes that at least one row was renamed away from;
     3. add ``new name -> heading`` for every row.
 
-    Step 3 raises when a row disagrees with a kept entry or with another row, so
-    one class name never stands for both headed and unheaded boxes. A swap of two
-    names is therefore allowed.
+    With ``class_map`` (old class name -> new class name) the caller renames
+    whole classes, and the table follows the map, in two steps:
+
+    1. rename every entry of the table through the map, in one pass, whether or
+       not a row holds that class; a class that the map does not list keeps its
+       name;
+    2. add ``new name -> heading`` for every row.
+
+    The last step of either way raises when a row disagrees with an entry or
+    with another row. With ``class_map``, step 1 raises when two classes with
+    different flags get one name. So one class name never stands for both
+    headed and unheaded boxes, and a swap of two names is allowed. With
+    ``class_map`` the table and the error do not depend on which classes have
+    rows: the same table and the same map give the same result for every image,
+    also for one without rows.
 
     Class ids are kept unless ``new_class_ids`` is given. The helper writes what
     it is given and does not check that one class id stands for one class name:
@@ -1454,7 +1517,9 @@ def relabel_native(
     * the header ``class_names`` map of a tensor carrier (one name per class
       id). The entries of ids that no row holds any more are removed, and every
       id that rows hold gets the new name of the first such row, as Detections
-      Combine does. Other entries are kept.
+      Combine does. Other entries are kept, except that with ``class_map`` an
+      entry whose class the map renames is removed: no row holds its id, so
+      the id of the new name is not known.
 
     When class ids change in tensor mode, the per-box host mirror is dropped and
     the new ``class_id`` tensor keeps the dtype and the device of the old one.
@@ -1467,13 +1532,18 @@ def relabel_native(
         new_names: One class name per row, in row order.
         new_class_ids: Optional whole-number class id per row; a sequence, an
             array or a tensor.
+        class_map: Optional map of old class names to new class names. Give it
+            when ``new_names`` come from such a map, so that the
+            ``class_heading`` table follows the whole map and not only the
+            classes that have rows.
 
     Returns:
         A new carrier of the same type.
 
     Raises:
-        RuntimeInputError: If the new names give one class two different
-            ``heading`` values.
+        RuntimeInputError: If the new names, or ``class_map`` applied to the
+            ``class_heading`` table, give one class two different ``heading``
+            values.
         ValueError: If the lengths do not match the rows, or if the carrier
             lacks class names, headings or the ``class_heading`` table.
     """
@@ -1491,13 +1561,22 @@ def relabel_native(
             raise ValueError(f"Expected {count} class ids; got {len(class_ids)}.")
     if not isinstance(header.get("class_heading"), dict):
         raise ValueError("Native OBB frozen class_heading metadata is required")
-    renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
-    class_heading = {
-        name: bool(value)
-        for name, value in header["class_heading"].items()
-        if name not in renamed_away
-    }
-    for name, heading in zip(new_names, headings):
+    class_heading: Dict[str, bool] = {}
+    assigned: List[Tuple[str, Any]] = []
+    if class_map is None:
+        renamed_away = {old for old, new in zip(old_names, new_names) if old != new}
+        class_heading = {
+            name: bool(value)
+            for name, value in header["class_heading"].items()
+            if name not in renamed_away
+        }
+    else:
+        # Every entry moves in one pass: a swap and a chain do not collide.
+        assigned = [
+            (str(class_map.get(name, name)), value)
+            for name, value in header["class_heading"].items()
+        ]
+    for name, heading in [*assigned, *zip(new_names, headings)]:
         if class_heading.setdefault(name, bool(heading)) != bool(heading):
             raise RuntimeInputError(
                 public_message=f"Cannot assign class '{name}' to oriented detections "
@@ -1512,6 +1591,7 @@ def relabel_native(
         class_id: name
         for class_id, name in (header.get("class_names") or {}).items()
         if class_id not in vacated
+        and (class_map is None or class_map.get(name, name) == name)
     }
     class_names.update(zip(reversed(class_ids), reversed(new_names)))
 
