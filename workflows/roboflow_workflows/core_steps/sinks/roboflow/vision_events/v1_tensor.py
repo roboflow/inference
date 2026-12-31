@@ -20,6 +20,7 @@ from pydantic import (
     field_validator,
 )
 from roboflow_workflows.core_steps.common.keypoints import real_keypoints_count
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.serializers import mask_to_polygon
 from roboflow_workflows.core_steps.common.tensor_native import (
     KeyPointPrediction,
@@ -106,6 +107,12 @@ from inference_models.models.base.instance_segmentation import InstanceDetection
 from inference_models.models.base.object_detection import Detections
 
 logger = logging.getLogger(__name__)
+
+ORIENTED_DETECTIONS_WARNING = (
+    "`roboflow_core/roboflow_vision_events@v1` received oriented detections. "
+    "The event does not record the oriented shape of the boxes: it records only "
+    "their upright bounds."
+)
 
 # Tensor-native prediction union the block accepts. Detection predictions arrive
 # as `inference_models` dataclasses (or the keypoint `(KeyPoints, Detections)`
@@ -871,6 +878,8 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 **clip_task_parameters,
             )
 
+        if is_native_obb(predictions) and len(predictions) > 0:
+            logger.warning(ORIENTED_DETECTIONS_WARNING)
         self._last_event_fired = datetime.now()
 
         if fire_and_forget and self._background_tasks:

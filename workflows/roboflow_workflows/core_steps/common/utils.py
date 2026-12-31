@@ -256,17 +256,19 @@ def convert_inference_detections_batch_to_sv_detections(
         Detection carriers with identities and image dimensions.
 
     Raises:
-        ValueError: If a response requires the dedicated native OBB kind and block.
+        RuntimeInputError: If a response requires the dedicated native OBB kind
+            and block.
     """
     batch_of_detections: List[sv.Detections] = []
     for p in predictions:
         width, height = p[image_key][WIDTH_KEY], p[image_key][HEIGHT_KEY]
         raw_predictions = filter_out_invalid_polygons(predictions=p[predictions_key])
         if p.get("task_type") == "oriented-object-detection":
-            raise ValueError(
-                "Native oriented detections require the "
+            raise RuntimeInputError(
+                public_message="Native oriented detections require the "
                 "oriented_object_detection_prediction kind and the "
-                "Oriented Object Detection model block."
+                "Oriented Object Detection model block.",
+                context="workflow_execution | step_execution",
             )
 
         detections = _detections_from_inference({**p, "predictions": raw_predictions})
