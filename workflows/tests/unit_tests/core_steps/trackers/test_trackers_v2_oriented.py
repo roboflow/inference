@@ -10,10 +10,7 @@ from copy import deepcopy
 import numpy as np
 import pytest
 from roboflow_workflows.core_steps import loader
-from roboflow_workflows.core_steps.common.oriented import (
-    is_native_obb,
-    native_corners,
-)
+from roboflow_workflows.core_steps.common.oriented import is_native_obb, native_corners
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants

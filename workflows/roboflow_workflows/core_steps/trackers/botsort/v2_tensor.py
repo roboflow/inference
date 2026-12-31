@@ -37,8 +37,8 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlockManifest,
     actual_restrictions_of,
 )
-from trackers import BoTSORTTracker
 from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
+from trackers import BoTSORTTracker
 
 logger = get_logger(__name__)
 

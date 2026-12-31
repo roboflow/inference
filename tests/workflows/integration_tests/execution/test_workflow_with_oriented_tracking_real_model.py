@@ -253,17 +253,14 @@ def _assert_box(row: dict, obb: List[float], label: str) -> None:
 
 
 def _assert_same_box(row: dict, other: dict, label: str) -> None:
-    assert row["obb"][:4] == pytest.approx(
-        other["obb"][:4], abs=PASS_THROUGH_PX
-    ), label
+    assert row["obb"][:4] == pytest.approx(other["obb"][:4], abs=PASS_THROUGH_PX), label
     assert abs(_wrapped(row["obb"][4] - other["obb"][4])) < PASS_THROUGH_RAD, label
 
 
 def _assert_model_row(row: dict, label: str) -> None:
     """Check the row against EXPECTED, within the reference tolerances."""
     expected = {
-        name: (heading, confidence, obb)
-        for name, heading, confidence, obb in EXPECTED
+        name: (heading, confidence, obb) for name, heading, confidence, obb in EXPECTED
     }
     assert row["class"] in expected, f"{label}: unexpected class {row['class']!r}"
     heading, confidence, obb = expected[row["class"]]
@@ -361,9 +358,9 @@ def test_oriented_tracking_blocks_on_a_still_image(
             low = seen.min(axis=0) - PASS_THROUGH_PX
             high = seen.max(axis=0) + PASS_THROUGH_PX
             center = np.asarray(row["obb"][:2])
-            assert np.all((low <= center) & (center <= high)), (
-                f"{label}: center {center} outside the tracked centers {seen}"
-            )
+            assert np.all(
+                (low <= center) & (center <= high)
+            ), f"{label}: center {center} outside the tracked centers {seen}"
         # Track Class Lock v2 keeps the stabilized rows and locks each track on
         # the class the model gives it on every frame.
         assert set(serialised["lock"]) == set(serialised["stabilizer"])
