@@ -12,6 +12,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     native_obb_to_sv,
     serialise_native_obb,
 )
+from roboflow_workflows.errors import RuntimeInputError
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (
     COS_30,
@@ -28,12 +29,14 @@ from tests.unit_tests.core_steps._oriented_geometry_writers import (
     box,
     carrier,
     checked,
+    crop_of,
     fixed_uuids,
     input_kinds,
     numbers,
     oriented,
     output_kinds,
     quadrilateral,
+    reference_image,
     response,
     run_workflow,
     serialized_boxes,
@@ -549,6 +552,250 @@ def test_workflow_json_without_frame_parent_id_is_read_as_before() -> None:
     assert _frame_and_sources(replayed) == ("forklift-0", ["forklift-0", "pallet-1"])
     assert _parent_ids(serialise_native_obb(replayed)) == ["forklift-0", "pallet-1"]
     assert_native_invariants(replayed)
+
+
+# Finding R23: Detections Combine v1 gets a prediction without rows first and
+# the grown boxes second. A Workflow input without rows names no image, so the
+# combined header named none. In tensor mode the next reader then took the
+# source detection of the first grown box for the image, and the Workflow JSON
+# had no `frame_parent_id`. Node A fixed Detections Combine v1 (tensor);
+# Detection Offset v2 needed no change. These tests use its real output.
+
+CONSENSUS_V1 = block_module("fusion.detections_consensus.v1")
+# Predictions without rows: a Workflow input names no image, a model output
+# names the image it ran on.
+WITHOUT_ROWS = {
+    "input without rows": lambda: deserialize_native_obb("predictions", response([])),
+    "model output without rows": lambda: oriented(),
+}
+EMPTY_PREDICTIONS = pytest.mark.parametrize("empty", sorted(WITHOUT_ROWS))
+EMPTY_FIRST_AND_LAST = pytest.mark.parametrize(
+    "empty_first", [True, False], ids=["empty first", "empty last"]
+)
+
+
+@ONE_AND_TWO_DETECTIONS
+@EMPTY_PREDICTIONS
+@EMPTY_FIRST_AND_LAST
+def test_detections_combine_v1_keeps_the_image_of_grown_boxes_next_to_a_prediction_without_rows(
+    rows, empty, empty_first
+) -> None:
+    # given
+    source_ids = [row["detection_id"] for row in rows]
+    result = _run(oriented(*rows))
+    without_rows = WITHOUT_ROWS[empty]()
+
+    # when
+    inputs = (without_rows, result) if empty_first else (result, without_rows)
+    combined = checked(
+        COMBINE_V1.DetectionsCombineBlockV1().run(*inputs)["predictions"]
+    )
+
+    # then: the grown boxes stay boxes of their image, each with its source
+    assert _frame_and_sources(combined) == ("image", source_ids)
+    np.testing.assert_allclose(
+        serialized_boxes(combined), serialized_boxes(result), atol=1e-9
+    )
+    # and the Workflow JSON states both, and gives them back
+    payload = _through_json(serialise_native_obb(combined))
+    assert payload["frame_parent_id"] == "image"
+    assert _parent_ids(payload) == source_ids
+    replayed = deserialize_native_obb("predictions", payload)
+    assert_native_invariants(replayed)
+    assert _frame_and_sources(replayed) == ("image", source_ids)
+    saved_again = _through_json(serialise_native_obb(replayed))
+    assert saved_again["frame_parent_id"] == "image"
+    assert _parent_ids(saved_again) == source_ids
+    np.testing.assert_allclose(
+        serialized_boxes(replayed), serialized_boxes(result), atol=1e-9
+    )
+    # and Detections Consensus v1 reads one image from the combined boxes and
+    # from the detections they grew from, directly and after the replay
+    for grown in (combined, replayed):
+        assert (
+            CONSENSUS_V1.get_parent_id_of_detections_from_sources(
+                [grown, oriented(*rows)]
+            )
+            == "image"
+        )
+
+
+@EMPTY_PREDICTIONS
+@EMPTY_FIRST_AND_LAST
+def test_detections_combine_v1_joins_two_predictions_without_rows(
+    empty, empty_first
+) -> None:
+    # given: Detection Offset v2 got no box to grow
+    result = _run(oriented())
+    without_rows = WITHOUT_ROWS[empty]()
+
+    # when
+    inputs = (without_rows, result) if empty_first else (result, without_rows)
+    combined = checked(
+        COMBINE_V1.DetectionsCombineBlockV1().run(*inputs)["predictions"]
+    )
+
+    # then: an oriented prediction without rows, also after Workflow JSON
+    payload = _through_json(serialise_native_obb(combined))
+    assert payload["task_type"] == "oriented-object-detection"
+    assert payload["predictions"] == []
+    assert payload["image"] == {"height": HEIGHT, "width": WIDTH}
+    replayed = deserialize_native_obb("predictions", payload)
+    assert_native_invariants(replayed)
+    assert _through_json(serialise_native_obb(replayed)) == payload
+
+
+@EMPTY_FIRST_AND_LAST
+def test_detections_combine_v1_still_refuses_grown_boxes_next_to_another_image(
+    empty_first,
+) -> None:
+    # given: a prediction without rows that names another image: a 200 x 200 px
+    # crop at (100, 50)
+    result = _run(oriented(TILTED, PALLET))
+    on_crop = oriented(image=crop_of(reference_image(), 100, 50, 200, 200))
+
+    # when / then
+    inputs = (on_crop, result) if empty_first else (result, on_crop)
+    with pytest.raises(RuntimeInputError):
+        COMBINE_V1.DetectionsCombineBlockV1().run(*inputs)
+
+
+def _with_parent_coordinates(payload: dict) -> dict:
+    """State parent coordinates in every row of Workflow JSON.
+
+    Workflow JSON of oriented detections holds no parent coordinates, and
+    Detections Consensus v1 builds its output rows from them. Each row keeps
+    the ``parent_id`` it was saved with.
+    """
+    whole_image = {"offset_x": 0, "offset_y": 0, "width": WIDTH, "height": HEIGHT}
+    lineage = {
+        "parent_origin": whole_image,
+        "root_parent_id": "image",
+        "root_parent_origin": whole_image,
+    }
+    return {
+        **payload,
+        "predictions": [{**lineage, **row} for row in payload["predictions"]],
+    }
+
+
+def _two_inputs(steps: list, outputs: dict) -> dict:
+    return {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowBatchInput", "name": name, "kind": [ORIENTED_KIND]}
+            for name in ("a", "b")
+        ],
+        "steps": steps,
+        "outputs": [
+            {"type": "JsonField", "name": name, "selector": selector}
+            for name, selector in outputs.items()
+        ],
+    }
+
+
+KEEP_ALL = [
+    {
+        "type": "DetectionsFilter",
+        "filter_operation": {
+            "type": "StatementGroup",
+            "statements": [
+                {
+                    "type": "BinaryStatement",
+                    "left_operand": {
+                        "type": "DynamicOperand",
+                        "operations": [
+                            {
+                                "type": "ExtractDetectionProperty",
+                                "property_name": "confidence",
+                            }
+                        ],
+                    },
+                    "comparator": {"type": "(Number) >="},
+                    "right_operand": {"type": "StaticOperand", "value": 0.0},
+                }
+            ],
+        },
+    }
+]
+
+
+@ONE_AND_TWO_DETECTIONS
+@EMPTY_FIRST_AND_LAST
+def test_workflow_keeps_the_image_of_grown_boxes_combined_with_an_input_without_rows(
+    rows, empty_first
+) -> None:
+    # given: input `a` holds the detections of the image named "image", input
+    # `b` holds no detection. Detection Offset v2 grows `a`, and Detections
+    # Combine v1 joins the grown boxes and `b`.
+    source_ids = [row["detection_id"] for row in rows]
+    prediction = _with_parent_coordinates(
+        response([dict(row, parent_id="image") for row in rows])
+    )
+    pair = ["$inputs.b", "$steps.offset.predictions"]
+    one, two = pair if empty_first else pair[::-1]
+    grow_and_combine = _two_inputs(
+        [
+            {
+                "type": "roboflow_core/detection_offset@v2",
+                "name": "offset",
+                "predictions": "$inputs.a",
+                "offset_width": 20,
+                "offset_height": 10,
+            },
+            {
+                "type": "roboflow_core/detections_combine@v1",
+                "name": "combine",
+                "prediction_one": one,
+                "prediction_two": two,
+            },
+        ],
+        {"combined": "$steps.combine.predictions"},
+    )
+    # Detections Consensus v1 takes oriented detections from a step: a
+    # Detections Filter that keeps every row stands in front of each input.
+    vote = _two_inputs(
+        [
+            *(
+                {
+                    "type": "roboflow_core/detections_filter@v1",
+                    "name": f"keep_{name}",
+                    "predictions": f"$inputs.{name}",
+                    "operations": KEEP_ALL,
+                }
+                for name in ("a", "b")
+            ),
+            {
+                "type": "roboflow_core/detections_consensus@v1",
+                "name": "vote",
+                "predictions_batches": [
+                    "$steps.keep_a.predictions",
+                    "$steps.keep_b.predictions",
+                ],
+                "required_votes": 2,
+            },
+        ],
+        {
+            "object_present": "$steps.vote.object_present",
+            "confirmed": "$steps.vote.predictions",
+        },
+    )
+
+    # when
+    (direct,) = run_workflow(grow_and_combine, {"a": [prediction], "b": [response([])]})
+    saved = _through_json(direct["combined"])
+    (replay,) = run_workflow(
+        vote, {"a": [_with_parent_coordinates(saved)], "b": [prediction]}
+    )
+
+    # then: the JSON names the image and the source of every grown box
+    assert saved["frame_parent_id"] == "image"
+    assert _parent_ids(saved) == source_ids
+    # and read back, the grown boxes are confirmed by the detections they
+    # grew from: both are of one image. Before, tensor mode refused them for
+    # the input without rows first: "different parent identifiers".
+    assert replay["object_present"] is True
+    assert len(replay["confirmed"]["predictions"]) == len(rows)
 
 
 # T5: manifest.
