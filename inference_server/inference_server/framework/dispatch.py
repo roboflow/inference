@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -298,6 +299,12 @@ async def _handle_model_inference_request(
         return error_response(
             400, "INVALID_PARAM", "response_style must be 'compact' or 'rich'"
         )
+    if "memory_estimate_selection" in request.query_params:
+        return error_response(
+            400,
+            "INVALID_PARAM",
+            "memory_estimate_selection is configured by the server",
+        )
     if common.model_package_id is not None:
         return error_response(400, "INVALID_PARAM", "model_package_id is not supported")
     if has_capability_marker(common.model_id):
@@ -370,6 +377,12 @@ async def _handle_model_inference_request(
         return Response(status_code=499)
 
     params = input_data.setdefault("params", {})
+    if "memory_estimate_selection" in params:
+        return error_response(
+            400,
+            "INVALID_PARAM",
+            "memory_estimate_selection is configured by the server",
+        )
     for name in _NON_MODEL_PARAMS:
         params.pop(name, None)
     task_default_description = DYNAMIC_MODELS_HANDLERS.get((model_type, task_default))
@@ -385,8 +398,18 @@ async def _handle_model_inference_request(
     _apply_param_defaults(params_spec, input_data["params"])
 
     record_model_load(common.model_id, cold_start=False, load_time_s=0.0)
-    status = await proxy.ensure_loaded(
-        common.model_id, api_key=common.api_key, device=common.device
+    load = proxy.ensure_loaded
+    workload_args = {}
+    if (model_type, action) == ("instance-segmentation", "infer"):
+        load_with_workload = getattr(proxy, "ensure_loaded_for_request", None)
+        if load_with_workload is not None:
+            load = load_with_workload
+            workload_args = {
+                "images": input_data["images"],
+                "params": params,
+            }
+    status = await load(
+        common.model_id, api_key=common.api_key, device=common.device, **workload_args
     )
     if status[0] == "load_timeout":
         return error_response(
@@ -405,6 +428,24 @@ async def _handle_model_inference_request(
             headers=refusal_headers(status[1], refusal=REFUSAL_NO_ROOM),
         )
     if status[0] == "error":
+        # Only the structured coverage result has a public diagnostic. Other load
+        # failures can include backend diagnostics and keep their generic response.
+        if len(status) == 3 and isinstance(status[2], bytes):
+            try:
+                failure = json.loads(status[2])
+            except (ValueError, UnicodeDecodeError):
+                failure = None
+            if (
+                isinstance(failure, dict)
+                and failure.get("status") == "failure"
+                and isinstance(failure.get("error"), dict)
+                and failure["error"].get("code") == "outside_profile_envelope"
+            ):
+                return error_response(
+                    422,
+                    "outside_profile_envelope",
+                    "The requested workload or range is outside published memory coverage",
+                )
         return error_response(500, "LOAD_FAILED", "model load failed")
 
     needs_class_names = needs_loaded_class_names(description.output_serializer)
