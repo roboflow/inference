@@ -7,6 +7,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_colorable import (
     ColorableVisualizationBlock,
     ColorableVisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -165,6 +166,8 @@ class ColorVisualizationBlockV1(ColorableVisualizationBlock):
         color_axis: Optional[str],
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         annotator = self.getAnnotator(
             color_palette,
             palette_size,

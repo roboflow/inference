@@ -11,6 +11,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_colorable import (
     ColorableVisualizationBlock,
     ColorableVisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     INTEGER_KIND,
@@ -208,6 +209,8 @@ class TraceVisualizationBlockV1(ColorableVisualizationBlock):
         trace_length: int,
         thickness: int,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         if predictions.tracker_id is None:
             raise ValueError(
                 "Expected tracked predictions in `roboflow_core/trace_visualization@v1` block."

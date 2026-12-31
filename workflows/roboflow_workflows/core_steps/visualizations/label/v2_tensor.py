@@ -16,6 +16,7 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_detection_labels,
     compute_adaptive_label_text_scale,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.core_steps.visualizations.label.v2 import TYPE
 from roboflow_workflows.core_steps.visualizations.label.v2 import (
     LabelManifestV2 as _NumpyLabelManifestV2,
@@ -107,6 +108,8 @@ class LabelVisualizationBlockV2(_NumpyLabelVisualizationBlockV2):
         text_padding: Optional[int],
         border_radius: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)

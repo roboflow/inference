@@ -11,6 +11,7 @@ from roboflow_workflows.core_steps.common.oriented import (
 from roboflow_workflows.core_steps.common.utils import (
     attach_parents_coordinates_to_batch_of_sv_detections,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import (
     ENABLE_TENSOR_DATA_REPRESENTATION,
     HOSTED_DETECT_URL,
@@ -321,6 +322,8 @@ class NativeOBBVisualizationBlockV1(WorkflowBlock):
             _native_obb_to_sv,
             annotate_native_obb,
         )
+
+        image = ensure_color_image(image)
 
         scene = image.numpy_image.copy()
         annotated = annotate_native_obb(

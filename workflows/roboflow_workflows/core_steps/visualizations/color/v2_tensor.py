@@ -1,6 +1,5 @@
 from typing import Any, List, Literal, Optional, Type, Union
 
-import cv2
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import is_native_obb, native_corners
@@ -17,6 +16,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -40,7 +40,6 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlockManifest,
 )
-from roboflow_workflows.utils.image_encoding import drop_single_channel_axis
 
 TYPE: str = "roboflow_core/color_visualization@v2"
 SHORT_DESCRIPTION = "Paint a solid color on detected objects in an image."
@@ -232,6 +231,8 @@ class ColorVisualizationBlockV2(ColorableVisualizationBlock):
         color_axis: Optional[str],
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # Detected on the native carrier: the supervision view built below has
         # no header.
         if is_native_obb(predictions):
@@ -254,25 +255,10 @@ class ColorVisualizationBlockV2(ColorableVisualizationBlock):
             # The footprint of every box (a rectangle, or a quadrilateral after a
             # perspective correction) becomes its mask.
             sv_predictions.mask = corners_to_masks(corners, scene.shape[:2])
-            # `(H, W, 1)` is a single-channel image too: `plane` shares its pixels.
-            plane = drop_single_channel_axis(scene)
-            if plane.ndim == 2:
-                # A single-channel image: fill a three-channel copy of it and
-                # write the result back, so the output keeps one channel and
-                # the layout of the input, as with other predictions.
-                plane[...] = cv2.cvtColor(
-                    oriented_annotator.annotate(
-                        scene=cv2.cvtColor(plane, cv2.COLOR_GRAY2BGR),
-                        detections=sv_predictions,
-                    ),
-                    cv2.COLOR_BGR2GRAY,
-                )
-                annotated_image = scene
-            else:
-                annotated_image = oriented_annotator.annotate(
-                    scene=scene,
-                    detections=sv_predictions,
-                )
+            annotated_image = oriented_annotator.annotate(
+                scene=scene,
+                detections=sv_predictions,
+            )
             return {
                 OUTPUT_IMAGE_KEY: WorkflowImageData.copy_and_replace(
                     origin_image_data=image, numpy_image=annotated_image

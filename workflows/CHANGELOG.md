@@ -16,6 +16,16 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Changed
+
+- Every version of these visualizations keeps its colors on a grayscale image and
+  returns it in BGR, `(H, W, 3)` instead of `(H, W)`: Bounding Box, Polygon,
+  Circle, Color, Corner, Dot, Ellipse, Triangle, Trace, Label, Classification
+  Label, Keypoint, Reference Path, Polygon Zone, Line Counter, Text Display and
+  Oriented Box. They used only the blue value of each color, so a red box came out
+  black. Threshold with `otsu` or an adaptive type accepts one channel only, so
+  place it before these blocks. Results for color images do not change.
+
 ### Added
 
 - New versions of the tracking blocks accept oriented detections

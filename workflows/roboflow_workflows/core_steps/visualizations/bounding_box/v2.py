@@ -10,6 +10,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_colorable import (
     ColorableVisualizationBlock,
     ColorableVisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -282,6 +283,8 @@ class BoundingBoxVisualizationBlockV2(ColorableVisualizationBlock):
         roundness: Optional[float],
         front_edge: Optional[bool],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         if is_native_obb(predictions):
             oriented_annotator = self.getOrientedAnnotator(
                 color_palette,

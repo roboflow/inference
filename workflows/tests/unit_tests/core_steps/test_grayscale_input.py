@@ -1,4 +1,4 @@
-"""Blocks that need three channels must also accept a gray image.
+"""Blocks that need three channels must accept a gray image and keep their colors on it.
 
 A gray image is `(H, W)`, or `(H, W, 1)` when it comes from Morphological
 Transformation v1. Each block runs in a workflow, so these tests cover the numpy blocks
@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import supervision as sv
 import torch
+from roboflow_workflows.core_steps.common.oriented import native_obb_from_inference
 from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 from roboflow_workflows.execution_engine.core import ExecutionEngine
@@ -20,7 +21,9 @@ from roboflow_workflows.execution_engine.entities.base import (
     WorkflowImageData,
 )
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
+    classification_dict_to_native,
     sv_detections_to_native,
+    sv_detections_to_native_key_point_prediction,
 )
 
 pytestmark = pytest.mark.usefixtures("bundled_fonts")
@@ -29,6 +32,7 @@ NOISE = np.random.default_rng(0).integers(0, 256, (96, 128), dtype=np.uint8)
 GRAY = cv2.normalize(cv2.GaussianBlur(NOISE, (0, 0), 2), None, 0, 255, cv2.NORM_MINMAX)
 BGR = cv2.cvtColor(GRAY, cv2.COLOR_GRAY2BGR)
 PATCH = np.s_[32:64, 40:72]
+POINTS = [[10, 10], [90, 80], [100, 20]]
 
 requires_tensor_mode = pytest.mark.skipif(
     not ENABLE_TENSOR_DATA_REPRESENTATION, reason="requires tensor data representation"
@@ -45,7 +49,16 @@ IMAGE_AND_PREDICTIONS = {**IMAGE, "predictions": "$inputs.predictions"}
 DRAWING_BLOCKS = {
     "background_color_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "background_color_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
+    "bounding_box_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "bounding_box_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
+    "circle_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "color_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "color_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
+    "corner_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "corner_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "crop_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "dot_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "ellipse_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "halo_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "halo_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "heatmap_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
@@ -53,6 +66,9 @@ DRAWING_BLOCKS = {
         "image",
         {**IMAGE_AND_PREDICTIONS, "icon": "$inputs.icon"},
     ),
+    "label_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "label_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
+    "label_visualization@v3": ("image", IMAGE_AND_PREDICTIONS),
     "mask_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "model_comparison_visualization@v1": (
         "image",
@@ -70,22 +86,50 @@ DRAWING_BLOCKS = {
             "predictions_b": "$inputs.predictions",
         },
     ),
+    "polygon_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "polygon_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "rich_label_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "rich_label_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
+    "trace_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "triangle_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
 }
 OTHER_BLOCKS = {
+    "classification_label_visualization@v1": (
+        "image",
+        {**IMAGE, "predictions": "$steps.classification.output"},
+    ),
     "convert_grayscale@v1": ("image", IMAGE),
     "dominant_color@v1": ("rgb_color", IMAGE),
     "dynamic_crop@v1": ("crops", {**IMAGE_AND_PREDICTIONS, "mask_opacity": 0.5}),
     "dynamic_crop@v2": ("crops", {**IMAGE_AND_PREDICTIONS, "mask_opacity": 0.5}),
     "grid_visualization@v1": ("image", {"images": ["$inputs.image"]}),
+    "keypoint_visualization@v1": (
+        "image",
+        {**IMAGE, "predictions": "$inputs.keypoints", "annotator_type": "vertex"},
+    ),
+    "line_counter_visualization@v1": ("image", {**IMAGE, "zone": POINTS[:2]}),
     "morphological_transformation@v1": ("image", IMAGE),
+    "oriented_box_visualization@v1": (
+        "image",
+        {**IMAGE, "predictions": "$inputs.oriented_boxes"},
+    ),
+    "polygon_zone_visualization@v1": ("image", {**IMAGE, "zone": POINTS}),
+    "reference_path_visualization@v1": ("image", {**IMAGE, "reference_path": POINTS}),
     "sift@v1": ("image", IMAGE),
     "sift_comparison@v2": (
         "good_matches_count",
         {"input_1": "$inputs.image", "input_2": "$inputs.image"},
     ),
     "template_matching@v1": ("predictions", {**IMAGE, "template": "$inputs.patch"}),
+    "text_display@v1": (
+        "image",
+        {
+            **IMAGE,
+            "text": "text",
+            "background_color": "#FF0000",
+            "background_opacity": 0.5,
+        },
+    ),
     "trackers_botsort@v1": (
         "tracked_detections",
         {
@@ -112,7 +156,6 @@ HW_BLOCKS = {
     "camera_focus@v2": ("image", IMAGE),
     "pixelate_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "pixelate_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
-    "text_display@v1": ("image", {**IMAGE, "text": "text", "background_opacity": 0.5}),
 }
 BLOCKS = {**DRAWING_BLOCKS, **OTHER_BLOCKS, **HW_BLOCKS}
 
@@ -212,8 +255,20 @@ def _run(
             {"type": "WorkflowImage", "name": "patch"},
             {"type": "WorkflowImage", "name": "icon"},
             {"type": "WorkflowBatchInput", "name": "predictions"},
+            {"type": "WorkflowBatchInput", "name": "keypoints"},
+            {"type": "WorkflowBatchInput", "name": "classification"},
+            {"type": "WorkflowBatchInput", "name": "oriented_boxes"},
         ],
-        "steps": [{"type": f"roboflow_core/{block}", "name": "block", **parameters}],
+        "steps": [
+            {
+                # Classification Label takes predictions only from another step
+                "type": "roboflow_core/property_definition@v1",
+                "name": "classification",
+                "data": "$inputs.classification",
+                "operations": [],
+            },
+            {"type": f"roboflow_core/{block}", "name": "block", **parameters},
+        ],
         "outputs": [
             {
                 "type": "JsonField",
@@ -233,6 +288,9 @@ def _run(
                 "patch": _image(pixels[PATCH], as_tensor=as_tensor),
                 "icon": _image(icon, as_tensor=as_tensor),
                 "predictions": [_predictions(detections_number)],
+                "keypoints": [_keypoints()],
+                "classification": [_classification()],
+                "oriented_boxes": [_oriented_boxes()],
             }
         )
     finally:
@@ -269,6 +327,7 @@ def _predictions(detections_number: int) -> Any:
         mask=mask[None],
         confidence=np.array([0.9], dtype=np.float32),
         class_id=np.array([0]),
+        tracker_id=np.array([1]),
         data={
             "class_name": np.array(["thing"]),
             "detection_id": np.array(["thing-1"]),
@@ -279,3 +338,64 @@ def _predictions(detections_number: int) -> Any:
 
     native_detections = sv_detections_to_native(detections, prefer_rle=False)
     return native_detections
+
+
+def _keypoints() -> Any:
+    """A detection with two keypoints, in the representation of the mode that is on."""
+    detections = sv.Detections(
+        xyxy=np.array([[30, 30, 70, 70]], dtype=np.float32),
+        confidence=np.array([0.9], dtype=np.float32),
+        class_id=np.array([0]),
+        data={
+            "class_name": np.array(["thing"]),
+            "detection_id": np.array(["thing-1"]),
+            "keypoints_xy": np.array([[[40, 40], [60, 60]]], dtype=np.float32),
+            "keypoints_confidence": np.array([[0.9, 0.9]], dtype=np.float32),
+            "keypoints_class_id": np.array([[0, 1]]),
+            "keypoints_class_name": np.array([["head", "tail"]]),
+        },
+    )
+    if not ENABLE_TENSOR_DATA_REPRESENTATION:
+        return detections
+
+    native_keypoints = sv_detections_to_native_key_point_prediction(detections)
+    return native_keypoints
+
+
+def _classification() -> Any:
+    """A single-label prediction, in the representation of the mode that is on."""
+    prediction = {
+        "image": {"width": GRAY.shape[1], "height": GRAY.shape[0]},
+        "predictions": [{"class": "thing", "class_id": 0, "confidence": 0.9}],
+        "top": "thing",
+        "confidence": 0.9,
+    }
+    if not ENABLE_TENSOR_DATA_REPRESENTATION:
+        return prediction
+
+    native_prediction = classification_dict_to_native(
+        prediction, block_name="test", value_name="classification"
+    )
+    return native_prediction
+
+
+def _oriented_boxes() -> Any:
+    """One rotated box with a front edge."""
+    detections = native_obb_from_inference(
+        {
+            "task_type": "oriented-object-detection",
+            "class_heading": {"thing": True},
+            "image": {"width": GRAY.shape[1], "height": GRAY.shape[0]},
+            "predictions": [
+                {
+                    "class": "thing",
+                    "class_id": 0,
+                    "confidence": 0.9,
+                    "heading": True,
+                    "detection_id": "thing-1",
+                    "obb": [60.0, 50.0, 40.0, 20.0, 0.5],
+                }
+            ],
+        }
+    )
+    return detections

@@ -38,7 +38,10 @@ from roboflow_workflows.core_steps.visualizations.common.triton_launch import (
     tl,
     triton,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_KIND,
@@ -1221,6 +1224,8 @@ class LabelVisualizationBlockV1(ColorableVisualizationBlock):
         text_padding: Optional[int],
         border_radius: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)

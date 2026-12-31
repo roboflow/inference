@@ -12,14 +12,12 @@ from roboflow_workflows.core_steps.common.tensor_native import TensorNativePredi
 
 from .oriented_inputs import (
     ALL_KINDS,
-    HEIGHT,
     INSIDE,
     OUTSIDE_IN_BOUNDS,
     QUADRILATERAL_FOOTPRINT,
     TILTED,
     TILTED_FOOTPRINT,
     UPRIGHT_KINDS,
-    WIDTH,
     UntouchedInput,
     assert_image_output,
     assert_siblings_declare_the_same_block,
@@ -179,8 +177,7 @@ def test_color_v2_fills_the_tilted_box_on_a_single_channel_image(
     copy_image: bool,
 ) -> None:
     # A 2-D image, as the Convert Grayscale block returns it.
-    single_channel = grey()[:, :, 0]
-    image = workflow_image(single_channel)
+    image = workflow_image(grey()[:, :, 0].copy())
 
     result = run_block(
         make_block(block_module(CURRENT)),
@@ -192,12 +189,11 @@ def test_color_v2_fills_the_tilted_box_on_a_single_channel_image(
     )
 
     output = pixels_of(result)
-    assert output.shape == (HEIGHT, WIDTH)
-    assert all(value != 100 for value in at(output, INSIDE))
-    assert at(output, OUTSIDE_IN_BOUNDS) == [100] * len(OUTSIDE_IN_BOUNDS)
-    assert count_within((output != single_channel).sum(), TILTED_FOOTPRINT)
-    # Without a copy the block draws into the input image.
-    assert np.array_equal(image.numpy_image, single_channel if copy_image else output)
+    assert at(output, INSIDE) == [RED_BGR] * len(INSIDE)
+    assert at(output, OUTSIDE_IN_BOUNDS) == [GREY_BGR] * len(OUTSIDE_IN_BOUNDS)
+    assert count_within(changed(output, grey()).sum(), TILTED_FOOTPRINT)
+    # The block fills a BGR copy of the image, so it never draws into the input.
+    assert np.array_equal(image.numpy_image, grey()[:, :, 0])
 
 
 def test_color_v2_fills_a_quadrilateral() -> None:

@@ -14,6 +14,7 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     compute_adaptive_label_text_scale,
 )
 from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
     ensure_dense_masks,
     str_to_color,
 )
@@ -250,6 +251,8 @@ class LabelVisualizationBlockV2(ColorableVisualizationBlock):
         text_padding: Optional[int],
         border_radius: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         if len(predictions) == 0:
             return {
                 OUTPUT_IMAGE_KEY: WorkflowImageData.copy_and_replace(

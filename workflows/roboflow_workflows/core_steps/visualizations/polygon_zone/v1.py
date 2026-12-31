@@ -11,7 +11,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     VisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -154,6 +157,8 @@ class PolygonZoneVisualizationBlockV1(VisualizationBlock):
         color: str,
         opacity: float,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         np_image = image.numpy_image
         if copy_image:
             np_image = np_image.copy()

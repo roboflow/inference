@@ -27,7 +27,10 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_oriented_detection_labels,
     compute_adaptive_label_text_scale,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.core_steps.visualizations.label.v1_tensor import (
     LONG_DESCRIPTION as V1_LONG_DESCRIPTION,
 )
@@ -290,6 +293,8 @@ class LabelVisualizationBlockV3(ColorableVisualizationBlock):
         text_padding: Optional[int],
         border_radius: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)
