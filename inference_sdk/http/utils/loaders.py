@@ -9,7 +9,7 @@ import requests
 import supervision as sv
 from PIL import Image
 
-from inference_sdk.http.entities import ImagesReference
+from inference_sdk.http.entities import ImagesReference, ResizeScale
 from inference_sdk.http.errors import EncodingError, InvalidInputFormatError
 from inference_sdk.http.utils.encoding import (
     bytes_to_opencv_image,
@@ -77,7 +77,7 @@ def load_nested_batches_of_inference_input(
     inference_input: Union[list, ImagesReference],
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> Union[Tuple[str, Optional[float]], list]:
+) -> Union[Tuple[str, Optional[ResizeScale]], list]:
     """Load a nested batch of inference input.
 
     Args:
@@ -110,7 +110,7 @@ def load_static_inference_input(
     inference_input: Union[ImagesReference, List[ImagesReference]],
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> List[Tuple[str, Optional[float]]]:
+) -> List[Tuple[str, Optional[ResizeScale]]]:
     """Load a static inference input.
 
     Args:
@@ -161,7 +161,7 @@ async def load_static_inference_input_async(
     inference_input: Union[ImagesReference, List[ImagesReference]],
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> List[Tuple[str, Optional[float]]]:
+) -> List[Tuple[str, Optional[ResizeScale]]]:
     """Load a static inference input asynchronously.
 
     Args:
@@ -212,7 +212,7 @@ def load_image_from_string(
     reference: str,
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> Tuple[str, Optional[float]]:
+) -> Tuple[str, Optional[ResizeScale]]:
     """Load an image from a string.
 
     Args:
@@ -258,7 +258,7 @@ async def load_image_from_string_async(
     reference: str,
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> Tuple[str, Optional[float]]:
+) -> Tuple[str, Optional[ResizeScale]]:
     """Load an image from a string asynchronously.
 
     Args:
@@ -304,7 +304,7 @@ def load_image_from_url(
     url: str,
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> Tuple[str, Optional[float]]:
+) -> Tuple[str, Optional[ResizeScale]]:
     """Load an image from a URL.
 
     Args:
@@ -332,7 +332,7 @@ async def load_image_from_url_async(
     url: str,
     max_height: Optional[int] = None,
     max_width: Optional[int] = None,
-) -> Tuple[str, Optional[float]]:
+) -> Tuple[str, Optional[ResizeScale]]:
     """Load an image from a URL asynchronously.
 
     Args:

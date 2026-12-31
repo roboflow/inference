@@ -4,12 +4,14 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from inference_sdk.http.entities import ResizeScale
+
 
 def resize_opencv_image(
     image: np.ndarray,
     max_height: Optional[int],
     max_width: Optional[int],
-) -> Tuple[np.ndarray, Optional[float]]:
+) -> Tuple[np.ndarray, Optional[ResizeScale]]:
     """Resize an OpenCV image.
 
     Args:
@@ -37,14 +39,21 @@ def resize_opencv_image(
     resized_image = cv2.resize(
         src=image, dsize=None, fx=scaling_ratio, fy=scaling_ratio
     )
-    return resized_image, scaling_ratio
+    # With dsize=None OpenCV samples by fx and fy, even when a side rounds.
+    # Unlike resize_pillow_image, the rounded extent does not set the scale.
+    scale = ResizeScale(
+        ratio=scaling_ratio,
+        original_size=(width, height),
+        axis_scales=(scaling_ratio, scaling_ratio),
+    )
+    return resized_image, scale
 
 
 def resize_pillow_image(
     image: Image.Image,
     max_height: Optional[int],
     max_width: Optional[int],
-) -> Tuple[Image.Image, Optional[float]]:
+) -> Tuple[Image.Image, Optional[ResizeScale]]:
     """Resize a Pillow image while preserving palette colors and alpha.
 
     Args:
@@ -53,7 +62,7 @@ def resize_pillow_image(
         max_width (Optional[int]): The maximum width of the image.
 
     Returns:
-        Tuple[Image.Image, Optional[float]]: The resized image and scaling factor,
+        Tuple[Image.Image, Optional[ResizeScale]]: The resized image and scaling factor,
             or the original image and None when downsizing is unnecessary.
             Resized PA images use RGBA so resampling operates on colors rather
             than palette indices.
@@ -77,7 +86,14 @@ def resize_pillow_image(
 
     resized_image = image.resize(size=(new_width, new_height))
 
-    return resized_image, scaling_ratio
+    # Pillow maps the whole source into the explicit integer size, so rounding
+    # can change either axis scale. Compare resize_opencv_image, which uses fx/fy.
+    scale = ResizeScale(
+        ratio=scaling_ratio,
+        original_size=(width, height),
+        axis_scales=(new_width / width, new_height / height),
+    )
+    return resized_image, scale
 
 
 def determine_scaling_aspect_ratio(

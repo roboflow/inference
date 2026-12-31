@@ -35,6 +35,34 @@ ACTION_RECOGNITION_TASK = "action-recognition"
 DEFAULT_MAX_INPUT_SIZE = 1024
 
 
+class ResizeScale(float):
+    """Keep the numeric loader contract and carry the geometry of this image.
+
+    The rounded output size and nominal ratio cannot identify the source size.
+    RequestData keeps the scale with its image, outside the HTTP payload.
+    Arithmetic and float(scale) return plain floats without the geometry.
+    """
+
+    original_size: Tuple[int, int]
+    axis_scales: Tuple[float, float]
+
+    def __new__(
+        cls,
+        ratio: float,
+        original_size: Tuple[int, int],
+        axis_scales: Tuple[float, float],
+    ) -> "ResizeScale":
+        scale = super().__new__(cls, ratio)
+        scale.original_size = original_size
+        scale.axis_scales = axis_scales
+        return scale
+
+    def __reduce__(
+        self,
+    ) -> Tuple[type, Tuple[float, Tuple[int, int], Tuple[float, float]]]:
+        return type(self), (float(self), self.original_size, self.axis_scales)
+
+
 @dataclass(frozen=True)
 class ServerInfo(DataClassJsonMixin):
     """Dataclass for Information about the inference server.

@@ -1,11 +1,15 @@
 import base64
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from PIL import Image
 from requests import Response
 
-from inference_sdk.http.entities import ModelDescription, VisualisationResponseFormat
+from inference_sdk.http.entities import (
+    ModelDescription,
+    ResizeScale,
+    VisualisationResponseFormat,
+)
 from inference_sdk.http.utils.encoding import (
     bytes_to_opencv_image,
     bytes_to_pillow_image,
@@ -200,6 +204,21 @@ def transform_visualisation_bytes(
     return transcoding_method(visualisation)
 
 
+def _original_dimensions(image: dict, scaling_factor: float) -> Dict[str, int]:
+    if isinstance(scaling_factor, ResizeScale):
+        width, height = scaling_factor.original_size
+    else:
+        width = round(image["width"] / scaling_factor)
+        height = round(image["height"] / scaling_factor)
+    return {"width": width, "height": height}
+
+
+def _axis_scales(scaling_factor: float) -> Tuple[float, float]:
+    if isinstance(scaling_factor, ResizeScale):
+        return scaling_factor.axis_scales
+    return scaling_factor, scaling_factor
+
+
 def adjust_prediction_to_client_scaling_factor(
     prediction: dict,
     scaling_factor: Optional[float],
@@ -208,7 +227,9 @@ def adjust_prediction_to_client_scaling_factor(
 
     Args:
         prediction: The prediction to adjust.
-        scaling_factor: The scaling factor applied to the input image.
+        scaling_factor: The loader's scale, including the source dimensions
+            and resize transform when available. A plain float uses the same
+            factor for both axes and estimates the source dimensions.
 
     Returns:
         Predictions mapped to the client image, or opted-in grid predictions
@@ -223,31 +244,42 @@ def adjust_prediction_to_client_scaling_factor(
         and mask_metadata.get("coordinate_system") == "mask_grid"
         and original_image is not None
     ):
-        prediction["original_image"] = {
-            "width": round(original_image["width"] / scaling_factor),
-            "height": round(original_image["height"] / scaling_factor),
-        }
-        mask_metadata["scale_x"] = (
-            prediction["original_image"]["width"] / mask_metadata["width"]
+        prediction["original_image"] = _original_dimensions(
+            image=original_image, scaling_factor=scaling_factor
         )
-        mask_metadata["scale_y"] = (
-            prediction["original_image"]["height"] / mask_metadata["height"]
-        )
+        # The grid spans the image sent to the server, not the source extent.
+        # Bare floats retain the legacy mapping to rounded source dimensions.
+        if isinstance(scaling_factor, ResizeScale):
+            sx, sy = scaling_factor.axis_scales
+            width = original_image["width"] / sx
+            height = original_image["height"] / sy
+        else:
+            width = prediction["original_image"]["width"]
+            height = prediction["original_image"]["height"]
+        mask_metadata["scale_x"] = width / mask_metadata["width"]
+        mask_metadata["scale_y"] = height / mask_metadata["height"]
         return prediction
 
     if "image" in prediction:
-        prediction["image"] = {
-            "width": round(prediction["image"]["width"] / scaling_factor),
-            "height": round(prediction["image"]["height"] / scaling_factor),
-        }
+        prediction["image"] = _original_dimensions(
+            image=prediction["image"], scaling_factor=scaling_factor
+        )
 
     if predictions_should_not_be_post_processed(prediction=prediction):
         return prediction
     if prediction.get("task_type") == "oriented-object-detection":
+        sx, sy = _axis_scales(scaling_factor)
         for row in prediction["predictions"]:
             if "obb" in row:
-                row["obb"] = [v / scaling_factor for v in row["obb"][:4]] + [
-                    row["obb"][4]
+                cx, cy, width, height, angle = row["obb"]
+                # Side lengths follow the rotated axes, not image x and y.
+                # Keep the nominal scale for them and preserve the angle.
+                row["obb"] = [
+                    cx / sx,
+                    cy / sy,
+                    width / scaling_factor,
+                    height / scaling_factor,
+                    angle,
                 ]
         return prediction
     if "points" in prediction["predictions"][0]:
@@ -357,10 +389,11 @@ def adjust_bbox_coordinates_to_client_scaling_factor(
     Returns:
         The adjusted bbox.
     """
-    bbox["x"] = bbox["x"] / scaling_factor
-    bbox["y"] = bbox["y"] / scaling_factor
-    bbox["width"] = bbox["width"] / scaling_factor
-    bbox["height"] = bbox["height"] / scaling_factor
+    scale_x, scale_y = _axis_scales(scaling_factor)
+    bbox["x"] = bbox["x"] / scale_x
+    bbox["y"] = bbox["y"] / scale_y
+    bbox["width"] = bbox["width"] / scale_x
+    bbox["height"] = bbox["height"] / scale_y
     return bbox
 
 
@@ -378,9 +411,10 @@ def adjust_points_coordinates_to_client_scaling_factor(
         The adjusted list of points.
     """
     result = []
+    scale_x, scale_y = _axis_scales(scaling_factor)
     for point in points:
-        point["x"] = point["x"] / scaling_factor
-        point["y"] = point["y"] / scaling_factor
+        point["x"] = point["x"] / scale_x
+        point["y"] = point["y"] / scale_y
         result.append(point)
     return result
 

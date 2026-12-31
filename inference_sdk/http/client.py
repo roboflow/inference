@@ -10,6 +10,7 @@ from typing import (
     List,
     Literal,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -41,6 +42,7 @@ from inference_sdk.http.entities import (
     InferenceConfiguration,
     ModelDescription,
     RegisteredModels,
+    ResizeScale,
     ServerInfo,
     VideoReference,
 )
@@ -676,7 +678,7 @@ class InferenceHTTPClient:
         self,
         inference_input: Union[ImagesReference, List[ImagesReference]],
         model_id: Optional[str] = None,
-    ) -> List[RequestData]:
+    ) -> List[RequestData[ResizeScale]]:
         model_id_to_be_used = model_id or self.__selected_model
         _ensure_model_is_selected(model_id=model_id_to_be_used)
         _ensure_api_key_provided(api_key=self.__api_key)
@@ -841,7 +843,7 @@ class InferenceHTTPClient:
         self,
         inference_input: Union[ImagesReference, List[ImagesReference]],
         model_id: Optional[str] = None,
-    ) -> List[RequestData]:
+    ) -> List[RequestData[ResizeScale]]:
         self.__ensure_v1_client_mode()
         model_id_to_be_used = model_id or self.__selected_model
         _ensure_model_is_selected(model_id=model_id_to_be_used)
@@ -2984,7 +2986,7 @@ class InferenceHTTPClient:
 
     def _prepare_owlv2_requests(
         self,
-        encoded_inputs: List[Tuple[str, Optional[float]]],
+        encoded_inputs: Sequence[Tuple[str, Optional[float]]],
         model_id: str,
         text_prompts: List[str],
         confidence: Optional[float],
