@@ -448,9 +448,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
         DetectionsConsensusBlockV1,
     )
+    from roboflow_workflows.core_steps.fusion.detections_consensus.v2 import (
+        DetectionsConsensusBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1_tensor import (
         DetectionsConsensusBlockV1,
+    )
+    from roboflow_workflows.core_steps.fusion.detections_consensus.v2_tensor import (
+        DetectionsConsensusBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -2153,6 +2159,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CropVisualizationBlockV1,
         DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
+        DetectionsConsensusBlockV2,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
         DetectionsStitchBlockV2,
