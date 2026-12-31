@@ -25,10 +25,8 @@ its thickness: the smallest distance between two opposite edges. Outside this
 domain the functions promise only what is listed here for zero-area boxes and
 non-finite values; nothing handles precision beyond it.
 
-* ``corners_to_xyxy``, ``obb_side_lengths``, ``obb_anchor_points``,
-  ``translate_obb``: NaN or inf propagate. A slanted line has a bound of
+* ``corners_to_xyxy``, ``obb_side_lengths``, ``translate_obb``: NaN or inf propagate. A slanted line has a bound of
   positive width and height: test for an empty footprint with ``quad_area``.
-* ``obb_angle``: 0.0 when the front edge has zero length; NaN propagates.
 * ``quad_area``: 0.0 for a point or a line; NaN or inf for a non-finite box.
 * ``oriented_iou``: 0.0 for a zero-area, non-finite or self-crossing box, also
   against itself.
@@ -40,24 +38,13 @@ non-finite values; nothing handles precision beyond it.
   ``quad_area`` is exactly 0.0; no points or a non-finite point raise an error.
 """
 
-from typing import Any, Optional, Tuple, Union
+from typing import Any, Optional, Tuple
 
 import cv2
 import numpy as np
 import shapely
 import supervision as sv
 
-_ANCHOR_SIGNS = {
-    sv.Position.CENTER: (0.0, 0.0),
-    sv.Position.CENTER_LEFT: (-1.0, 0.0),
-    sv.Position.CENTER_RIGHT: (1.0, 0.0),
-    sv.Position.TOP_CENTER: (0.0, -1.0),
-    sv.Position.TOP_LEFT: (-1.0, -1.0),
-    sv.Position.TOP_RIGHT: (1.0, -1.0),
-    sv.Position.BOTTOM_LEFT: (-1.0, 1.0),
-    sv.Position.BOTTOM_CENTER: (0.0, 1.0),
-    sv.Position.BOTTOM_RIGHT: (1.0, 1.0),
-}
 # `oriented_iou`: `shapely.intersection` snaps its result to a grid of this many
 # pixels, so edges that coincide to within rounding give the right shared area.
 _INTERSECTION_GRID = 1e-9
@@ -129,26 +116,6 @@ def obb_side_lengths(corners: Any) -> np.ndarray:
     return np.stack((width, height), axis=1)
 
 
-def obb_angle(corners: Any) -> np.ndarray:
-    """Measure the direction of the front axis.
-
-    Args:
-        corners: Boxes of shape ``(N, 4, 2)``.
-
-    Returns:
-        Array ``(N,)`` of angles in radians, in ``(-pi, pi]``: the direction of
-        ``corner0 -> corner1``, measured from the +x axis towards the +y axis
-        (clockwise on screen), as in the native ``obb`` tuple. For a
-        quadrilateral it is the direction of that one edge.
-    """
-    corners = _as_corners(corners)
-    # Adding 0.0 turns -0.0 into +0.0: arctan2(-0.0, -0.0) is -pi, not 0.0.
-    front = corners[:, 1] - corners[:, 0] + 0.0
-    angle = np.arctan2(front[:, 1], front[:, 0])
-    # A y of -1e-14 next to a negative x (a native box at -pi) rounds to -pi.
-    return np.where(angle == -np.pi, np.pi, angle)
-
-
 def quad_area(corners: Any) -> np.ndarray:
     """Compute the area enclosed by each box.
 
@@ -167,49 +134,6 @@ def quad_area(corners: Any) -> np.ndarray:
         first = corners[:, 2] - corners[:, 0]
         second = corners[:, 3] - corners[:, 1]
         return 0.5 * np.abs(first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0])
-
-
-def obb_anchor_points(corners: Any, position: Union[sv.Position, str]) -> np.ndarray:
-    """Locate one anchor on each box, following the rule ``supervision`` uses.
-
-    The results equal ``sv.Detections.get_anchors_coordinates(position)`` for
-    detections that carry these corners in ``data["xyxyxyxy"]``. The rule is
-    image-relative: of the two sides meeting at corner 1, the one with the larger
-    horizontal extent acts as the width (a tie goes to ``corner0 -> corner1``).
-    The width direction is flipped to point right and the height direction to
-    point down, and an anchor is the mean of the corners plus or minus half of
-    each side. So "top left" is the corner that is up and left on screen, never
-    a fixed corner index. For a quadrilateral that is not a parallelogram a
-    corner anchor can fall slightly off the outline.
-
-    Args:
-        corners: Boxes of shape ``(N, 4, 2)``.
-        position: An ``sv.Position`` or its string value.
-
-    Returns:
-        Array ``(N, 2)`` of ``[x, y]`` anchors.
-
-    Raises:
-        ValueError: For ``sv.Position.CENTER_OF_MASS`` (defined on a mask, not
-            on a box) or for an unknown position.
-    """
-    position = sv.Position(position)
-    if position not in _ANCHOR_SIGNS:
-        raise ValueError(
-            f"{position} is not supported for oriented boxes: it is defined on a "
-            "mask, not on box corners."
-        )
-    corners = _as_corners(corners)
-    sign_x, sign_y = _ANCHOR_SIGNS[position]
-    center = corners.mean(axis=1)
-    first = (corners[:, 1] - corners[:, 0]) / 2
-    second = (corners[:, 2] - corners[:, 1]) / 2
-    first_is_width = (np.abs(first[:, 0]) >= np.abs(second[:, 0]))[:, None]
-    width = np.where(first_is_width, first, second)
-    height = np.where(first_is_width, second, first)
-    width = np.where((width[:, 0] < 0)[:, None], -width, width)
-    height = np.where((height[:, 1] < 0)[:, None], -height, height)
-    return center + sign_x * width + sign_y * height
 
 
 def oriented_iou(corners_a: Any, corners_b: Any) -> np.ndarray:
@@ -382,9 +306,8 @@ def grow_obb(corners: Any, dw: Any, dh: Any) -> np.ndarray:
     bit for bit, so ``quad_area`` of the box is exactly 0.0 and
     ``serialise_native_obb`` rejects it, at any angle.
 
-    A non-rectangular quadrilateral is scaled about the mean of its four corners
-    (the point ``obb_anchor_points`` returns for ``CENTER``). For a
-    quadrilateral that is not a parallelogram this is not the area centroid.
+    A non-rectangular quadrilateral is scaled about the mean of its four corners.
+    For a quadrilateral that is not a parallelogram this is not the area centroid.
     Its front axis is the mean of the edges ``corner0 -> corner1`` and
     ``corner3 -> corner2``, its side axis the mean of ``corner0 -> corner3`` and
     ``corner1 -> corner2``; ``W`` and ``H`` are the lengths of these two
