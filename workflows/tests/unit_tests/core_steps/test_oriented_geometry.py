@@ -7,6 +7,7 @@ promise the documented results for zero-area and non-finite boxes.
 
 import math
 import warnings
+from typing import Any, Union
 
 import cv2
 import numpy as np
@@ -633,11 +634,13 @@ def test_oriented_iou_does_not_depend_on_row_order_or_object_identity() -> None:
     assert (np.diag(against_itself)[-5:] == 0.0).all()
 
 
-def test_oriented_iou_never_intersects_pairs_with_separate_bounds(monkeypatch) -> None:
+def test_oriented_iou_never_intersects_pairs_with_separate_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls = []
     intersection = shapely.intersection
 
-    def recording(first, second, **kwargs):
+    def recording(first: Any, second: Any, **kwargs: Any) -> Any:
         calls.append(len(first))
         return intersection(first, second, **kwargs)
 
@@ -742,7 +745,9 @@ def test_masks_work_as_detections_mask_for_the_repo_annotators() -> None:
 
 
 @pytest.mark.parametrize("image_hw", [(0, 10), (10, -1), (10,), (1, 2, 3)])
-def test_masks_reject_an_image_size_that_is_not_two_positive_numbers(image_hw) -> None:
+def test_masks_reject_an_image_size_that_is_not_two_positive_numbers(
+    image_hw: tuple,
+) -> None:
     with pytest.raises(ValueError):
         corners_to_masks(TILTED, image_hw)
 
@@ -911,7 +916,7 @@ def test_min_area_obb_around_two_boxes_in_a_row() -> None:
         ),
     ],
 )
-def test_min_area_obb_corner_order_is_fixed(members, expected) -> None:
+def test_min_area_obb_corner_order_is_fixed(members: list, expected: list) -> None:
     fitted = min_area_obb(np.array(members, dtype=np.float64))
 
     assert fitted.tolist() == expected
@@ -985,7 +990,9 @@ def test_min_area_obb_accepts_points_and_tensors() -> None:
         ([[5.0, 9.0], [5.0, 1.0]], [[5, 1], [5, 9], [5, 9], [5, 1]]),
     ],
 )
-def test_min_area_obb_of_a_point_and_of_collinear_points(points, expected) -> None:
+def test_min_area_obb_of_a_point_and_of_collinear_points(
+    points: list, expected: list
+) -> None:
     fitted = min_area_obb(np.array(points, dtype=np.float64))
 
     assert fitted.tolist() == expected
@@ -995,6 +1002,8 @@ def test_min_area_obb_of_a_point_and_of_collinear_points(points, expected) -> No
 @pytest.mark.parametrize(
     "broken", [np.zeros((3,)), np.zeros((2, 3)), np.zeros((2, 3, 2)), np.float64(1.0)]
 )
-def test_min_area_obb_rejects_wrong_shapes(broken) -> None:
+def test_min_area_obb_rejects_wrong_shapes(
+    broken: Union[np.ndarray, np.float64],
+) -> None:
     with pytest.raises(ValueError, match=r"\(M, 4, 2\) or \(K, 2\)"):
         min_area_obb(broken)

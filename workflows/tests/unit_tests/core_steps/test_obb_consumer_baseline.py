@@ -36,6 +36,7 @@ import math
 import tarfile
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Optional, Tuple, Union
 from unittest import mock
 from uuid import UUID
@@ -123,7 +124,7 @@ def _image(frame: int = 0, pixels: np.ndarray = None) -> WorkflowImageData:
     )
 
 
-def _response(rows, width: int = WIDTH, height: int = HEIGHT) -> dict:
+def _response(rows: list, width: int = WIDTH, height: int = HEIGHT) -> dict:
     return {
         "task_type": "oriented-object-detection",
         "image": {"width": width, "height": height},
@@ -153,11 +154,13 @@ def _response(rows, width: int = WIDTH, height: int = HEIGHT) -> dict:
     }
 
 
-def _carrier(detections: sv.Detections):
+def _carrier(detections: sv.Detections) -> Union[sv.Detections, Detections]:
     return native_obb_to_tensor(detections) if TENSOR else detections
 
 
-def _obb(*rows, frame: int = 0, inference_id: Optional[str] = None):
+def _obb(
+    *rows: tuple, frame: int = 0, inference_id: Optional[str] = None
+) -> Union[sv.Detections, Detections]:
     """Build the carrier the Oriented Object Detection Model block emits.
 
     ``inference_id`` is the id the model response states; ``None`` is a
@@ -172,7 +175,9 @@ def _obb(*rows, frame: int = 0, inference_id: Optional[str] = None):
     return _carrier(detections)
 
 
-def _upright_twin(oriented):
+def _upright_twin(
+    oriented: Union[sv.Detections, Detections],
+) -> Union[sv.Detections, Detections]:
     """Build an ordinary detection whose box is the bounds of the oriented one.
 
     The twin is ordinary in every field: no corners, no heading, no native
@@ -224,7 +229,9 @@ def _upright_twin(oriented):
     )
 
 
-def _with_tracker_ids(detections, tracker_ids):
+def _with_tracker_ids(
+    detections: Union[sv.Detections, Detections], tracker_ids: list
+) -> Union[sv.Detections, Detections]:
     if isinstance(detections, sv.Detections):
         detections = (
             native_obb_to_sv(detections) if is_native_obb(detections) else detections
@@ -240,12 +247,12 @@ def _with_tracker_ids(detections, tracker_ids):
     )
 
 
-def _module(path: str):
+def _module(path: str) -> Any:
     name = f"roboflow_workflows.core_steps.{path}" + ("_tensor" if TENSOR else "")
     return importlib.import_module(name)
 
 
-def _block(module, **init_parameters):
+def _block(module: Any, **init_parameters: Any) -> Any:
     classes = [
         value
         for name, value in vars(module).items()
@@ -258,7 +265,7 @@ def _block(module, **init_parameters):
     return classes[0](**init_parameters)
 
 
-def _run(block, **overrides):
+def _run(block: Any, **overrides: Any) -> Any:
     """Call ``run`` with the manifest defaults for everything not overridden."""
     fields = block.get_manifest().model_fields
     arguments = {}
@@ -274,7 +281,7 @@ def _run(block, **overrides):
     return block.run(**arguments)
 
 
-def _xyxy(detections) -> list:
+def _xyxy(detections: Union[sv.Detections, Detections]) -> list:
     xyxy = detections.xyxy
     if not isinstance(detections, sv.Detections):
         xyxy = xyxy.detach().cpu().numpy()
@@ -293,7 +300,7 @@ def _geometry(serialized: dict) -> list:
     ]
 
 
-def _changed_fields(first, second, path: str = "") -> set:
+def _changed_fields(first: Any, second: Any, path: str = "") -> set:
     """Name the fields in which two serialized payloads differ.
 
     Floats are equal within 1e-6 absolute or 1e-9 relative; everything else,
@@ -325,7 +332,9 @@ def _changed_fields(first, second, path: str = "") -> set:
     return set() if first == second else {path}
 
 
-def _classify(output, source) -> str:
+def _classify(
+    output: Union[sv.Detections, Detections], source: Union[sv.Detections, Detections]
+) -> str:
     """Compare an output carrier with the oriented carrier that went in."""
     if not is_native_obb(output):
         return LOSES_HEADER
@@ -347,13 +356,13 @@ def _classify(output, source) -> str:
     return f"{FIELDS_CHANGED}: {', '.join(sorted(changed))}"
 
 
-def _detection_ids(detections) -> list:
+def _detection_ids(detections: Union[sv.Detections, Detections]) -> list:
     if isinstance(detections, sv.Detections):
         return [str(value) for value in detections.data["detection_id"]]
     return [str(entry["detection_id"]) for entry in detections.bboxes_metadata or []]
 
 
-def _stored(detections, key: str):
+def _stored(detections: Union[sv.Detections, Detections], key: str) -> Optional[list]:
     """Read one per-row text value as it is stored, not as it serializes.
 
     Returns ``None`` when no row holds the key.
@@ -367,21 +376,23 @@ def _stored(detections, key: str):
     return [str(entry[key]) if key in entry else None for entry in entries]
 
 
-def _numbers(values) -> list:
+def _numbers(values: Union[np.ndarray, torch.Tensor]) -> list:
     """Read ``confidence`` or ``class_id`` of either carrier as Python numbers."""
     if hasattr(values, "detach"):
         values = values.detach().cpu().numpy()
     return [round(value, 6) for value in np.asarray(values).tolist()]
 
 
-def _overlaps_of(first, second) -> tuple:
+def _overlaps_of(
+    first: Union[sv.Detections, Detections], second: Union[sv.Detections, Detections]
+) -> tuple:
     """Read (oriented IoU, IoU of the upright bounds) of two one-box carriers."""
     oriented = oriented_iou(native_corners(first), native_corners(second))[0, 0]
     bounds = sv.box_iou_batch(np.array(_xyxy(first)), np.array(_xyxy(second)))[0, 0]
     return float(oriented), float(bounds)
 
 
-def _raises(function) -> str:
+def _raises(function: Callable[[], Any]) -> str:
     try:
         function()
     except Exception as error:  # the type is the observation
@@ -411,7 +422,11 @@ def _detections_consensus() -> dict:
         "forklift",
     )
 
-    def run(prepare, second, iou_threshold):
+    def run(
+        prepare: Callable[..., Union[sv.Detections, Detections]],
+        second: tuple,
+        iou_threshold: float,
+    ) -> Union[sv.Detections, Detections]:
         return _run(
             _block(module),
             predictions_batches=[[prepare(_obb())], [prepare(_obb(second))]],
@@ -447,10 +462,10 @@ def _detections_consensus() -> dict:
 # --------------------------------------------------------------------------
 
 
-def _drawn(path: str, **parameters) -> str:
+def _drawn(path: str, **parameters: Any) -> str:
     module, scene = _module(path), _scene()
 
-    def run(predictions):
+    def run(predictions: Union[sv.Detections, Detections]) -> np.ndarray:
         result = _run(
             _block(module),
             image=_image(pixels=scene),
@@ -465,14 +480,14 @@ def _drawn(path: str, **parameters) -> str:
     return UPRIGHT_BOUNDS if np.array_equal(oriented, upright) else "differs"
 
 
-def _visualization(path: str):
+def _visualization(path: str) -> Callable[[], dict]:
     return lambda: {"image": _drawn(path)}
 
 
 def _model_comparison() -> dict:
     module, scene = _module("visualizations.model_comparison.v1"), _scene()
 
-    def run(prepare):
+    def run(prepare: Callable[..., Union[sv.Detections, Detections]]) -> np.ndarray:
         result = _run(
             _block(module),
             image=_image(pixels=scene),
@@ -487,14 +502,14 @@ def _model_comparison() -> dict:
     return {"image": UPRIGHT_BOUNDS if np.array_equal(oriented, upright) else "differs"}
 
 
-def _label(path: str):
+def _label(path: str) -> Callable[[], dict]:
     def case() -> dict:
         module, texts = _module(path), {}
         build = module.build_detection_labels
         for text in ("Dimensions", "Area"):
             recorded = []
 
-            def spy(*args, **kwargs):
+            def spy(*args: Any, **kwargs: Any) -> Any:
                 labels = build(*args, **kwargs)
                 recorded.append([str(label) for label in labels])
                 return labels
@@ -555,7 +570,7 @@ def _stability_ai_inpainting() -> dict:
 # --------------------------------------------------------------------------
 
 
-def _moving(frame: int):
+def _moving(frame: int) -> Union[sv.Detections, Detections]:
     row = (200.0 + 3 * frame, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f-0", "forklift")
     return _obb(row, frame=frame)
 
@@ -563,12 +578,14 @@ def _moving(frame: int):
 TURN_FRAME, TURN_FRAMES = 4, 8
 
 
-def _thin(frame: int, *, degrees: float, cx: float = 200.0):
+def _thin(
+    frame: int, *, degrees: float, cx: float = 200.0
+) -> Union[sv.Detections, Detections]:
     row = (cx, 150.0, 120.0, 10.0, degrees, 0.9, 0, True, "f-0", "forklift")
     return _obb(row, frame=frame)
 
 
-def _turning(frame: int):
+def _turning(frame: int) -> Union[sv.Detections, Detections]:
     """A thin box that turns by 90 degrees in place at ``TURN_FRAME``.
 
     Its upright bounds stay the same (IoU 1.0). The box before and the box
@@ -578,18 +595,18 @@ def _turning(frame: int):
     return _thin(frame, degrees=45.0 if frame < TURN_FRAME else -45.0)
 
 
-def _jumping(frame: int):
+def _jumping(frame: int) -> Union[sv.Detections, Detections]:
     """The same thin box, moved at ``TURN_FRAME`` to where its bounds do not overlap."""
     return _thin(frame, degrees=45.0, cx=200.0 if frame < TURN_FRAME else 330.0)
 
 
-def _tracker_ids(detections) -> list:
+def _tracker_ids(detections: Union[sv.Detections, Detections]) -> list:
     if isinstance(detections, sv.Detections):
         return [] if detections.tracker_id is None else detections.tracker_id.tolist()
     return [entry["tracker_id"] for entry in detections.bboxes_metadata or []]
 
 
-def _trace(outputs) -> list:
+def _trace(outputs: list) -> list:
     """Read (tracker ids, xyxy) of every frame.
 
     The trackers number their tracks with one counter per process, so ids are
@@ -602,11 +619,13 @@ def _trace(outputs) -> list:
     return frames
 
 
-def _tracker(path: str):
+def _tracker(path: str) -> Callable[[], dict]:
     def case() -> dict:
         module = _module(path)
 
-        def run(prepare, frames):
+        def run(
+            prepare: Callable[[int], Union[sv.Detections, Detections]], frames: int
+        ) -> list:
             block = _block(module)
             return [
                 _run(block, image=_image(frame), detections=prepare(frame))[
@@ -615,7 +634,9 @@ def _tracker(path: str):
                 for frame in range(frames)
             ]
 
-        def twin(scenario):
+        def twin(
+            scenario: Callable[[int], Union[sv.Detections, Detections]],
+        ) -> Callable[[int], Union[sv.Detections, Detections]]:
             return lambda frame: _upright_twin(scenario(frame))
 
         moving, turning = run(_moving, 4), run(_turning, TURN_FRAMES)
@@ -664,12 +685,12 @@ def _tracker(path: str):
 STABILIZED_FRAMES = 4
 
 
-def _moving_fast(frame: int):
+def _moving_fast(frame: int) -> Union[sv.Detections, Detections]:
     row = (200.0 + 10 * frame, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "f", "forklift")
     return _obb(row, frame=frame)
 
 
-def _turning_last(frame: int):
+def _turning_last(frame: int) -> Union[sv.Detections, Detections]:
     """A thin box that stays at +45 degrees and is at -45 degrees in the last frame.
 
     The centre does not move, so its upright bounds are the same on every frame.
@@ -681,7 +702,11 @@ def _turning_last(frame: int):
 def _stabilize_detections() -> dict:
     module = _module("transformations.stabilize_detections.v2")
 
-    def run(scenario, frames, prepare=lambda value: value):
+    def run(
+        scenario: Callable[[int], Union[sv.Detections, Detections]],
+        frames: int,
+        prepare: Callable[..., Union[sv.Detections, Detections]] = lambda value: value,
+    ) -> Union[sv.Detections, Detections]:
         block, result = _block(module), None
         for frame in range(frames):
             result = _run(
@@ -765,7 +790,7 @@ def _size_measurement() -> dict:
     module = _module("classical_cv.size_measurement.v1")
     reference = (90.0, 60.0, 60.0, 30.0, 0.0, 0.8, 1, False, "pallet-1", "pallet")
 
-    def run(prepare):
+    def run(prepare: Callable[..., Union[sv.Detections, Detections]]) -> list:
         return _run(
             _block(module),
             reference_predictions=prepare(_obb(reference)),
@@ -800,7 +825,7 @@ def _mask_area_measurement() -> dict:
 def _distance_measurement() -> dict:
     module = _module("classical_cv.distance_measurement.v1")
 
-    def run(prepare):
+    def run(prepare: Callable[..., Union[sv.Detections, Detections]]) -> dict:
         result = _run(
             _block(module),
             predictions=prepare(_obb(TILTED, SECOND)),
@@ -824,7 +849,7 @@ def _overlap_analysis() -> dict:
     module = _module("fusion.overlap_analysis.v1")
     candidate = (240.0, 110.0, 30.0, 30.0, 0.0, 0.8, 1, False, "pallet-1", "pallet")
 
-    def run(prepare):
+    def run(prepare: Callable[..., Union[sv.Detections, Detections]]) -> list:
         overlaps = _run(
             _block(module),
             reference_predictions=prepare(_obb()),
@@ -850,7 +875,9 @@ def _overlap_analysis() -> dict:
 def _detection_offset() -> dict:
     module = _module("transformations.detection_offset.v1")
 
-    def run(predictions):
+    def run(
+        predictions: Union[sv.Detections, Detections],
+    ) -> Union[sv.Detections, Detections]:
         return _run(
             _block(module), predictions=[predictions], offset_width=20, offset_height=10
         )[0]["predictions"]
@@ -866,7 +893,9 @@ def _detection_offset() -> dict:
 def _detections_merge() -> dict:
     module = _module("transformations.detections_merge.v2")
 
-    def run(predictions):
+    def run(
+        predictions: Union[sv.Detections, Detections],
+    ) -> Union[sv.Detections, Detections]:
         return _run(_block(module), predictions=predictions)["predictions"]
 
     oriented = run(_obb(TILTED, SECOND))
@@ -914,7 +943,7 @@ def _detections_list_rollup() -> dict:
 def _detections_classes_replacement() -> dict:
     module = _module("fusion.detections_classes_replacement.v1")
 
-    def run(classification_predictions):
+    def run(classification_predictions: list) -> Union[sv.Detections, Detections]:
         return _run(
             _block(module),
             object_detection_predictions=_obb(),
@@ -963,7 +992,7 @@ def _detections_stitch() -> dict:
         numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
     )
 
-    def crop_prediction(offset_x, row):
+    def crop_prediction(offset_x: int, row: tuple) -> Union[sv.Detections, Detections]:
         crop = WorkflowImageData.create_crop(
             origin_image_data=reference,
             crop_identifier=f"crop-{offset_x}",
@@ -981,7 +1010,7 @@ def _detections_stitch() -> dict:
     crossing = (50.0, 100.0, 120.0, 40.0, -30.0, 0.8, 0, True, "b", "forklift")
     shifted = (52.0, 100.0, 120.0, 40.0, 30.0, 0.8, 0, True, "b", "forklift")
 
-    def run(strategy, second):
+    def run(strategy: str, second: tuple) -> Union[sv.Detections, Detections]:
         predictions = [
             crop_prediction(
                 100, (100.0, 100.0, 120.0, 40.0, 30.0, 0.9, 0, True, "a", "forklift")
@@ -1053,7 +1082,7 @@ def _detections_stitch() -> dict:
 # --------------------------------------------------------------------------
 
 
-def _dataset_upload(version: str):
+def _dataset_upload(version: str) -> Callable[[], dict]:
     def case() -> dict:
         module = _module(f"sinks.roboflow.dataset_upload.{version}")
         implementation = _module("sinks.roboflow.dataset_upload.v1")
@@ -1220,10 +1249,10 @@ def _vision_events() -> dict:
     return observed
 
 
-def _vision_events_bundle(tmp_path) -> dict:
+def _vision_events_bundle(tmp_path: Path) -> dict:
     module = _module("sinks.roboflow.vision_events_bundle.v1")
 
-    def run(predictions, directory):
+    def run(predictions: Union[sv.Detections, Detections], directory: Path) -> list:
         directory.mkdir()
         block = _block(
             module,
@@ -1487,7 +1516,7 @@ CASES = {
 }
 
 
-def _stated_prediction_types(detections) -> dict:
+def _stated_prediction_types(detections: Union[sv.Detections, Detections]) -> dict:
     """Read every place where a carrier states its prediction type."""
     if isinstance(detections, sv.Detections):
         rows = detections.data.get(PREDICTION_TYPE_KEY)
@@ -1506,7 +1535,7 @@ def _stated_prediction_types(detections) -> dict:
     }
 
 
-def _field_names(detections) -> set:
+def _field_names(detections: Union[sv.Detections, Detections]) -> set:
     """Read every header key and every per-row key of a carrier."""
     if isinstance(detections, sv.Detections):
         return set(detections.metadata) | set(detections.data)
@@ -1517,7 +1546,7 @@ def _field_names(detections) -> set:
 
 
 @pytest.mark.parametrize("rows", [(TILTED,), (TILTED, SECOND)])
-def test_the_tilted_box_fixture(rows) -> None:
+def test_the_tilted_box_fixture(rows: tuple) -> None:
     oriented = _obb(*rows)
     twin = _upright_twin(oriented)
 
@@ -1546,7 +1575,9 @@ def test_the_tilted_box_fixture(rows) -> None:
     }
 
 
-def _with_rewritten_bounds(source, **changes):
+def _with_rewritten_bounds(
+    source: Union[sv.Detections, Detections], **changes: Any
+) -> Union[sv.Detections, Detections]:
     """Copy a carrier, grow its ``xyxy`` and replace the named fields."""
     if isinstance(source, sv.Detections):
         output = native_obb_to_sv(source)
@@ -1637,7 +1668,7 @@ def test_changed_fields_compares_floats_with_a_tolerance_and_the_rest_exactly() 
 
 
 @pytest.mark.parametrize("block", sorted(CASES))
-def test_current_version_with_tilted_obb(block: str, tmp_path) -> None:
+def test_current_version_with_tilted_obb(block: str, tmp_path: Path) -> None:
     case, expected = CASES[block]
     if set(expected) == {"numpy", "tensor"}:
         expected = expected["tensor" if TENSOR else "numpy"]

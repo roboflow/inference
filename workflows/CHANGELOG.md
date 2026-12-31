@@ -82,18 +82,43 @@ for contributor and maintainer responsibilities.
     Event Log v1, Detections Difference v1, Overlap Filter v1, Detections
     Stitch v1, Detections Classes Replacement v1, and the blocks listed for
     the other keys (for example `tracker_id` after Time in Zone).
-  With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 and
-  Detections Stitch v1 accept tracked and untracked oriented detections
-  together. Before, serializing their output failed; now the detections that
-  came in with a `tracker_id` have the key and the others do not, as for other
-  detections. With the default NumPy data representation these two blocks
-  refuse such inputs, as before.
+  Oriented detections whose inputs differ in these values still join.
+  Detections Combine v1 and Detections Stitch v1 keep the values each
+  detection came in with, in both data representations: a detection without a
+  value gets no key. So they accept tracked and untracked oriented detections
+  together, and the detections that came in with a `tracker_id` have the key,
+  as for other detections. Before, that failed: with
+  `ENABLE_TENSOR_DATA_REPRESENTATION` when the output was serialized, with the
+  default NumPy data representation in the step (`All or none of the
+  'tracker_id' fields must be None`). One exception, with the default NumPy
+  data representation: `velocity`, `smoothed_velocity` and
+  `nearest_target_distance` are left out of the output of the two blocks when
+  one of their inputs has none, because a response states them for every
+  detection or for none. Detections Consensus v1 accepts such inputs as well
+  and returns what it returned before: its output never holds these values.
 - A Workflow input of kind `oriented_object_detection_prediction` whose
   detections name different `parent_id` values now keeps the `parent_id` of
   each detection in Workflow JSON. Before, every detection got the `parent_id`
   of the first one. The image frame of such an input is read as before, so
   blocks that compare the image of their inputs (for example Detections
   Consensus) accept the same inputs as before.
+- Workflow JSON for oriented detections has a new optional top-level field,
+  `frame_parent_id`: the identity of the image or crop the detections were
+  made on. It is written only when the `parent_id` of a detection names
+  something else: the detection it was made from, when a block states one, or
+  the parent that a Workflow input named for that detection. Every other
+  response is the same as before. When the JSON is sent back as a Workflow
+  input of kind `oriented_object_detection_prediction`, the image is read from
+  `frame_parent_id` and each detection keeps its `parent_id`. So blocks that
+  compare the image of their inputs (for example Detections Consensus) accept
+  it together with other predictions of the same image, for one detection as
+  well as for many. Without the field, such JSON could not say which image it
+  belongs to: the `parent_id` of its first detection was taken as the image.
+  An input without the field is read as before. When a block passes on such
+  an input whose detections name different `parent_id` values, and the first
+  detection of the output still names the image, the output has no field
+  either, so it is read back the same. The schema of the kind lists the field
+  as optional.
 
 ### Fixed
 
@@ -135,6 +160,31 @@ for contributor and maintainer responsibilities.
   to Detections Stitch v1 or Detections Consensus v1 together with detections
   from a model. The step fails with `All data dictionaries must have the same
   keys to merge`. Add the two columns in that block.
+- With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 keeps the
+  image of oriented detections that come from Detection Offset v1 when its
+  first input is a Workflow input of kind
+  `oriented_object_detection_prediction` without detections. Before, every
+  detection of the output got the `detection_id` of the first source detection
+  as its `parent_id` in Workflow JSON, and Detections Consensus refused that
+  JSON next to other predictions of the same image. Now the `parent_id` is the
+  image, as with the default NumPy data representation and as with the two
+  inputs in the other order. Behaviour with the default NumPy data
+  representation is unchanged.
+- Blocks that raised an error on a grayscale image, such as the output of Convert
+  Grayscale, now return what they return for the same image in BGR: the Mask, Halo,
+  Background Color, Heatmap, Crop, Model Comparison, Rich Label, Icon and Grid
+  visualizations, SIFT, SIFT Comparison v2, Convert Grayscale, Morphological
+  Transformation v1, Template Matching, Dominant Color, Dynamic Crop with
+  `mask_opacity`, and BoT-SORT with `enable_cmc`. These visualizations return a BGR
+  image also when there is nothing to draw.
+- Blur, Pixelate, Text Display, Anomaly Heatmap and Camera Focus v2 now accept the
+  `(H, W, 1)` image that Morphological Transformation v1 returns.
+- Polygon Zone and Line Counter visualizations no longer fail when one step
+  receives both grayscale and color images of the same size.
+
+### Added
+
+- Data Aggregator v1 can now report cumulative counts and numeric statistics per video on every frame with `interval_unit="cumulative"` and `video_reference_image`. Distinct values, distinct counts and value frequencies remain interval-only. Workflows saved with `interval_unit="cumulative"` require the release containing this change (or newer) and fail validation on older servers.
 
 ## `0.10.0`
 

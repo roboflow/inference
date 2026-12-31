@@ -348,6 +348,22 @@ class DetectionsCombineBlockV1(WorkflowBlock):
                     elif key != "parent_id":
                         entry.pop(key, None)
 
+            header_two = prediction_two.image_metadata or {}
+            rows_of_two = len(prediction_two.bboxes_metadata or ())
+            if (
+                rows_of_two
+                and "parent_id" not in image_metadata
+                and "parent_id" in header_two
+            ):
+                # The first input names no image (a Workflow input without
+                # rows), so the combined header names none and the rows keep
+                # their `parent_id`. The header of the second input owns its
+                # frame: its rows name that frame, as the NumPy block writes
+                # them. A row of Detection Offset holds the detection it was
+                # made from there, which the next reader would take as the image.
+                for entry in bboxes_metadata[-rows_of_two:]:
+                    entry["parent_id"] = header_two["parent_id"]
+
         one_has_masks = isinstance(prediction_one, InstanceDetections)
         two_has_masks = isinstance(prediction_two, InstanceDetections)
         if one_has_masks != two_has_masks:

@@ -31,6 +31,9 @@ def resize_opencv_image(
     )
     if scaling_ratio is None:
         return image, None
+    # OpenCV reads native byte order. Keep 16-bit precision during interpolation.
+    if image.dtype.type is np.uint16 and not image.dtype.isnative:
+        image = image.astype(np.uint16)
     resized_image = cv2.resize(
         src=image, dsize=None, fx=scaling_ratio, fy=scaling_ratio
     )

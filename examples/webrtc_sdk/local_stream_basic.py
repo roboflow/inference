@@ -1,5 +1,5 @@
 """
-Minimal sample using the SDK's WebRTC namespace to stream frames from a local
+Self-hosted sample using the SDK's WebRTC namespace to stream frames from a local
 RTSP or RTMP camera to an inference server with WebRTC worker enabled.
 
 Unlike RTSPSource (where the server captures the stream), LocalStreamSource
@@ -42,7 +42,7 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="Stream URL (rtsp://, rtsps://, rtmp://, or rtmps://)",
     )
-    p.add_argument("--api-url", default="https://serverless.roboflow.com")
+    p.add_argument("--api-url", default="http://localhost:9001")
     p.add_argument("--workspace-name", required=True)
     p.add_argument("--workflow-id", required=True)
     p.add_argument("--image-input-name", default="image")
