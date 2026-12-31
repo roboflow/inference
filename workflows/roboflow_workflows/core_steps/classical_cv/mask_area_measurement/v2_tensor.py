@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import List, Literal, Optional, Type, Union
 
 import cv2 as cv
@@ -49,7 +50,7 @@ This block calculates the area of each detected object and stores two values per
 - **`area_px`** — area in square pixels (always computed)
 - **`area_converted`** — area in real-world units: `area_px / (pixels_per_unit ** 2)` (equals `area_px` when `pixels_per_unit` is 1.0)
 
-Both values are attached to each detection and included in the serialized JSON output. The block returns the input detections with these fields added, so downstream blocks (e.g., label visualization) can display the area values.
+Both values are attached to each detection and included in the serialized JSON output. The block returns a copy of the input detections with these fields added and leaves the input detections unchanged (v1 writes the two fields into its input), so downstream blocks (e.g., label visualization) can display the area values.
 
 ### Area Computation
 
@@ -230,5 +231,7 @@ class MaskAreaMeasurementBlockV2(WorkflowBlock):
             bboxes_metadata[i][AREA_CONVERTED_KEY_IN_SV_DETECTIONS] = float(
                 areas_converted[i]
             )
-        predictions.bboxes_metadata = bboxes_metadata
-        return {OUTPUT_KEY: predictions}
+        # Every step wired to the same selector holds the same input object, so
+        # the areas go into a new carrier with its own row dicts. The tensors,
+        # the masks and `image_metadata` are shared with the input, not copied.
+        return {OUTPUT_KEY: replace(predictions, bboxes_metadata=bboxes_metadata)}

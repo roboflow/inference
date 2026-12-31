@@ -5,7 +5,7 @@ sibling. The workflow tests follow ``ENABLE_TENSOR_DATA_REPRESENTATION``.
 """
 
 from types import ModuleType
-from typing import Union, get_args
+from typing import List, Optional, Union, get_args
 
 import numpy as np
 import pytest
@@ -175,9 +175,10 @@ def test_v2_matches_v1_for_upright_input(
     v2_result = _v2(tensor).MaskAreaMeasurementBlockV2().run(v2_input, pixels_per_unit)
 
     assert list(v2_result) == list(v1_result) == ["predictions"]
-    # Both versions write the areas into the detections they were given.
+    # v1 writes the areas into the detections it was given; v2 returns a new
+    # carrier, with the same values.
     assert v1_result["predictions"] is v1_input
-    assert v2_result["predictions"] is v2_input
+    assert v2_result["predictions"] is not v2_input
     _assert_equal_detections(v2_result["predictions"], v1_result["predictions"])
     for key in ("area_px", "area_converted"):
         if len(v1_input) or not tensor:
@@ -194,6 +195,101 @@ def test_upright_box_area_is_still_width_times_height(tensor: bool) -> None:
 
     assert row_values(result["predictions"], "area_px") == [1500.0, 8000.0, 0.0]
     assert row_values(result["predictions"], "area_converted") == [15.0, 80.0, 0.0]
+
+
+INPUTS_OF_EVERY_TYPE = {
+    **UPRIGHT_INPUTS,
+    "oriented": lambda tensor: oriented(TILTED, tensor=tensor),
+    "oriented, no detections": lambda tensor: oriented(tensor=tensor),
+}
+
+
+def _row_keys(
+    detections: Union[sv.Detections, Detections, InstanceDetections],
+) -> Optional[List[List[str]]]:
+    """List the per-detection keys: of `data`, or of every row dict."""
+    if isinstance(detections, sv.Detections):
+        return [list(detections.data)]
+    if detections.bboxes_metadata is None:
+        return None
+    return [list(row) for row in detections.bboxes_metadata]
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("case", sorted(INPUTS_OF_EVERY_TYPE))
+def test_v2_leaves_its_input_unchanged(case: str, tensor: bool) -> None:
+    # given: steps wired to the same selector receive this very object
+    predictions = INPUTS_OF_EVERY_TYPE[case](tensor)
+    keys_before = _row_keys(predictions)
+    rows = predictions.bboxes_metadata if tensor else [predictions.data]
+    values_before = [dict(row) for row in rows]
+
+    # when
+    output = (
+        _v2(tensor).MaskAreaMeasurementBlockV2().run(predictions, 10.0)["predictions"]
+    )
+
+    # then: the input holds the dicts, keys and values it held
+    assert output is not predictions
+    assert "area_px" not in str(keys_before)
+    assert _row_keys(predictions) == keys_before
+    rows_after = predictions.bboxes_metadata if tensor else [predictions.data]
+    if tensor:
+        assert rows_after is rows
+    assert len(rows_after) == len(rows)
+    for row_after, row, values in zip(rows_after, rows, values_before):
+        assert row_after is row
+        assert all(row[key] is value for key, value in values.items())
+    # and the output holds its own dicts, with the two areas added
+    output_rows = output.bboxes_metadata if tensor else [output.data]
+    assert len(output_rows) == len(rows)
+    for output_row, row in zip(output_rows, rows):
+        assert output_row is not row
+        assert set(output_row) == set(row) | {"area_px", "area_converted"}
+
+
+@BOTH_REPRESENTATIONS
+@pytest.mark.parametrize("case", sorted(INPUTS_OF_EVERY_TYPE))
+def test_v2_output_shares_arrays_and_header_with_its_input(
+    case: str, tensor: bool
+) -> None:
+    # given
+    predictions = INPUTS_OF_EVERY_TYPE[case](tensor)
+
+    # when
+    output = _v2(tensor).MaskAreaMeasurementBlockV2().run(predictions)["predictions"]
+
+    # then: a shallow copy; boxes, masks and the per-image header are not copied
+    assert type(output) is type(predictions)
+    assert output.xyxy is predictions.xyxy
+    assert output.confidence is predictions.confidence
+    assert output.class_id is predictions.class_id
+    assert getattr(output, "mask", None) is getattr(predictions, "mask", None)
+    if tensor:
+        assert output.image_metadata is predictions.image_metadata
+    else:
+        assert output.tracker_id is predictions.tracker_id
+        assert output.metadata is predictions.metadata
+        for key, column in predictions.data.items():
+            assert output.data[key] is column
+
+
+def test_tensor_v2_leaves_an_input_without_row_metadata_unchanged() -> None:
+    # given
+    predictions = Detections(
+        xyxy=torch.tensor([[10.0, 20.0, 60.0, 50.0]]),
+        class_id=torch.tensor([0]),
+        confidence=torch.tensor([0.9]),
+    )
+
+    # when
+    output = (
+        _v2(True).MaskAreaMeasurementBlockV2().run(predictions, 10.0)["predictions"]
+    )
+
+    # then
+    assert predictions.bboxes_metadata is None
+    assert output.bboxes_metadata == [{"area_px": 1500.0, "area_converted": 15.0}]
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +437,67 @@ def test_workflow_output_is_a_valid_oriented_carrier_with_the_areas() -> None:
     assert_native_invariants(result["predictions"])
     assert row_values(result["predictions"], "area_px") == pytest.approx([4800.0])
     assert row_values(result["predictions"], "area_converted") == pytest.approx([48.0])
+
+
+def test_two_area_steps_on_one_prediction_each_report_their_own_unit() -> None:
+    # given: both steps read the same prediction; 120 * 40 = 4800 px2
+    steps = [
+        {
+            "type": "roboflow_core/mask_area_measurement@v2",
+            "name": name,
+            "predictions": "$inputs.predictions",
+            "pixels_per_unit": pixels_per_unit,
+        }
+        for name, pixels_per_unit in [("coarse", 10.0), ("fine", 20.0)]
+    ]
+
+    # when
+    result = run_oriented_workflow(
+        steps,
+        {
+            "coarse": "$steps.coarse.predictions",
+            "fine": "$steps.fine.predictions",
+        },
+        serialize_results=False,
+        predictions=oriented_payload(TILTED),
+    )
+
+    # then: 4800 / 10^2 = 48 and 4800 / 20^2 = 12
+    assert result["coarse"] is not result["fine"]
+    assert row_values(result["coarse"], "area_converted") == pytest.approx([48.0])
+    assert row_values(result["fine"], "area_converted") == pytest.approx([12.0])
+    assert row_values(result["coarse"], "area_px") == pytest.approx([4800.0])
+    assert row_values(result["fine"], "area_px") == pytest.approx([4800.0])
+    assert_native_invariants(result["coarse"])
+    assert_native_invariants(result["fine"])
+
+
+def test_area_step_does_not_add_its_values_to_a_step_that_reads_the_same_input() -> (
+    None
+):
+    # given: a filter and an area step read the same prediction
+    steps = [
+        filter_step("filter", "$inputs.predictions"),
+        {
+            "type": "roboflow_core/mask_area_measurement@v2",
+            "name": "area",
+            "predictions": "$inputs.predictions",
+            "pixels_per_unit": 10.0,
+        },
+    ]
+
+    # when
+    result = run_oriented_workflow(
+        steps,
+        {"filter": "$steps.filter.predictions", "area": "$steps.area.predictions"},
+        predictions=oriented_payload(TILTED),
+    )
+
+    # then
+    assert result["area"]["predictions"][0]["area_px"] == pytest.approx(4800.0)
+    assert len(result["filter"]["predictions"]) == 1
+    assert "area_px" not in result["filter"]["predictions"][0]
+    assert "area_converted" not in result["filter"]["predictions"][0]
 
 
 def test_workflow_keeps_an_empty_oriented_prediction() -> None:

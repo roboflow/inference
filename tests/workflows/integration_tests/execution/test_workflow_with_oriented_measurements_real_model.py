@@ -22,7 +22,7 @@ import requests
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
-from inference.core.env import USE_INFERENCE_MODELS
+from inference.core.env import USE_INFERENCE_MODELS, WORKFLOWS_MAX_CONCURRENT_STEPS
 from inference.core.interfaces.workflows_models_provider import (
     ModelManagerModelsProvider,
 )
@@ -297,9 +297,7 @@ def _run_measurements(
             "workflows_core.api_key": OBB_API_KEY,
             "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
         },
-        # Mask Area Measurement v2 writes into the shared model prediction
-        # (v2.py:208-210); the Detections Filter steps race with it above 1.
-        max_concurrent_steps=1,
+        max_concurrent_steps=WORKFLOWS_MAX_CONCURRENT_STEPS,
     )
     try:
         # Serialized results: the assertions do not depend on the carrier type

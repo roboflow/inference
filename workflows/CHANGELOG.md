@@ -30,6 +30,9 @@ for contributor and maintainer responsibilities.
     a box of 120 × 40 px at any angle) and returns oriented detections. Each
     detection holds `area_px` and `area_converted`, for later steps and in
     Workflow JSON, as for other detections.
+    The block returns a copy and leaves its input unchanged, so other steps
+    that read the same prediction do not see the two values (v1 writes them
+    into its input).
   - Distance Measurement v2 measures an oriented reference object along its
     own sides, so the calibration does not depend on how the object is turned:
     `reference_width` belongs to the box's own width and `reference_height`
