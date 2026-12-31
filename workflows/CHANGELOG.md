@@ -16,6 +16,11 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Documentation
+
+- Corrected the Workflows prediction examples to use `rle_mask` for RLE masks
+  and `keypoint-detection` for the keypoint prediction type.
+
 ## `0.11.0`
 
 Bundled execution engine: `1.22.0`.
