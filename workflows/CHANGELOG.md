@@ -18,6 +18,34 @@ for contributor and maintainer responsibilities.
 
 ### Added
 
+- Add `roboflow_core/size_measurement@v2`, `roboflow_core/mask_area_measurement@v2`,
+  `roboflow_core/distance_measurement@v2` and `roboflow_core/overlap_analysis@v2`.
+  They accept oriented detections (rotated boxes) and measure the rotated box
+  itself. For other detections each block gives the result of its v1. The v1
+  blocks are unchanged: for an oriented detection they still measure its
+  upright bounding box.
+  - Size Measurement v2 measures an oriented box along its own sides. The side
+    closer to horizontal is the width, as for masks. For an oriented reference
+    the larger number of `reference_dimensions` is matched to the longer side
+    of the reference box and the smaller number to the shorter side, so the
+    calibration does not depend on how the reference is turned or on the order
+    of the two numbers. For other references (boxes, masks, polygons) the v1
+    rule holds: the first number belongs to the side closer to horizontal.
+  - Mask Area Measurement v2 reports the area of the rotated box (4,800 px² for
+    a box of 120 × 40 px at any angle) and returns oriented detections. Each
+    detection holds `area_px` and `area_converted`, for later steps and in
+    Workflow JSON, as for other detections.
+    The block returns a copy and leaves its input unchanged, so other steps
+    that read the same prediction do not see the two values (v1 writes them
+    into its input).
+  - Distance Measurement v2 measures an oriented reference object along its
+    own sides, so the calibration does not depend on how the object is turned:
+    `reference_width` belongs to the box's own width and `reference_height`
+    to its other side. The gap between the two objects is measured as before,
+    between their bounding boxes along the selected axis.
+  - Overlap Analysis v2 compares an oriented detection by its four corners. A
+    pair whose bounding boxes overlap while the rotated boxes do not is not
+    reported.
 - New versions of five blocks that rewrite detection geometry accept oriented
   detections (`oriented_object_detection_prediction`, the output of the
   Oriented Object Detection Model) and return oriented detections. For every

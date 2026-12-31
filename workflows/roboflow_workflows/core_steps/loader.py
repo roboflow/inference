@@ -154,9 +154,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.distance_measurement.v1 import (
         DistanceMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.distance_measurement.v2 import (
+        DistanceMeasurementBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.classical_cv.distance_measurement.v1_tensor import (
         DistanceMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.distance_measurement.v2_tensor import (
+        DistanceMeasurementBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -190,12 +196,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v1 import (
         MaskAreaMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v2 import (
+        MaskAreaMeasurementBlockV2,
+    )
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1 import (
         MaskEdgeSnapBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v1_tensor import (
         MaskAreaMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v2_tensor import (
+        MaskAreaMeasurementBlockV2,
     )
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1_tensor import (
         MaskEdgeSnapBlockV1,
@@ -247,12 +259,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.size_measurement.v1 import (
         SizeMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.size_measurement.v2 import (
+        SizeMeasurementBlockV2,
+    )
     from roboflow_workflows.core_steps.classical_cv.template_matching.v1 import (
         TemplateMatchingBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.classical_cv.size_measurement.v1_tensor import (
         SizeMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.size_measurement.v2_tensor import (
+        SizeMeasurementBlockV2,
     )
     from roboflow_workflows.core_steps.classical_cv.template_matching.v1_tensor import (
         TemplateMatchingBlockV1,
@@ -499,9 +517,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.overlap_analysis.v1 import (
         OverlapAnalysisBlockV1,
     )
+    from roboflow_workflows.core_steps.fusion.overlap_analysis.v2 import (
+        OverlapAnalysisBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.fusion.overlap_analysis.v1_tensor import (
         OverlapAnalysisBlockV1,
+    )
+    from roboflow_workflows.core_steps.fusion.overlap_analysis.v2_tensor import (
+        OverlapAnalysisBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.math.cosine_similarity.v1 import (
@@ -1990,6 +2014,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CameraCalibrationBlockV1,
         DynamicZonesBlockV1,
         SizeMeasurementBlockV1,
+        SizeMeasurementBlockV2,
         BufferBlockV1,
         FrameDelayBlockV1,
         VideoClipRecorderBlockV1,
@@ -2047,7 +2072,9 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         DetectionsStitchBlockV1,
         DetectionsStitchBlockV2,
         OverlapAnalysisBlockV1,
+        OverlapAnalysisBlockV2,
         DistanceMeasurementBlockV1,
+        DistanceMeasurementBlockV2,
         DetectionsNearestNeighborBlockV1,
         DominantColorBlockV1,
         DotVisualizationBlockV1,
@@ -2244,6 +2271,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         QRCodeGeneratorBlockV1,
         DetectionsCombineBlockV1,
         MaskAreaMeasurementBlockV1,
+        MaskAreaMeasurementBlockV2,
         MaskEdgeSnapBlockV1,
         ContrastEnhancementBlock,
         MorphologicalTransformationBlockV2,
