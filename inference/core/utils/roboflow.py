@@ -35,6 +35,7 @@ def get_model_id_chunks(
         "moondream2",
         "depth-anything-v2",
         "depth-anything-v3",
+        "vitpose",
         "perception_encoder",
         "sam3-3d-objects",
     }:

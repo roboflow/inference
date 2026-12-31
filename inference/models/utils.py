@@ -13,6 +13,7 @@ from inference.core.env import (
     CORE_MODEL_SAM3_ENABLED,
     CORE_MODEL_SAM_ENABLED,
     CORE_MODEL_TROCR_ENABLED,
+    CORE_MODEL_VITPOSE_ENABLED,
     CORE_MODEL_YOLO_WORLD_ENABLED,
     CORE_MODELS_ENABLED,
     COSMOS3_ENABLED,
@@ -148,6 +149,12 @@ _CORE_MODEL_YOLO_WORLD_DEPENDENCY_WARNING = (
     "Your `inference` configuration does not support YoloWorld model. "
     "Use pip install 'inference[yolo-world]' to install missing requirements."
     "To suppress this warning, set CORE_MODEL_YOLO_WORLD_ENABLED to False."
+)
+
+_CORE_MODEL_VITPOSE_DEPENDENCY_WARNING = (
+    "Your `inference` configuration does not support ViTPose model. "
+    "Use pip install 'inference[transformers]' to install missing requirements. "
+    "To suppress this warning, set CORE_MODEL_VITPOSE_ENABLED to False."
 )
 
 _CORE_MODEL_PE_DEPENDENCY_WARNING = (
@@ -924,6 +931,16 @@ if CORE_MODELS_ENABLED and CORE_MODEL_YOLO_WORLD_ENABLED:
     )
 
     ROBOFLOW_MODEL_TYPES[("object-detection", "yolo-world")] = YOLOWorld
+
+if CORE_MODELS_ENABLED and CORE_MODEL_VITPOSE_ENABLED:
+    ViTPose = _LazyModelClass(
+        "inference.models.vitpose.vitpose:ViTPose",
+        optional=True,
+        warning_message=_CORE_MODEL_VITPOSE_DEPENDENCY_WARNING,
+        warning_category=ModelDependencyMissing,
+    )
+
+    ROBOFLOW_MODEL_TYPES[("keypoint-detection", "vitpose")] = ViTPose
 
 
 if CORE_MODEL_PE_ENABLED:

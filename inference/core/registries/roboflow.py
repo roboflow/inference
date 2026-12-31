@@ -104,6 +104,7 @@ GENERIC_MODELS = {
     "smolvlm2": ("lmm", "smolvlm-2.2b-instruct"),
     "depth-anything-v2": ("depth-estimation", "depth-anything-v2"),
     "depth-anything-v3": ("depth-estimation", "depth-anything-v3"),
+    "vitpose": ("keypoint-detection", "vitpose"),
     "moondream2": ("lmm", "moondream2"),
     "perception_encoder": ("embed", "perception_encoder"),
     # Full IDs only: a bare `dinov3` key would also match the dataset ID of a

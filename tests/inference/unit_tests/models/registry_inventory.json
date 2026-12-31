@@ -526,6 +526,12 @@
           "stub"
         ]
       ],
+      "inference.models.vitpose.vitpose:ViTPose": [
+        [
+          "keypoint-detection",
+          "vitpose"
+        ]
+      ],
       "inference.models.yolo26.yolo26_keypoints_detection:YOLO26KeypointsDetection": [
         [
           "keypoint-detection",
@@ -1526,6 +1532,12 @@
         [
           "keypoint-detection",
           "stub"
+        ]
+      ],
+      "inference.models.vitpose.vitpose:ViTPose": [
+        [
+          "keypoint-detection",
+          "vitpose"
         ]
       ],
       "inference.models.yolo26.yolo26_keypoints_detection:YOLO26KeypointsDetection": [
@@ -2812,6 +2824,12 @@
         [
           "keypoint-detection",
           "stub"
+        ]
+      ],
+      "inference.models.vitpose.vitpose:ViTPose": [
+        [
+          "keypoint-detection",
+          "vitpose"
         ]
       ],
       "inference.models.moondream2.moondream2_inference_models:InferenceModelsMoondream2Adapter": [
@@ -4192,6 +4210,12 @@
           "stub"
         ]
       ],
+      "inference.models.vitpose.vitpose:ViTPose": [
+        [
+          "keypoint-detection",
+          "vitpose"
+        ]
+      ],
       "inference.models.moondream2.moondream2_inference_models:InferenceModelsMoondream2Adapter": [
         [
           "lmm",
@@ -4774,6 +4798,7 @@
     "CORE_MODEL_SAM3_ENABLED": true,
     "CORE_MODEL_SAM_ENABLED": true,
     "CORE_MODEL_TROCR_ENABLED": true,
+    "CORE_MODEL_VITPOSE_ENABLED": true,
     "CORE_MODEL_YOLO_WORLD_ENABLED": true,
     "CORE_MODELS_ENABLED": true,
     "COSMOS3_ENABLED": true,

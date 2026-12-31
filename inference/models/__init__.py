@@ -27,6 +27,7 @@ from inference.core.env import (
     CORE_MODEL_SAM2_ENABLED,
     CORE_MODEL_SAM3_ENABLED,
     CORE_MODEL_SAM_ENABLED,
+    CORE_MODEL_VITPOSE_ENABLED,
     CORE_MODEL_YOLO_WORLD_ENABLED,
     CORE_MODELS_ENABLED,
     DEPTH_ESTIMATION_ENABLED,
@@ -56,6 +57,7 @@ CORE_MODELS = {
         CORE_MODEL_GROUNDINGDINO_ENABLED,
     ),
     "YOLOWorld": ("inference.models.yolo_world", CORE_MODEL_YOLO_WORLD_ENABLED),
+    "ViTPose": ("inference.models.vitpose", CORE_MODEL_VITPOSE_ENABLED),
     "DepthEstimator": (
         "inference.models.depth_estimation.depthestimation",
         DEPTH_ESTIMATION_ENABLED,
