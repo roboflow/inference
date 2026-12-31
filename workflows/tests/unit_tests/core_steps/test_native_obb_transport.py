@@ -21,6 +21,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     align_native_obb_optional_values,
     annotate_native_obb,
     deserialize_native_obb,
+    drop_native_obb_values_stated_in_some_rows,
     native_corners,
     native_obb_from_inference,
     native_obb_to_sv,
@@ -53,6 +54,9 @@ from roboflow_workflows.core_steps.fusion.detections_consensus import (
 )
 from roboflow_workflows.core_steps.fusion.detections_stitch import (
     v1 as detections_stitch_v1,
+)
+from roboflow_workflows.core_steps.fusion.detections_stitch import (
+    v1_tensor as detections_stitch_v1_tensor,
 )
 from roboflow_workflows.core_steps.models.roboflow.object_detection import (
     v1 as object_detection_v1,
@@ -94,7 +98,11 @@ from roboflow_workflows.core_steps.transformations.perspective_correction import
     v1_tensor as perspective_correction_v1_tensor,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
-from roboflow_workflows.errors import RuntimeInputError, WorkflowError
+from roboflow_workflows.errors import (
+    RuntimeInputError,
+    StepExecutionError,
+    WorkflowError,
+)
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 from roboflow_workflows.execution_engine.entities.base import (
     Batch,
@@ -3751,10 +3759,11 @@ def test_tracker_id_of_some_rows_is_written_as_for_ordinary_detections(
     assert first["tracker_id"] == 7 and type(first["tracker_id"]) is int
     assert list(second) == ALWAYS_WRITTEN + ["obb"]
     assert ("time_in_zone" in first) is tensor
-    # The payload comes back as it left.
-    _assert_same_payload(
-        serialized, serialise_native_obb(_carrier_from(serialized, tensor))
-    )
+    # The reader keeps tracker ids only when every row states one, as the
+    # reader of ordinary detections does. Nothing else is lost.
+    again = serialise_native_obb(_carrier_from(serialized, tensor))
+    del first["tracker_id"]
+    _assert_same_payload(serialized, again)
 
 
 @pytest.mark.parametrize("tensor", [False, True])
@@ -3784,7 +3793,47 @@ def test_workflow_input_with_optional_values_in_some_rows() -> None:
 
     first, second = serialized["predictions"]
     assert _optional_part(first) == {}
-    assert _optional_part(second) == _optional_part(payload["predictions"][1])
+    # The tracker id is stated in one row only, so it is not read.
+    expected = _optional_part(payload["predictions"][1])
+    assert expected.pop("tracker_id") == 9
+    assert _optional_part(second) == expected
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("without_value", ["no key", None])
+def test_workflow_input_with_a_tracker_id_in_some_rows_has_no_tracker_ids(
+    monkeypatch: pytest.MonkeyPatch, tensor: bool, without_value: Optional[str]
+) -> None:
+    """Tracker ids are stated for every row or for none; a partial statement is dropped."""
+
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    some_rows = response()
+    some_rows["predictions"][0].update(tracker_id=7, time_in_zone=1.5)
+    if without_value is None:
+        some_rows["predictions"][1]["tracker_id"] = None
+
+    # Nothing is raised, and no row gets `None` as its tracker id.
+    assert native_obb_from_inference(some_rows).tracker_id is None
+    carrier = deserialize_native_obb("upload", some_rows)
+
+    if tensor:
+        assert all("tracker_id" not in entry for entry in carrier.bboxes_metadata)
+    else:
+        assert carrier.tracker_id is None
+    rows = serialise_native_obb(carrier)["predictions"]
+    assert all("tracker_id" not in row for row in rows)
+    # The other values of the rows are kept.
+    assert [row.get("time_in_zone", "no key") for row in rows] == [1.5, "no key"]
+
+    every_row = response()
+    for row, tracker_id in zip(every_row["predictions"], (7, 9)):
+        row["tracker_id"] = tracker_id
+    parsed = native_obb_from_inference(every_row)
+    assert parsed.tracker_id.tolist() == [7, 9]
+    assert parsed.tracker_id.dtype.kind == "i"
+    rows = serialise_native_obb(deserialize_native_obb("upload", every_row))
+    assert [row["tracker_id"] for row in rows["predictions"]] == [7, 9]
+    assert native_obb_from_inference(response()).tracker_id is None
 
 
 def test_workflow_input_states_nearest_target_distance_in_every_row_or_in_none() -> (
@@ -4031,16 +4080,23 @@ def test_detections_combine_of_tracked_and_untracked_oriented_detections(
     block = block.DetectionsCombineBlockV1()
 
     # Both data representations join a tracked and an untracked input (finding
-    # R14): the untracked rows get no tracker id.
+    # R14). Tracker ids are stated for every row or for none, so the result
+    # has none: no row gets `None` as its tracker id.
     output = block.run(prediction_one=first, prediction_two=second)["predictions"]
 
     rows = serialise_native_obb(output)["predictions"]
     expected = {
         "both": [7, 9, 11, 13],
         "neither": [None] * 4,
-        "first": [7, 9] + [None] * 2,
+        "first": [None] * 4,
     }
     assert [row.get("tracker_id") for row in rows] == expected[tracked]
+    if isinstance(output, sv.Detections):
+        assert (output.tracker_id is None) is (tracked != "both")
+    else:
+        assert ["tracker_id" in entry for entry in output.bboxes_metadata] == [
+            tracked == "both"
+        ] * 4
     assert [
         {key: value for key, value in row.items() if key != "tracker_id"}
         for row in rows
@@ -4563,7 +4619,7 @@ def test_combine_v1_of_json_inputs_keeps_the_parent_each_row_named(
 # One value for both rows of an input. The second tuple item tells whether a
 # row may lack the value; the others are stated in every row or in none.
 ONE_SIDED_VALUES = {
-    "tracker_id": (4, True),
+    "tracker_id": (4, False),
     "path_deviation": (0.5, True),
     "time_in_zone": (2.5, True),
     "data": ("code", True),
@@ -4633,6 +4689,14 @@ def _values_after_a_merge(
     if stated_by == "none" or every_row_or_none:
         return ["no key"] * 4
     return [value if stated_by == name else "no key" for name in "aabb"]
+
+
+def _entry_values(carrier: Detections, key: str) -> List[Any]:
+    """Read ``key`` from the rows of a tensor carrier; ``"no key"`` for a row without it."""
+    values = [entry.get(key, "no key") for entry in carrier.bboxes_metadata]
+    return [
+        value.tolist() if isinstance(value, np.ndarray) else value for value in values
+    ]
 
 
 def _upright(
@@ -4717,13 +4781,19 @@ def test_alignment_removes_a_value_stated_in_every_row_or_in_none(
     first, second = _two_inputs(monkeypatch, key, stated_by)
     with_value, without = (first, second) if stated_by == "a" else (second, first)
 
+    def column(carrier: sv.Detections) -> Optional[np.ndarray]:
+        return carrier.tracker_id if key == "tracker_id" else carrier.data.get(key)
+
     aligned = align_native_obb_optional_values([first, second])
 
-    # No value is made up for the rows of the other input.
-    assert key not in aligned[0].data and key not in aligned[1].data
-    assert key in with_value.data
+    # No value is made up for the rows of the other input: a tracker id of
+    # `None` would be taken for one track by the tracking blocks.
+    assert column(aligned[0]) is None and column(aligned[1]) is None
+    # The input that has the value is not modified.
+    assert column(with_value) is not None
     assert aligned[0 if stated_by == "b" else 1] is without
-    assert len(sv.Detections.merge(aligned)) == 4
+    merged = sv.Detections.merge(aligned)
+    assert len(merged) == 4 and column(merged) is None
 
 
 def test_alignment_gives_every_carrier_the_mark_of_the_source_detection_column(
@@ -4756,13 +4826,18 @@ def test_combine_v1_of_inputs_where_one_states_an_optional_value(
 
     payload = serialise_native_obb(combined)
     rows = payload["predictions"]
-    # The tensor block joins the rows as they are, as before: a row keeps what
-    # it has. A NumPy column holds every row, so a value that is stated in
-    # every row or in none is left out when one input has none.
-    expected = _values_after_a_merge(
-        key, stated_by, every_row_or_none=False if tensor else None
-    )
+    # A row keeps the values it has. A value that is stated in every row or in
+    # none is left out when one input has none, in both data representations.
+    expected = _values_after_a_merge(key, stated_by)
     assert [row.get(key, "no key") for row in rows] == expected
+    if tensor:
+        assert _entry_values(combined, key) == expected
+        # The inputs are not modified.
+        for carrier, name in ((first, "a"), (second, "b")):
+            assert all(
+                (key in entry) is (stated_by in (name, "both"))
+                for entry in carrier.bboxes_metadata
+            )
     # Nothing else changes in the rows.
     assert [row["detection_id"] for row in rows] == [
         "a-plane0",
@@ -4773,11 +4848,10 @@ def test_combine_v1_of_inputs_where_one_states_an_optional_value(
     assert _parent_ids(payload) == ["image"] * 4
     for row in rows:
         assert set(row) - {key} == set(ALWAYS_WRITTEN + ["obb", "parent_id"])
-    if not tensor or key in ROW_MAY_LACK or stated_by in ("both", "none"):
-        assert_native_invariants(combined)
-        # The result can leave the workflow and come back as an input.
-        again = serialise_native_obb(deserialize_native_obb("again", payload))
-        _assert_same_payload(payload, again)
+    assert_native_invariants(combined)
+    # The result can leave the workflow and come back as an input.
+    again = serialise_native_obb(deserialize_native_obb("again", payload))
+    _assert_same_payload(payload, again)
 
 
 @pytest.mark.parametrize("empty", ["first", "second", "both"])
@@ -4890,6 +4964,322 @@ def test_stitch_v1_block_of_an_empty_crop_and_one_with_optional_values(
     assert_native_invariants(stitched)
 
 
+def _stitch_tensor(first: Detections, second: Detections) -> Detections:
+    """Run the tensor sibling of Detections Stitch v1 on two tensor carriers."""
+
+    return detections_stitch_v1_tensor.DetectionsStitchBlockV1().run(
+        reference_image=_workflow_image(),
+        predictions=[first, second],
+        overlap_filtering_strategy="none",
+        iou_threshold=0.3,
+    )["predictions"]
+
+
+@pytest.mark.parametrize("block", ["combine", "stitch", "consensus"])
+@pytest.mark.parametrize("stated_by", STATED_BY)
+def test_joined_oriented_carriers_state_tracker_ids_for_every_row_or_for_none(
+    monkeypatch: pytest.MonkeyPatch, block: str, stated_by: str
+) -> None:
+    """NumPy blocks: a tracked and an untracked input join without `None` ids."""
+
+    def combine(first: sv.Detections, second: sv.Detections) -> sv.Detections:
+        block = detections_combine_v1.DetectionsCombineBlockV1()
+        return block.run(first, second)["predictions"]
+
+    run = {"combine": combine, "stitch": _stitch, "consensus": _consensus}[block]
+    first, second = _two_inputs(monkeypatch, "tracker_id", stated_by)
+    merged_carriers: List[sv.Detections] = []
+    merge = sv.Detections.merge
+
+    def recording_merge(detections_list: List[sv.Detections]) -> sv.Detections:
+        merged_carriers.extend(detections_list)
+        return merge(detections_list)
+
+    monkeypatch.setattr(sv.Detections, "merge", recording_merge)
+
+    output = run(first, second)
+
+    # Every carrier that reaches `sv.Detections.merge` has a tracker id in
+    # every row or no tracker ids at all.
+    assert merged_carriers
+    for carrier in merged_carriers:
+        if carrier.tracker_id is not None:
+            assert stated_by == "both"
+            assert carrier.tracker_id.dtype.kind == "i"
+            assert None not in carrier.tracker_id.tolist()
+    if block == "consensus":
+        # Consensus v1 builds its output rows itself, without tracker ids.
+        assert len(output) == 2 and output.tracker_id is None
+    elif stated_by == "both":
+        assert output.tracker_id.tolist() == [4] * 4
+        assert output.tracker_id.dtype.kind == "i"
+    else:
+        assert len(output) == 4 and output.tracker_id is None
+    # The inputs are not modified.
+    assert (first.tracker_id is None) is (stated_by not in ("a", "both"))
+    assert (second.tracker_id is None) is (stated_by not in ("b", "both"))
+
+
+@pytest.mark.parametrize(
+    "consumer, error_source",
+    [
+        ({"type": "roboflow_core/velocity@v1"}, "VelocityBlock"),
+        (
+            {
+                "type": "roboflow_core/time_in_zone@v2",
+                "zone": [[0, 0], [101, 0], [101, 79], [0, 79]],
+            },
+            "TimeInZoneBlockV2",
+        ),
+    ],
+)
+@pytest.mark.parametrize("stated_by", ["a", "b"])
+def test_combine_v1_of_tracked_and_untracked_inputs_is_untracked_for_tracking_blocks(
+    consumer: Dict[str, Any], error_source: str, stated_by: str
+) -> None:
+    """The chain of the review: the tracking block reports untracked detections.
+
+    Before, with the default NumPy data representation, the untracked rows
+    held `None` as their tracker id. Velocity v1 raised a `TypeError` and Time
+    in Zone v2 counted them as one object.
+    """
+
+    a, b = _two_json_inputs("tracker_id", stated_by)
+    steps = [
+        {
+            "type": "roboflow_core/detections_filter@v1",
+            "name": f"filter_{name}",
+            "predictions": f"$inputs.{name}",
+            "operations": [],
+        }
+        for name in ("a", "b")
+    ]
+    steps.append(
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combine",
+            "prediction_one": "$steps.filter_a.predictions",
+            "prediction_two": "$steps.filter_b.predictions",
+        }
+    )
+    inputs = [
+        {"type": "WorkflowImage", "name": "image"},
+        *(
+            {
+                "type": "WorkflowBatchInput",
+                "name": name,
+                "kind": ["oriented_object_detection_prediction"],
+            }
+            for name in ("a", "b")
+        ),
+    ]
+    parameters = {
+        "image": [np.zeros((79, 101, 3), dtype=np.uint8)],
+        "a": [a],
+        "b": [b],
+    }
+
+    def run(workflow_steps: List[Dict[str, Any]], selector: str) -> Dict[str, Any]:
+        engine = ExecutionEngine.init(
+            workflow_definition={
+                "version": "1.0",
+                "inputs": inputs,
+                "steps": workflow_steps,
+                "outputs": [{"type": "JsonField", "name": "out", "selector": selector}],
+            }
+        )
+        try:
+            [result] = engine.run(runtime_parameters=parameters, serialize_results=True)
+        finally:
+            engine.close()
+        return result
+
+    # Detections Combine v1 itself succeeds and states no tracker id.
+    combined = run(steps, "$steps.combine.predictions")["out"]["predictions"]
+    assert len(combined) == 4
+    assert all("tracker_id" not in row for row in combined)
+
+    tracking = {
+        **consumer,
+        "name": "tracking",
+        "image": "$inputs.image",
+        "detections": "$steps.combine.predictions",
+    }
+    with pytest.raises(StepExecutionError) as error:
+        run(steps + [tracking], "$steps.tracking.*")
+    assert (
+        f"tracker_id not initialized, {error_source} requires detections to be "
+        "tracked"
+    ) in str(error.value)
+    assert isinstance(error.value.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("block", ["combine", "stitch"])
+@pytest.mark.parametrize("key", list(ONE_SIDED_VALUES))
+@pytest.mark.parametrize("stated_by", STATED_BY)
+def test_combine_v1_and_stitch_v1_give_the_same_json_in_both_data_representations(
+    monkeypatch: pytest.MonkeyPatch, block: str, key: str, stated_by: str
+) -> None:
+    def combine(
+        module: Any,
+    ) -> Callable[..., Union[sv.Detections, Detections]]:
+        return lambda first, second: module.DetectionsCombineBlockV1().run(
+            first, second
+        )["predictions"]
+
+    run_numpy, run_tensor = {
+        "combine": (
+            combine(detections_combine_v1),
+            combine(detections_combine_v1_tensor),
+        ),
+        "stitch": (_stitch, _stitch_tensor),
+    }[block]
+
+    from_numpy = serialise_native_obb(
+        run_numpy(*_two_inputs(monkeypatch, key, stated_by, tensor=False))
+    )
+    joined = run_tensor(*_two_inputs(monkeypatch, key, stated_by, tensor=True))
+    from_tensor = serialise_native_obb(joined)
+
+    expected = _values_after_a_merge(key, stated_by)
+    assert _entry_values(joined, key) == expected
+    assert [row.get(key, "no key") for row in from_tensor["predictions"]] == expected
+    _assert_same_payload(from_numpy, from_tensor)
+    # The JSON is accepted as a Workflow input again, in both representations.
+    for tensor in (False, True):
+        monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+        again = serialise_native_obb(deserialize_native_obb("again", from_tensor))
+        _assert_same_payload(from_tensor, again)
+
+
+@pytest.mark.parametrize("block", ["combine", "stitch"])
+@pytest.mark.parametrize("without_target", ["a", "b"])
+def test_no_target_distance_counts_as_stated_when_tensor_rows_are_joined(
+    monkeypatch: pytest.MonkeyPatch, block: str, without_target: str
+) -> None:
+    """`None` of `nearest_target_distance` means "no target": the value is kept."""
+
+    def combine(
+        module: Any,
+    ) -> Callable[..., Union[sv.Detections, Detections]]:
+        return lambda first, second: module.DetectionsCombineBlockV1().run(
+            first, second
+        )["predictions"]
+
+    run_numpy, run_tensor = {
+        "combine": (
+            combine(detections_combine_v1),
+            combine(detections_combine_v1_tensor),
+        ),
+        "stitch": (_stitch, _stitch_tensor),
+    }[block]
+
+    def inputs(tensor: bool) -> Tuple[Any, Any]:
+        monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+        a, b = _two_json_inputs("nearest_target_distance", "both")
+        for row in (a if without_target == "a" else b)["predictions"]:
+            row["nearest_target_distance"] = None
+        return deserialize_native_obb("a", a), deserialize_native_obb("b", b)
+
+    from_numpy = serialise_native_obb(run_numpy(*inputs(tensor=False)))
+    from_tensor = serialise_native_obb(run_tensor(*inputs(tensor=True)))
+
+    expected = [None if name == without_target else 2.0 for name in "aabb"]
+    for payload in (from_numpy, from_tensor):
+        assert [
+            row.get("nearest_target_distance", "no key")
+            for row in payload["predictions"]
+        ] == expected
+    _assert_same_payload(from_numpy, from_tensor)
+    again = serialise_native_obb(deserialize_native_obb("again", from_tensor))
+    _assert_same_payload(from_tensor, again)
+
+
+def test_values_stated_in_some_tensor_rows_are_removed_from_every_row() -> None:
+    rows = [
+        {
+            "detection_id": "0",
+            "tracker_id": 4,
+            "velocity": [1.0, 2.0],
+            "smoothed_velocity": None,
+            "nearest_target_distance": None,
+            "speed": 2.0,
+            "time_in_zone": 1.5,
+        },
+        {
+            "detection_id": "1",
+            "tracker_id": None,
+            "smoothed_velocity": [0.5, 1.0],
+            "speed": None,
+        },
+    ]
+
+    drop_native_obb_values_stated_in_some_rows(rows)
+
+    # A key without a value is not a statement, except the "no target" of
+    # `nearest_target_distance`. Values that a row may lack are kept.
+    assert rows == [
+        {"detection_id": "0", "speed": 2.0, "time_in_zone": 1.5},
+        {"detection_id": "1", "speed": None},
+    ]
+
+    every_row = [
+        {"tracker_id": 4, "velocity": [1.0, 2.0], "nearest_target_distance": None},
+        {"tracker_id": 5, "velocity": [0.0, 0.0], "nearest_target_distance": 3.5},
+    ]
+    kept = [dict(row) for row in every_row]
+    drop_native_obb_values_stated_in_some_rows(kept)
+    assert kept == every_row
+    no_rows: List[dict] = []
+    drop_native_obb_values_stated_in_some_rows(no_rows)
+    assert no_rows == []
+
+
+@pytest.mark.parametrize("block", ["combine", "stitch"])
+def test_upright_tensor_rows_with_different_values_are_joined_as_before(
+    block: str,
+) -> None:
+    """Only oriented detections are changed: ordinary rows keep what they have."""
+
+    def upright(detection_id: str, **values: Any) -> Detections:
+        return Detections(
+            xyxy=torch.tensor([[10.0, 10.0, 50.0, 30.0]]),
+            class_id=torch.tensor([7]),
+            confidence=torch.tensor([0.7]),
+            image_metadata={
+                "class_names": {7: "plane"},
+                "parent_id": "image",
+                "parent_coordinates": [0, 0],
+                "parent_dimensions": [79, 101],
+                "root_parent_id": "image",
+                "root_parent_coordinates": [0, 0],
+                "root_parent_dimensions": [79, 101],
+                "image_dimensions": [79, 101],
+            },
+            bboxes_metadata=[{"detection_id": detection_id, **values}],
+        )
+
+    values = {
+        "tracker_id": 3,
+        "velocity": [1.0, 2.0],
+        "smoothed_velocity": [0.5, 1.0],
+        "nearest_target_distance": None,
+    }
+    first, second = upright("u0", **values), upright("u1")
+
+    if block == "combine":
+        joined = detections_combine_v1_tensor.DetectionsCombineBlockV1().run(
+            first, second
+        )["predictions"]
+    else:
+        joined = _stitch_tensor(first, second)
+
+    assert [
+        {key: entry[key] for key in values if key in entry}
+        for entry in joined.bboxes_metadata
+    ] == [values, {}]
+
+
 @pytest.mark.parametrize("block", ["combine", "stitch", "consensus"])
 def test_upright_inputs_with_different_columns_are_refused_as_before(
     block: str,
@@ -4973,10 +5363,7 @@ def test_combine_v1_workflow_of_json_inputs_where_one_states_an_optional_value(
 
     result = _run_two_json_inputs_through_filters(combine, a=a, b=b)
 
-    tensor = ENABLE_TENSOR_DATA_REPRESENTATION
-    expected = _values_after_a_merge(
-        key, stated_by, every_row_or_none=False if tensor else None
-    )
+    expected = _values_after_a_merge(key, stated_by)
     for coordinates_system in ("own", "parent"):
         rows = result[coordinates_system]["predictions"]
         assert [row["detection_id"] for row in rows] == [
@@ -4987,10 +5374,10 @@ def test_combine_v1_workflow_of_json_inputs_where_one_states_an_optional_value(
         ]
         assert [row.get(key, "no key") for row in rows] == expected
         assert _parent_ids(result[coordinates_system]) == ["image"] * 4
-    if not tensor or key in ROW_MAY_LACK or stated_by in ("both", "none"):
-        # The JSON of the result is accepted as a Workflow input again.
-        again = serialise_native_obb(deserialize_native_obb("again", result["own"]))
-        _assert_same_payload(result["own"], again)
+    # The JSON of the result is accepted as a Workflow input again, in both
+    # data representations.
+    again = serialise_native_obb(deserialize_native_obb("again", result["own"]))
+    _assert_same_payload(result["own"], again)
 
 
 def _crop_json(
@@ -5017,7 +5404,15 @@ def _crop_json(
 
 
 @pytest.mark.parametrize(
-    "key", ["tracker_id", "area_px", "velocity", "nearest_target_distance", None]
+    "key",
+    [
+        "tracker_id",
+        "area_px",
+        "velocity",
+        "smoothed_velocity",
+        "nearest_target_distance",
+        None,
+    ],
 )
 @pytest.mark.parametrize("stated_by", ["a", "b", "both", "none"])
 def test_stitch_v1_workflow_of_json_crops_where_one_states_an_optional_value(
@@ -5091,10 +5486,17 @@ def test_stitch_v1_workflow_of_json_crops_where_one_states_an_optional_value(
         [40.25, 70.0, 141.25, 171.0]
     )
     if key is not None:
-        tensor = ENABLE_TENSOR_DATA_REPRESENTATION
         assert [row.get(key, "no key") for row in rows] == _values_after_a_merge(
-            key, stated_by, every_row_or_none=False if tensor else None
+            key, stated_by
         )
+        # The JSON of the result is accepted as a Workflow input again, in
+        # both data representations.
+        again = serialise_native_obb(
+            deserialize_native_obb("again", result["stitched"])
+        )
+        assert [
+            row.get(key, "no key") for row in again["predictions"]
+        ] == _values_after_a_merge(key, stated_by)
 
 
 # --------------------------------------------------------------------------
