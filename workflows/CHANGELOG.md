@@ -19,12 +19,13 @@ for contributor and maintainer responsibilities.
 ### Changed
 
 - Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
-  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now fail with an
-  input error when their `predictions` input receives oriented detections (for
-  example through Detections Filter). Before, they recorded the upright bounds
-  of each oriented box as an ordinary box. The step fails also when the sink
-  is disabled or in cooldown. These blocks do not support oriented detections
-  yet. Other predictions are unaffected.
+  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now log a
+  warning when they record an event for oriented detections (which reach their
+  `predictions` input for example through Detections Filter). The recorded
+  event is unchanged: it holds the upright bounds of each oriented box as an
+  ordinary box, and not the oriented shape. The warning is logged once for
+  each recorded event, and not when the sink is disabled or in cooldown, or
+  when the prediction holds no box.
 - Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model
   Monitoring Inference Aggregator
   (`roboflow_core/model_monitoring_inference_aggregator@v1`) now accept the

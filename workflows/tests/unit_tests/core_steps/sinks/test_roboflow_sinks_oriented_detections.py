@@ -1,6 +1,7 @@
 """Roboflow sinks and oriented detections.
 
-* Vision Events and Vision Event Bundle reject oriented detections.
+* Vision Events and Vision Event Bundle record the upright bounds of oriented
+  detections, as before, and log one warning for each recorded event.
 * Dataset Upload v1 and v2 upload the oriented box. The tensor blocks reject
   one case: a non-empty oriented prediction for an image larger than
   ``max_image_size``, because they downscale the image and not the box.
@@ -14,6 +15,7 @@ in a 400x300 px image. Every test runs in the representation selected by
 
 import importlib
 import json
+import logging
 import math
 import tarfile
 from datetime import datetime, timedelta
@@ -63,6 +65,7 @@ from roboflow_workflows.execution_engine.entities.types import (
 )
 from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
@@ -263,14 +266,18 @@ def _run_workflow(
 
 
 # --------------------------------------------------------------------------
-# Vision Events and Vision Event Bundle: oriented detections are rejected
+# Vision Events and Vision Event Bundle: oriented detections are recorded as
+# their upright bounds, with one warning for each recorded event
 # --------------------------------------------------------------------------
 
 
 def _vision_events_block() -> Tuple[ModuleType, WorkflowBlock]:
     module = _module("vision_events.v1")
     return module, module.RoboflowVisionEventsBlockV1(
-        api_key="key", background_tasks=None, thread_pool_executor=None
+        api_key="key",
+        background_tasks=None,
+        thread_pool_executor=None,
+        platform_client=_platform_client(),
     )
 
 
@@ -278,6 +285,7 @@ def _run_vision_events(
     block: WorkflowBlock,
     predictions: Optional[Union[sv.Detections, TensorNativeDetections]],
     disable_sink: bool,
+    cooldown_seconds: int = 0,
 ) -> BlockResult:
     return block.run(
         input_image=_image(),
@@ -288,26 +296,152 @@ def _run_vision_events(
         custom_metadata={},
         fire_and_forget=False,
         disable_sink=disable_sink,
-        cooldown_seconds=0,
+        cooldown_seconds=cooldown_seconds,
         qc_result="pass",
     )
 
 
-@pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("disable_sink", [False, True])
-def test_vision_events_rejects_oriented_detections(
-    empty: bool, disable_sink: bool
+def _post_response() -> mock.MagicMock:
+    response = mock.MagicMock(status_code=200)
+    response.json.return_value = {"sourceId": "source-1", "url": "url"}
+    return response
+
+
+def _sent_event(post: mock.MagicMock) -> dict:
+    """Return the JSON body of the one event sent through the mocked client."""
+    [event] = [
+        call.kwargs["json"] for call in post.call_args_list if "json" in call.kwargs
+    ]
+    return event
+
+
+def _oriented_warnings(
+    caplog: pytest.LogCaptureFixture, module: ModuleType
+) -> List[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == module.__name__
+        and record.levelno == logging.WARNING
+        and "oriented" in record.getMessage()
+    ]
+
+
+def _assert_upright_bounds_of_the_tilted_box(box: dict) -> None:
+    assert set(box) == {"class", "x", "y", "width", "height", "confidence"}
+    assert box["class"] == "forklift"
+    assert box["confidence"] == pytest.approx(0.9)
+    assert (box["x"], box["y"]) == pytest.approx((200.0, 150.0), abs=1e-2)
+    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-2)
+
+
+def test_vision_events_records_the_upright_bounds_of_oriented_detections(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     module, block = _vision_events_block()
 
-    with mock.patch.object(module.requests, "post") as post:
-        with pytest.raises(RuntimeInputError) as error:
-            _run_vision_events(block, _oriented(empty=empty), disable_sink)
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        module.requests, "post", return_value=_post_response()
+    ) as post:
+        result = _run_vision_events(block, _oriented(), disable_sink=False)
 
-    message = str(error.value)
-    assert "roboflow_core/roboflow_vision_events@v1" in message
-    assert "does not support oriented detections" in message
+    assert result["error_status"] is False, result
+    assert result["message"] == "Vision event sent successfully"
+    [image] = _sent_event(post)["images"]
+    [box] = image["objectDetections"]
+    _assert_upright_bounds_of_the_tilted_box(box)
+    assert _oriented_warnings(caplog, module) == [
+        "`roboflow_core/roboflow_vision_events@v1` received oriented detections. "
+        "The event does not record the oriented shape of the boxes: it records "
+        "only their upright bounds."
+    ]
+
+
+def test_vision_events_sends_the_same_event_for_oriented_and_upright_detections() -> (
+    None
+):
+    module, _ = _vision_events_block()
+    events = []
+
+    for predictions in [_oriented(), _upright()]:
+        _, block = _vision_events_block()
+        with mock.patch.object(
+            module.requests, "post", return_value=_post_response()
+        ) as post:
+            _run_vision_events(block, predictions, disable_sink=False)
+        event = _sent_event(post)
+        [box] = event["images"][0].pop("objectDetections")
+        _assert_upright_bounds_of_the_tilted_box(box)
+        del event["eventId"], event["timestamp"]
+        events.append(event)
+
+    assert events[0] == events[1]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_vision_events_with_a_disabled_sink_returns_as_for_upright_detections(
+    empty: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    module, block = _vision_events_block()
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        module.requests, "post"
+    ) as post:
+        result = _run_vision_events(block, _oriented(empty=empty), disable_sink=True)
+        expected = _run_vision_events(block, _upright(), disable_sink=True)
+
+    assert result == expected
+    assert result == {
+        "error_status": False,
+        "throttling_status": False,
+        "event_id": "",
+        "message": "Sink was disabled by parameter `disable_sink`",
+        "videos": [],
+    }
     assert post.call_count == 0
+    assert _oriented_warnings(caplog, module) == []
+
+
+def test_vision_events_warns_once_for_each_recorded_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    module, block = _vision_events_block()
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        module.requests, "post", return_value=_post_response()
+    ):
+        first = _run_vision_events(
+            block, _oriented(), disable_sink=False, cooldown_seconds=1000
+        )
+        second = _run_vision_events(
+            block, _oriented(), disable_sink=False, cooldown_seconds=1000
+        )
+
+    assert first["throttling_status"] is False
+    assert second["throttling_status"] is True
+    assert len(_oriented_warnings(caplog, module)) == 1
+
+
+@pytest.mark.parametrize("predictions", ["upright", "empty oriented", None])
+def test_vision_events_does_not_warn_without_an_oriented_box(
+    predictions: Optional[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    module, block = _vision_events_block()
+    has_box = predictions == "upright"
+    predictions = {
+        "upright": _upright,
+        "empty oriented": lambda: _oriented(empty=True),
+        None: lambda: None,
+    }[predictions]()
+
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        module.requests, "post", return_value=_post_response()
+    ) as post:
+        result = _run_vision_events(block, predictions, disable_sink=False)
+
+    assert result["error_status"] is False, result
+    assert ("objectDetections" in _sent_event(post)["images"][0]) is has_box
+    assert _oriented_warnings(caplog, module) == []
 
 
 @pytest.mark.parametrize("predictions", ["upright", None])
@@ -332,7 +466,9 @@ def test_vision_events_keeps_accepting_other_predictions(
 
 
 def _run_bundle(
-    predictions: Union[sv.Detections, TensorNativeDetections], directory: Path
+    predictions: Union[sv.Detections, TensorNativeDetections],
+    directory: Path,
+    disable_sink: bool = False,
 ) -> BlockResult:
     module = _module("vision_events_bundle.v1")
     [block_class] = [
@@ -355,38 +491,83 @@ def _run_bundle(
         event_type="quality_check",
         custom_metadata={},
         fire_and_forget=False,
-        disable_sink=False,
+        disable_sink=disable_sink,
         solution=None,
         cooldown_seconds=0,
         qc_result="pass",
     )
 
 
-@pytest.mark.parametrize("empty", [False, True])
-def test_vision_event_bundle_rejects_oriented_detections(
-    empty: bool, tmp_path: Path
-) -> None:
-    with pytest.raises(RuntimeInputError) as error:
-        _run_bundle(_oriented(empty=empty), tmp_path)
-
-    message = str(error.value)
-    assert "roboflow_core/vision_event_bundle@v1" in message
-    assert "does not support oriented detections" in message
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_vision_event_bundle_keeps_writing_upright_detections(
-    tmp_path: Path,
-) -> None:
-    result = _run_bundle(_upright(), tmp_path)
-
+def _bundle_image_entry(result: BlockResult) -> dict:
     assert result["error_status"] is False, result
     with tarfile.open(result["bundle_path"], mode="r:gz") as bundle:
         payload = json.loads(bundle.extractfile("payload.json").read())
-    [box] = payload["images"][0]["objectDetections"]
-    assert box["class"] == "forklift"
-    assert (box["x"], box["y"]) == pytest.approx((200.0, 150.0), abs=1e-2)
-    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-2)
+    [entry] = payload["images"]
+    return entry
+
+
+def test_vision_event_bundle_records_the_upright_bounds_of_oriented_detections(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    module = _module("vision_events_bundle.v1")
+
+    with caplog.at_level(logging.WARNING):
+        result = _run_bundle(_oriented(), tmp_path)
+
+    [box] = _bundle_image_entry(result)["objectDetections"]
+    _assert_upright_bounds_of_the_tilted_box(box)
+    assert _oriented_warnings(caplog, module) == [
+        "`roboflow_core/vision_event_bundle@v1` received oriented detections. "
+        "The bundle does not record the oriented shape of the boxes: it records "
+        "only their upright bounds."
+    ]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_vision_event_bundle_with_a_disabled_sink_returns_as_for_upright_detections(
+    empty: bool, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    module = _module("vision_events_bundle.v1")
+
+    with caplog.at_level(logging.WARNING):
+        result = _run_bundle(_oriented(empty=empty), tmp_path, disable_sink=True)
+        expected = _run_bundle(_upright(), tmp_path, disable_sink=True)
+
+    assert result == expected
+    assert result == {
+        "error_status": False,
+        "throttling_status": False,
+        "event_id": "",
+        "bundle_path": "",
+        "message": "Sink was disabled by parameter `disable_sink`",
+    }
+    assert list(tmp_path.iterdir()) == []
+    assert _oriented_warnings(caplog, module) == []
+
+
+def test_vision_event_bundle_for_an_empty_oriented_prediction(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    module = _module("vision_events_bundle.v1")
+
+    with caplog.at_level(logging.WARNING):
+        result = _run_bundle(_oriented(empty=True), tmp_path)
+
+    assert "objectDetections" not in _bundle_image_entry(result)
+    assert _oriented_warnings(caplog, module) == []
+
+
+def test_vision_event_bundle_keeps_writing_upright_detections(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    module = _module("vision_events_bundle.v1")
+
+    with caplog.at_level(logging.WARNING):
+        result = _run_bundle(_upright(), tmp_path)
+
+    [box] = _bundle_image_entry(result)["objectDetections"]
+    _assert_upright_bounds_of_the_tilted_box(box)
+    assert _oriented_warnings(caplog, module) == []
 
 
 def _vision_events_step() -> dict:
@@ -416,25 +597,35 @@ def _bundle_step(directory: Path) -> dict:
 
 
 @pytest.mark.parametrize("sink", ["event", "bundle"])
-def test_workflow_with_oriented_detections_fails_at_the_vision_events_sink(
-    sink: str, tmp_path: Path
+def test_workflow_with_oriented_detections_records_the_upright_bounds(
+    sink: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     step = _vision_events_step() if sink == "event" else _bundle_step(tmp_path)
-    module = _module("vision_events.v1")
+    events_module = _module("vision_events.v1")
+    module = events_module if sink == "event" else _module("vision_events_bundle.v1")
 
-    with mock.patch.object(module.requests, "post") as post:
-        with pytest.raises(RuntimeInputError, match="oriented detections"):
-            _run_workflow(
-                [_DETECT, _FILTER, step],
-                _platform_client(),
-                init_parameters={
-                    "workflows_core.allow_access_to_file_system": True,
-                    "workflows_core.allowed_write_directory": None,
-                },
-            )
+    with caplog.at_level(logging.WARNING), mock.patch.object(
+        events_module.requests, "post", return_value=_post_response()
+    ) as post:
+        result = _run_workflow(
+            [_DETECT, _FILTER, step],
+            _platform_client(),
+            init_parameters={
+                "workflows_core.allow_access_to_file_system": True,
+                "workflows_core.allowed_write_directory": None,
+            },
+        )
 
-    assert post.call_count == 0
-    assert list(tmp_path.iterdir()) == []
+    assert result["error_status"] is False, result
+    if sink == "event":
+        [image] = _sent_event(post)["images"]
+        assert list(tmp_path.iterdir()) == []
+    else:
+        image = _bundle_image_entry(result)
+        assert post.call_count == 0
+    [box] = image["objectDetections"]
+    _assert_upright_bounds_of_the_tilted_box(box)
+    assert len(_oriented_warnings(caplog, module)) == 1
 
 
 # --------------------------------------------------------------------------
@@ -766,9 +957,7 @@ _SAMPLING_SKIP = {
 
 
 def _usage(cache: InMemoryWorkflowsCache) -> Optional[int]:
-    active_learning = importlib.import_module(
-        f"{SINKS}.dataset_upload.active_learning"
-    )
+    active_learning = importlib.import_module(f"{SINKS}.dataset_upload.active_learning")
     return active_learning.get_current_strategy_limit_usage(
         cache=cache,
         workspace="workspace",

@@ -52,7 +52,6 @@ from roboflow_workflows.core_steps.sinks.roboflow.vision_events.v1_tensor import
     _normalize_value_base_units,
 )
 from roboflow_workflows.environment import ALLOW_WORKFLOW_BLOCKS_ACCESSING_LOCAL_STORAGE
-from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -92,6 +91,12 @@ from roboflow_workflows.prototypes.block import (
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 
 logger = logging.getLogger(__name__)
+
+ORIENTED_DETECTIONS_WARNING = (
+    "`roboflow_core/vision_event_bundle@v1` received oriented detections. "
+    "The bundle does not record the oriented shape of the boxes: it records only "
+    "their upright bounds."
+)
 
 BUNDLE_FORMAT_VERSION = 1
 
@@ -679,14 +684,6 @@ class VisionEventBundleSinkBlockV1(WorkflowBlock):
         file_name: Optional[str] = None,
         value_base_units: Optional[Union[int, float]] = None,
     ) -> BlockResult:
-        if is_native_obb(predictions):
-            raise RuntimeInputError(
-                public_message="The Write Vision Event Bundle block (`roboflow_core/vision_event_bundle@v1`) does not "
-                "support oriented detections: it would record the upright "
-                "bounds instead of the oriented boxes. Remove the oriented "
-                "predictions from the `predictions` input of this step.",
-                context="workflow_execution | step_execution",
-            )
         if self._disable_sinks or disable_sink:
             return {
                 "error_status": False,
@@ -792,6 +789,8 @@ class VisionEventBundleSinkBlockV1(WorkflowBlock):
             value_base_units=value_base_units,
         )
 
+        if is_native_obb(predictions) and len(predictions) > 0:
+            logger.warning(ORIENTED_DETECTIONS_WARNING)
         self._last_event_fired = datetime.now()
         if fire_and_forget and self._background_tasks:
             self._background_tasks.add_task(task)

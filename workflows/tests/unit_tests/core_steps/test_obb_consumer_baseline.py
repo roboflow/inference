@@ -5,10 +5,10 @@ current latest version of a block that is about to get an OBB-aware version,
 and pins the observed behaviour for the NumPy and the tensor representation.
 Nothing here describes desired behaviour. The pinned versions stay registered
 and unchanged when OBB-aware versions are added next to them, so these cases
-keep passing. A change that edits a pinned version on purpose (the sinks that
-start to reject oriented detections) updates its own cases: the cases of
-Vision Events, Vision Event Bundle and Dataset Upload state the behaviour
-after that change.
+keep passing. A change that edits a pinned version on purpose updates its own
+cases: the cases of Dataset Upload state the behaviour after such a change
+(the tensor blocks reject an oriented upload for a downscaled image). Vision
+Events and Vision Event Bundle keep recording the upright bounds.
 
 Outcome classes:
 
@@ -80,7 +80,6 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
     sv_detections_to_native,
 )
-from roboflow_workflows.prototypes.block import BlockResult
 
 from inference_models.models.base.object_detection import Detections
 
@@ -1204,49 +1203,14 @@ def _dataset_upload(version: str) -> Callable[[], dict]:
     return case
 
 
-_SINK_REJECTS = "raises RuntimeInputError naming oriented detections"
-
-
-def _rejected(function: Callable[[], Any]) -> str:
-    try:
-        function()
-    except RuntimeInputError as error:
-        assert "does not support oriented detections" in str(error)
-        return _SINK_REJECTS
-    return "does not raise"
-
-
 def _vision_events() -> dict:
     module = _module("sinks.roboflow.vision_events.v1")
-
-    def run(disable_sink: bool) -> BlockResult:
-        block = _block(
-            module,
-            api_key="key",
-            background_tasks=None,
-            thread_pool_executor=None,
-            disable_sinks=False,
-        )
-        return block.run(
-            input_image=_image(),
-            output_image=None,
-            predictions=_obb(),
-            event_type="quality_check",
-            solution="solution",
-            custom_metadata={},
-            fire_and_forget=False,
-            disable_sink=disable_sink,
-            cooldown_seconds=0,
-            qc_result="pass",
-        )
-
-    with mock.patch.object(module.requests, "post") as post:
-        observed = {
-            "event": _rejected(lambda: run(disable_sink=False)),
-            "disabled sink": _rejected(lambda: run(disable_sink=True)),
-        }
-    assert post.call_count == 0
-    return observed
+    # The same conversion function the block's own unit tests call.
+    oriented = module._convert_predictions_to_annotations(_obb())
+    upright = module._convert_predictions_to_annotations(_upright_twin(_obb()))
+    box = oriented["objectDetections"][0]
+    assert (box["width"], box["height"]) == pytest.approx((123.923, 94.641), abs=1e-3)
+    return {"event": UPRIGHT_BOUNDS if oriented == upright else "differs"}
 
 
 def _vision_events_bundle(tmp_path: Path) -> dict:
@@ -1280,11 +1244,10 @@ def _vision_events_bundle(tmp_path: Path) -> dict:
             payload = json.loads(bundle.extractfile("payload.json").read())
         return payload["images"][0]["objectDetections"]
 
-    observed = _rejected(lambda: run(_obb(), tmp_path / "oriented"))
-    assert list((tmp_path / "oriented").iterdir()) == []
+    oriented = run(_obb(), tmp_path / "oriented")
     upright = run(_upright_twin(_obb()), tmp_path / "upright")
-    assert upright[0]["width"] == pytest.approx(123.923, abs=1e-3)
-    return {"bundle": observed}
+    assert oriented[0]["width"] == pytest.approx(123.923, abs=1e-3)
+    return {"bundle": UPRIGHT_BOUNDS if oriented == upright else "differs"}
 
 
 _HEADING_CONFLICT = "raises ValueError: Conflicting native class heading semantics"
@@ -1505,13 +1468,10 @@ CASES = {
     # PR H
     "roboflow_dataset_upload@v1": (_dataset_upload("v1"), _UPLOAD),
     "roboflow_dataset_upload@v2": (_dataset_upload("v2"), _UPLOAD),
-    "roboflow_vision_events@v1": (
-        _vision_events,
-        {"event": _SINK_REJECTS, "disabled sink": _SINK_REJECTS},
-    ),
+    "roboflow_vision_events@v1": (_vision_events, {"event": UPRIGHT_BOUNDS}),
     "vision_event_bundle_sink@v1": (
         _vision_events_bundle,
-        {"bundle": _SINK_REJECTS},
+        {"bundle": UPRIGHT_BOUNDS},
     ),
 }
 

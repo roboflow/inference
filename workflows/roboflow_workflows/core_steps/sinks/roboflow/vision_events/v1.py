@@ -42,7 +42,6 @@ from roboflow_workflows.core_steps.sinks.roboflow.vision_events.clip_attachments
     skipped_attachments,
 )
 from roboflow_workflows.environment import API_BASE_URL
-from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     KEYPOINTS_CLASS_ID_KEY_IN_SV_DETECTIONS,
     KEYPOINTS_CLASS_NAME_KEY_IN_SV_DETECTIONS,
@@ -92,6 +91,12 @@ from roboflow_workflows.prototypes.platform_client import (
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 
 logger = logging.getLogger(__name__)
+
+ORIENTED_DETECTIONS_WARNING = (
+    "`roboflow_core/roboflow_vision_events@v1` received oriented detections. "
+    "The event does not record the oriented shape of the boxes: it records only "
+    "their upright bounds."
+)
 
 VALID_EVENT_TYPES = [
     "quality_check",
@@ -730,14 +735,6 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
         confirm_ingestion: bool = False,
         clip_upload_timeout_seconds: float = DEFAULT_CLIP_UPLOAD_TIMEOUT_SECONDS,
     ) -> BlockResult:
-        if is_native_obb(predictions):
-            raise RuntimeInputError(
-                public_message="The Roboflow Vision Events block (`roboflow_core/roboflow_vision_events@v1`) does not "
-                "support oriented detections: it would record the upright "
-                "bounds instead of the oriented boxes. Remove the oriented "
-                "predictions from the `predictions` input of this step.",
-                context="workflow_execution | step_execution",
-            )
         if self._disable_sinks or disable_sink:
             return {
                 "error_status": False,
@@ -853,6 +850,8 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 **clip_task_parameters,
             )
 
+        if is_native_obb(predictions) and len(predictions) > 0:
+            logger.warning(ORIENTED_DETECTIONS_WARNING)
         self._last_event_fired = datetime.now()
         if fire_and_forget and self._background_tasks:
             self._background_tasks.add_task(task)
