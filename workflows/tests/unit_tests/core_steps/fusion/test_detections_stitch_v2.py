@@ -397,9 +397,16 @@ def test_crop_with_grown_rows_stitches_with_a_crop_without_them(
 # crop lacks. Before, `sv.Detections.merge` refused such crops.
 
 # A value that a row may lack: the rows of the other crop are written without it.
-A_ROW_MAY_LACK = [("tracker_id", 3), ("area_px", 200.0), ("time_in_zone", 1.5)]
+A_ROW_MAY_LACK = [("area_px", 200.0), ("time_in_zone", 1.5)]
 # A value stated in every row or in none: it is left out when a crop lacks it.
-EVERY_ROW_OR_NONE = [("velocity", [1.0, 2.0]), ("nearest_target_distance", 4.0)]
+# A tracker id is such a value: the tracking blocks only check whether a
+# prediction has tracker ids, so tracked and untracked crops give an untracked
+# output.
+EVERY_ROW_OR_NONE = [
+    ("tracker_id", 3),
+    ("velocity", [1.0, 2.0]),
+    ("nearest_target_distance", 4.0),
+]
 
 
 def _crops_where_one_states(
@@ -470,17 +477,76 @@ def test_crops_that_state_the_same_optional_value_keep_it(
     assert _values(result, key) == [value, value]
 
 
+@pytest.mark.parametrize("kept", ["left", "right"])
+def test_nms_keeps_the_tracker_id_of_the_row_it_keeps(kept: str) -> None:
+    # given: the same box in both crops; both crops state tracker ids
+    predictions = [
+        oriented(
+            dict(IN_LEFT, tracker_id=3, confidence=0.9 if kept == "left" else 0.7),
+            image=LEFT,
+        ),
+        oriented(dict(AGAIN_IN_RIGHT, tracker_id=7), image=RIGHT),
+    ]
+
+    # when: the more confident row is kept
+    result = _run(predictions, "nms", iou_threshold=0.5)
+
+    # then
+    assert [row["detection_id"] for row in serialized_rows(result)] == [
+        "a" if kept == "left" else "b"
+    ]
+    assert _values(result, "tracker_id") == [3 if kept == "left" else 7]
+
+
 @pytest.mark.parametrize("stated_by", ["left", "right"])
-def test_nms_keeps_the_tracker_id_of_the_row_it_keeps(stated_by: str) -> None:
+def test_nms_keeps_no_tracker_id_when_only_one_crop_is_tracked(stated_by: str) -> None:
     # given: the same box in both crops; only one crop states tracker ids
     predictions = _crops_where_one_states("tracker_id", 3, stated_by)
 
     # when: the more confident row of the left crop is kept
     result = _run(predictions, "nms", iou_threshold=0.5)
 
-    # then
+    # then: the output is untracked, also when the kept row came in with an id
     assert [row["detection_id"] for row in serialized_rows(result)] == ["a"]
-    assert _values(result, "tracker_id") == [3 if stated_by == "left" else "no key"]
+    assert _values(result, "tracker_id") == ["no key"]
+
+
+@pytest.mark.parametrize("strategy", ["none", "nms"])
+@pytest.mark.parametrize("stated_by", ["left", "right"])
+def test_tracked_and_untracked_crops_give_the_output_of_untracked_crops(
+    stated_by: str, strategy: str
+) -> None:
+    # given
+    untracked = [oriented(IN_LEFT, image=LEFT), oriented(AGAIN_IN_RIGHT, image=RIGHT)]
+    mixed = _crops_where_one_states("tracker_id", 3, stated_by)
+
+    # when
+    result = _run(mixed, strategy, iou_threshold=0.5)
+    expected = _run(untracked, strategy, iou_threshold=0.5)
+
+    # then: no row has a tracker id, and nothing else differs
+    assert len(result) == (2 if strategy == "none" else 1)
+    assert set(_values(result, "tracker_id")) == {"no key"}
+    assert serialise_native_obb(result) == serialise_native_obb(expected)
+
+
+def test_tracked_crops_keep_the_tracker_id_of_every_row() -> None:
+    # given: every row of both crops states a tracker id
+    predictions = [
+        oriented(dict(IN_LEFT, tracker_id=3), image=LEFT),
+        oriented(
+            dict(AGAIN_IN_RIGHT, tracker_id=7),
+            dict(CROSSING_IN_RIGHT, tracker_id=8, detection_id="c"),
+            image=RIGHT,
+        ),
+    ]
+
+    # when
+    result = _run(predictions, "none")
+
+    # then
+    assert [row["detection_id"] for row in serialized_rows(result)] == ["a", "b", "c"]
+    assert _values(result, "tracker_id") == [3, 7, 8]
 
 
 @pytest.mark.parametrize("empty_first", [True, False])
@@ -513,11 +579,30 @@ def test_stitched_crops_with_different_optional_values_survive_workflow_json() -
     saved = json.loads(json.dumps(serialise_native_obb(result)))
     replayed = deserialize_native_obb("predictions", saved)
 
+    # then: the area stays with its row; the output is untracked, because
+    # the right crop has no tracker ids
+    assert_native_invariants(replayed)
+    for detections in (result, replayed):
+        assert _values(detections, "tracker_id") == ["no key", "no key"]
+        assert _values(detections, "area_px") == ["no key", 200.0]
+
+
+def test_stitched_tracked_crops_survive_workflow_json() -> None:
+    # given: both crops state tracker ids
+    predictions = [
+        oriented(dict(IN_LEFT, tracker_id=3), image=LEFT),
+        oriented(dict(AGAIN_IN_RIGHT, tracker_id=7), image=RIGHT),
+    ]
+    result = _run(predictions, "none")
+
+    # when: the output is written as Workflow JSON and read back
+    saved = json.loads(json.dumps(serialise_native_obb(result)))
+    replayed = deserialize_native_obb("predictions", saved)
+
     # then
     assert_native_invariants(replayed)
     for detections in (result, replayed):
-        assert _values(detections, "tracker_id") == [3, "no key"]
-        assert _values(detections, "area_px") == ["no key", 200.0]
+        assert _values(detections, "tracker_id") == [3, 7]
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -945,6 +1030,70 @@ def test_workflow_stitches_json_crops_where_one_states_an_optional_value(
     )
     # and the output is a valid Workflow input again
     assert_native_invariants(deserialize_native_obb("crops", result))
+
+
+def _replay_as_workflow_input(prediction: dict) -> dict:
+    """Give stitched JSON to a second workflow as its input and return its output."""
+    definition = {
+        "version": "1.0",
+        "inputs": [
+            {
+                "type": "WorkflowBatchInput",
+                "name": "predictions",
+                "kind": [ORIENTED_KIND],
+            },
+        ],
+        "steps": [
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "keep_all",
+                "predictions": "$inputs.predictions",
+                "operations": KEEP_ALL,
+            }
+        ],
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "result",
+                "selector": "$steps.keep_all.predictions",
+            }
+        ],
+    }
+    (result,) = run_workflow(definition, {"predictions": [prediction]})
+    return result["result"]
+
+
+@pytest.mark.parametrize("behind_a_filter", [True, False])
+@pytest.mark.parametrize("tracked", [(0,), (1,), (0, 1)])
+def test_workflow_output_of_tracked_and_untracked_crops_is_a_workflow_input_again(
+    tracked: tuple, behind_a_filter: bool
+) -> None:
+    # given: crop `index` states the tracker ids 10 * index + 1 and 10 * index + 2
+    crops = [_crop_json(index) for index in (0, 1)]
+    for index in tracked:
+        for row, detection in enumerate(crops[index]["predictions"]):
+            detection["tracker_id"] = 10 * index + row + 1
+
+    # when: the stitched JSON is the input of a second workflow
+    result = _stitch_json_crops(crops, behind_a_filter)
+    replayed = _replay_as_workflow_input(json.loads(json.dumps(result)))
+
+    # then: the tracker ids are kept only when both crops state them
+    expected = [1, 2, 11, 12] if tracked == (0, 1) else ["no key"] * 4
+    for output in (result, replayed):
+        assert [row["detection_id"] for row in output["predictions"]] == [
+            "crop0-0",
+            "crop0-1",
+            "crop1-0",
+            "crop1-1",
+        ]
+        assert [
+            row.get("tracker_id", "no key") for row in output["predictions"]
+        ] == expected
+    # and the second workflow changed no row (the box up to rounding)
+    for row, row_again in zip(result["predictions"], replayed["predictions"]):
+        assert row_again.pop("obb") == pytest.approx(row.pop("obb"))
+        assert row_again == row
 
 
 # T5: manifest.

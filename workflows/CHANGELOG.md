@@ -53,7 +53,11 @@ for contributor and maintainer responsibilities.
     image. With `nms`, overlap is the exact overlap of the rotated boxes, per
     class. The `nmm` strategy fails with an input error for oriented
     detections. Oriented predictions with and without the `prediction_type`
-    and `inference_id` columns can be stitched together.
+    and `inference_id` columns can be stitched together. As in Detections
+    Stitch v1, the output states `tracker_id`, `velocity`, `smoothed_velocity`
+    and `nearest_target_distance` for every detection or for none: when one
+    crop with detections has none, the value is left out of the whole output.
+    So tracked and untracked crops give an untracked output.
   The type names without a version (`DetectionOffset`,
   `DetectionsClassesReplacement`, `DetectionsListRollUp`) still select
   version 1.

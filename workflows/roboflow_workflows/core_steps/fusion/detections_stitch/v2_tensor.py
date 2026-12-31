@@ -1408,9 +1408,11 @@ def stitch_oriented_detections(
     with and without these columns can be stitched together.
 
     Crops can differ in the tracker id and the optional values of their rows
-    (``align_native_obb_optional_values``): a value that a row may lack stays
-    with the rows that have it; ``velocity``, ``smoothed_velocity`` and
-    ``nearest_target_distance`` are left out when a crop with rows lacks them.
+    (``align_native_obb_optional_values``). A value that a row may lack stays
+    with the rows that have it. ``tracker_id``, ``velocity``,
+    ``smoothed_velocity`` and ``nearest_target_distance`` are stated for every
+    row or for none: each is left out of the result when a crop with rows
+    lacks it. So tracked and untracked crops give an untracked result.
 
     Args:
         reference_image: Image that was cut into the crops.
@@ -1495,7 +1497,8 @@ def stitch_oriented_detections(
     merged = re_aligned_predictions[0]
     if any(len(detections) > 0 for detections in re_aligned_predictions):
         # Oriented detections read from Workflow JSON can differ in the tracker
-        # id and the optional values of their rows.
+        # id and the optional values of their rows. Tracker ids are kept only
+        # when every crop with rows has them.
         merged = sv.Detections.merge(
             detections_list=align_native_obb_optional_values(re_aligned_predictions)
         )
