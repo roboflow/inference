@@ -90,6 +90,7 @@ from roboflow_workflows.prototypes.platform_client import (
     OFFLINE_PLATFORM_CLIENT,
     RoboflowPlatformClient,
 )
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 PromptMode = Literal["first_frame", "every_n_frames", "every_frame"]
 
@@ -451,7 +452,7 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                 session.obj_id_metadata = {}
                 session.frames_since_prompt = 0
 
-            frame_np = single_image.numpy_image
+            frame_np = convert_gray_image_to_bgr(single_image.numpy_image)
 
             if should_prompt:
                 boxes_xyxy, per_box_meta = extract_box_prompts(boxes_for_image)

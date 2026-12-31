@@ -52,6 +52,7 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     STATEFUL_VIDEO_HTTP_SOFT_RESTRICTION,
     STILL_IMAGE_INPUT_SOFT_RESTRICTION,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import (
     GCP_SERVERLESS,
     WORKFLOWS_SAM_VIDEO_MASK_REPRESENTATION,
@@ -419,8 +420,10 @@ class SegmentAnything2VideoBlockV1(WorkflowBlock):
                         f"a tensor with {frame.dim()} dim(s). The model's "
                         "_ensure_numpy_image permutes CHW->HWC and assumes this layout."
                     )
+                frame = ensure_color_image(single_image).tensor_image
             else:
-                frame = np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
+                color_image = ensure_color_image(single_image)
+                frame = np.ascontiguousarray(color_image.numpy_image[:, :, ::-1])
 
             if should_prompt:
                 boxes_xyxy, per_box_meta = extract_box_prompts_tensor(boxes_for_image)

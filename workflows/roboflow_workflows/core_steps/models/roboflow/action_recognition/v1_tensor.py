@@ -24,7 +24,7 @@ class _TensorFrameInput:
                     "Action Recognition Model expects a CHW RGB frame tensor."
                 )
             return frame
-        return np.ascontiguousarray(image.numpy_image[:, :, ::-1])
+        return super()._extract_frame(image=image)
 
     @staticmethod
     def _cap_frame_side(frame, max_side):

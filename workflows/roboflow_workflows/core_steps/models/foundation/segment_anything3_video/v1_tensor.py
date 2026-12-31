@@ -77,6 +77,7 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     STATEFUL_VIDEO_HTTP_SOFT_RESTRICTION,
     STILL_IMAGE_INPUT_SOFT_RESTRICTION,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import (
     GCP_SERVERLESS,
     WORKFLOWS_IMAGE_TENSOR_DEVICE,
@@ -144,8 +145,11 @@ def _frame_for_model(single_image: WorkflowImageData):
                 "SAM3 video tracker expects a CHW (3-D) RGB frame tensor; got "
                 f"a tensor with {frame.dim()} dimensions."
             )
-        return frame
-    return np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
+        return ensure_color_image(single_image).tensor_image
+
+    color_image = ensure_color_image(single_image)
+
+    return np.ascontiguousarray(color_image.numpy_image[:, :, ::-1])
 
 
 def _resolve_mask_representation(output_format: VideoMaskFormat) -> str:

@@ -35,6 +35,7 @@ from roboflow_workflows.core_steps.models.workload_presets import (
     REQUIRES_GPU_FOR_LOCAL_EXECUTION,
     hosted_endpoint_disabled_by_flag,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.environment import (
     API_BASE_URL,
     CORE_MODEL_SAM3_ENABLED,
@@ -323,14 +324,15 @@ class SegmentAnything3BlockV1(WorkflowBlock):
 
         results: List[dict] = []
         for single_image in images:
+            color_image = ensure_color_image(single_image)
             # SAM3 converts its input to numpy internally and is colour-agnostic
             # (expects RGB, like the materialised tensor). Pass the tensor when it is
             # already on device, otherwise an RGB host frame — avoiding a forced CHW
             # transpose + H2D that SAM3 would immediately undo.
-            if single_image.is_tensor_materialised():
-                model_image = single_image.tensor_image
+            if color_image.is_tensor_materialised():
+                model_image = color_image.tensor_image
             else:
-                model_image = np.ascontiguousarray(single_image.numpy_image[:, :, ::-1])
+                model_image = np.ascontiguousarray(color_image.numpy_image[:, :, ::-1])
             per_image = self._model_manager.run_tensor_native_inference(
                 model_id,
                 images=[model_image],

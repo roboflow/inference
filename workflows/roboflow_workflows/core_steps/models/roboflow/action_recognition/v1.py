@@ -61,6 +61,7 @@ from roboflow_workflows.prototypes.block import (
 )
 from roboflow_workflows.prototypes.models_provider import ModelsProvider
 from roboflow_workflows.utils.action_recognition import merge_window_segments
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 from inference_models.entities import Confidence
 from inference_models.models.base.action_recognition import WHOLE_VIDEO_MODE
@@ -126,7 +127,9 @@ inference. Source frames intentionally skipped by sampling are not missing.
 
 
 def _extract_rgb_frame(image: WorkflowImageData) -> np.ndarray:
-    return np.ascontiguousarray(image.numpy_image[:, :, ::-1])
+    bgr_image = convert_gray_image_to_bgr(image.numpy_image)
+
+    return np.ascontiguousarray(bgr_image[:, :, ::-1])
 
 
 @dataclass
