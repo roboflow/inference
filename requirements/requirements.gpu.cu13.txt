@@ -1,6 +1,6 @@
 # Dockerfile.onnx.cu13.gpu uses this profile for installation and wheel metadata.
 # PyPI onnxruntime-gpu wheels use CUDA 13 starting with 1.27.0.
-inference-models[torch-cu130]==0.45.1
+inference-models[torch-cu130]==0.45.2
 pynvvideocodec~=2.1.0; platform_machine == "x86_64"
 onnxruntime-gpu>=1.27.0,<1.30.0
 onnxconverter-common>=1.16.0,<2.0.0
