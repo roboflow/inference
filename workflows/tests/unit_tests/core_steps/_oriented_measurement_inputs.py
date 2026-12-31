@@ -10,7 +10,8 @@ Only the tests that run a whole workflow follow the flag.
 
 import importlib
 import math
-from typing import List, Optional, Sequence
+from types import ModuleType
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import supervision as sv
@@ -53,13 +54,15 @@ SHARED_CLASS_ID_ROWS = (
 )
 
 
-def block_module(path: str, *, tensor: bool):
+def block_module(path: str, *, tensor: bool) -> ModuleType:
     """Import ``<path>`` or its tensor sibling from ``core_steps``."""
     name = f"roboflow_workflows.core_steps.{path}" + ("_tensor" if tensor else "")
     return importlib.import_module(name)
 
 
-def oriented_payload(*rows) -> dict:
+def oriented_payload(
+    *rows: Tuple[float, float, float, float, float, float, str]
+) -> dict:
     """Build the JSON an oriented object detection model answers with."""
     return {
         "task_type": "oriented-object-detection",
@@ -79,7 +82,9 @@ def oriented_payload(*rows) -> dict:
     }
 
 
-def oriented(*rows, tensor: bool):
+def oriented(
+    *rows: Tuple[float, float, float, float, float, float, str], tensor: bool
+) -> Union[sv.Detections, Detections]:
     """Build oriented detections as the Oriented Object Detection Model block does.
 
     Args:
@@ -90,7 +95,9 @@ def oriented(*rows, tensor: bool):
     return _from_payload(oriented_payload(*rows), tensor=tensor)
 
 
-def oriented_from_radians(*rows, tensor: bool):
+def oriented_from_radians(
+    *rows: Tuple[Sequence[float], str, int], tensor: bool
+) -> Union[sv.Detections, Detections]:
     """Build oriented detections from boxes given exactly as a model reports them.
 
     Args:
@@ -118,7 +125,7 @@ def oriented_from_radians(*rows, tensor: bool):
     return _from_payload(payload, tensor=tensor)
 
 
-def _from_payload(payload: dict, *, tensor: bool):
+def _from_payload(payload: dict, *, tensor: bool) -> Union[sv.Detections, Detections]:
     image = WorkflowImageData(
         parent_metadata=ImageParentMetadata(parent_id="image"),
         numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
@@ -129,7 +136,9 @@ def _from_payload(payload: dict, *, tensor: bool):
     return native_obb_to_tensor(detections) if tensor else detections
 
 
-def oriented_quadrilateral(corners: Sequence, *, tensor: bool):
+def oriented_quadrilateral(
+    corners: Sequence, *, tensor: bool
+) -> Union[sv.Detections, Detections]:
     """Build one oriented detection whose corners are the given quadrilateral."""
     return replace_native_corners(
         oriented(TILTED, tensor=tensor), np.asarray([corners], dtype=np.float64)
@@ -143,7 +152,7 @@ def upright(
     class_names: Optional[List[str]] = None,
     confidences: Optional[List[float]] = None,
     masks: Optional[np.ndarray] = None,
-):
+) -> Union[sv.Detections, Detections, InstanceDetections]:
     """Build ordinary detections: boxes, or boxes with masks.
 
     Args:
@@ -199,7 +208,9 @@ def box_masks(boxes: Sequence, *, margin: int = 3) -> np.ndarray:
     return masks
 
 
-def row_values(detections, key: str) -> list:
+def row_values(
+    detections: Union[sv.Detections, Detections, InstanceDetections], key: str
+) -> list:
     """Read one per-detection value from either carrier."""
     if isinstance(detections, sv.Detections):
         return list(detections.data[key])
@@ -210,7 +221,7 @@ def kind_names(schema: dict, field: str) -> List[str]:
     """List the kind names a manifest field accepts, in declaration order."""
     names: List[str] = []
 
-    def collect(node) -> None:
+    def collect(node: Any) -> None:
         if isinstance(node, dict):
             for kind in node.get("kind", []):
                 if kind["name"] not in names:

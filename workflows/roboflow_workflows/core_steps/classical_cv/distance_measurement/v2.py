@@ -312,7 +312,7 @@ def measure_distance_with_reference_object(
     reference_width: float,
     reference_height: float,
     reference_axis: Literal["horizontal", "vertical"],
-):
+) -> Dict[str, Union[int, float]]:
     reference_bbox_1 = None
     reference_bbox_2 = None
 
@@ -493,7 +493,7 @@ def has_axis_gap(
 
 def find_reference_bboxes(
     detections: sv.Detections, object_1_class_name: str, object_2_class_name: str
-):
+) -> Tuple[Optional[Tuple[int, int, int, int]], Optional[Tuple[int, int, int, int]]]:
     reference_bbox_1 = None
     reference_bbox_2 = None
 

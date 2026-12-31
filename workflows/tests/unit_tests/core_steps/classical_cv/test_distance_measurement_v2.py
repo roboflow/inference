@@ -6,10 +6,12 @@ sibling. The workflow tests follow ``ENABLE_TENSOR_DATA_REPRESENTATION``.
 """
 
 import math
-from typing import get_args
+from types import ModuleType
+from typing import Optional, Tuple, Type, Union, get_args
 
 import numpy as np
 import pytest
+import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps import loader
 from roboflow_workflows.core_steps.common.oriented import (
@@ -17,6 +19,10 @@ from roboflow_workflows.core_steps.common.oriented import (
     replace_native_corners,
 )
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
+
+from inference_models.models.base.instance_segmentation import InstanceDetections
+from inference_models.models.base.object_detection import Detections
 
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     SHARED_CLASS_ID_ROWS,
@@ -57,15 +63,19 @@ CARD_SETTINGS = dict(
 )
 
 
-def _v1(tensor: bool):
+def _v1(tensor: bool) -> ModuleType:
     return block_module("classical_cv.distance_measurement.v1", tensor=tensor)
 
 
-def _v2(tensor: bool):
+def _v2(tensor: bool) -> ModuleType:
     return block_module("classical_cv.distance_measurement.v2", tensor=tensor)
 
 
-def _run_v2(tensor: bool, predictions, **overrides) -> dict:
+def _run_v2(
+    tensor: bool,
+    predictions: Union[sv.Detections, Detections, InstanceDetections],
+    **overrides: Union[str, float],
+) -> dict:
     arguments = dict(
         CARD_SETTINGS,
         reference_axis="horizontal",
@@ -97,7 +107,9 @@ UPRIGHT_SETTINGS = dict(
 )
 
 
-def _upright(case: str, tensor: bool, with_masks: bool):
+def _upright(
+    case: str, tensor: bool, with_masks: bool
+) -> Union[sv.Detections, Detections, InstanceDetections]:
     boxes = UPRIGHT_BOXES[case]
     return upright(
         boxes,
@@ -107,7 +119,11 @@ def _upright(case: str, tensor: bool, with_masks: bool):
     )
 
 
-def _outcome(block, predictions, **arguments):
+def _outcome(
+    block: WorkflowBlock,
+    predictions: Union[sv.Detections, Detections, InstanceDetections],
+    **arguments: Optional[Union[str, float]],
+) -> Union[BlockResult, Tuple[Type[ValueError], str]]:
     """Return the result of ``run``, or the error it raises."""
     try:
         return block.run(predictions, **arguments)

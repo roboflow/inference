@@ -4,13 +4,18 @@ Every test of the block itself runs for the NumPy block and for its tensor
 sibling. The workflow tests follow ``ENABLE_TENSOR_DATA_REPRESENTATION``.
 """
 
-from typing import get_args
+from types import ModuleType
+from typing import Dict, List, Optional, Tuple, Union, get_args
 
 import numpy as np
 import pytest
+import supervision as sv
 from pydantic import ValidationError
 from roboflow_workflows.core_steps import loader
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+from inference_models.models.base.instance_segmentation import InstanceDetections
+from inference_models.models.base.object_detection import Detections
 
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     TILTED,
@@ -39,15 +44,20 @@ REFERENCE_BOX = [[10, 10, 70, 40]]
 OBJECT_BOXES = [[100, 100, 220, 140], [30, 150, 90, 270], [300, 20, 300, 80]]
 
 
-def _v1(tensor: bool):
+def _v1(tensor: bool) -> ModuleType:
     return block_module("classical_cv.size_measurement.v1", tensor=tensor)
 
 
-def _v2(tensor: bool):
+def _v2(tensor: bool) -> ModuleType:
     return block_module("classical_cv.size_measurement.v2", tensor=tensor)
 
 
-def _run_v2(tensor: bool, reference, objects, dimensions=REFERENCE_DIMENSIONS):
+def _run_v2(
+    tensor: bool,
+    reference: Union[list, sv.Detections, Detections, InstanceDetections],
+    objects: Union[sv.Detections, Detections, InstanceDetections],
+    dimensions: Union[str, Tuple[float, float], List[float]] = REFERENCE_DIMENSIONS,
+) -> Optional[List[Optional[Dict[str, float]]]]:
     block = _v2(tensor).SizeMeasurementBlockV2()
     return block.run(reference, objects, dimensions)["dimensions"]
 

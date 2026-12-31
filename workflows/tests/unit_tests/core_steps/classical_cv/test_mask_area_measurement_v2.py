@@ -4,7 +4,8 @@ Every test of the block itself runs for the NumPy block and for its tensor
 sibling. The workflow tests follow ``ENABLE_TENSOR_DATA_REPRESENTATION``.
 """
 
-from typing import get_args
+from types import ModuleType
+from typing import Union, get_args
 
 import numpy as np
 import pytest
@@ -14,6 +15,9 @@ from pydantic import ValidationError
 from roboflow_workflows.core_steps import loader
 from roboflow_workflows.core_steps.common.oriented import serialise_native_obb
 from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
+
+from inference_models.models.base.instance_segmentation import InstanceDetections
+from inference_models.models.base.object_detection import Detections
 
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
@@ -40,11 +44,11 @@ DETECTION_KINDS = [
 ]
 
 
-def _v1(tensor: bool):
+def _v1(tensor: bool) -> ModuleType:
     return block_module("classical_cv.mask_area_measurement.v1", tensor=tensor)
 
 
-def _v2(tensor: bool):
+def _v2(tensor: bool) -> ModuleType:
     return block_module("classical_cv.mask_area_measurement.v2", tensor=tensor)
 
 
@@ -64,7 +68,10 @@ UPRIGHT_INPUTS = {
 }
 
 
-def _assert_equal_detections(first, second) -> None:
+def _assert_equal_detections(
+    first: Union[sv.Detections, Detections, InstanceDetections],
+    second: Union[sv.Detections, Detections, InstanceDetections],
+) -> None:
     if isinstance(first, sv.Detections):
         assert first == second
         return

@@ -5,6 +5,8 @@ accept oriented detections, with serialized outputs.
 The workflow runs in the data representation the process is configured for.
 """
 
+from typing import Any, Tuple
+
 import numpy as np
 import pytest
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
@@ -124,17 +126,22 @@ WORKFLOW = {
 class FixedOrientedModel:
     """Stands in for the model manager: every image gets the same answer."""
 
-    def __init__(self, *rows) -> None:
+    def __init__(
+        self, *rows: Tuple[float, float, float, float, float, float, str]
+    ) -> None:
         self._rows = rows
 
-    def add_model(self, **_) -> None:
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, **_) -> list:
+    def run_oriented_object_detection(self, **_: Any) -> list:
         return [oriented_payload(*self._rows)]
 
 
-def _run(*rows, workflow: dict = WORKFLOW) -> dict:
+def _run(
+    *rows: Tuple[float, float, float, float, float, float, str],
+    workflow: dict = WORKFLOW,
+) -> dict:
     engine = ExecutionEngine.init(
         workflow_definition=workflow,
         init_parameters={
