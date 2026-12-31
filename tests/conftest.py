@@ -1,6 +1,8 @@
+import importlib.util
 import os
 import sys
 from threading import Thread
+from typing import Optional
 from unittest import mock
 
 import pytest
@@ -23,6 +25,27 @@ os.environ.setdefault("METRICS_COLLECTOR_BASE_URL", "http://127.0.0.1:9")
 os.environ["ONNXRUNTIME_EXECUTION_PROVIDERS"] = (
     "[CUDAExecutionProvider,CPUExecutionProvider]"
 )
+
+SHADOWED_INFERENCE_MODELS_MESSAGE = (
+    "`inference_models` resolved as an empty namespace package. Reinstall with "
+    "`pip install --config-settings editable_mode=compat -e ./inference_models` "
+    "from the repository root (see AGENTS.md)."
+)
+
+
+def _shadowed_inference_models_error() -> Optional[str]:
+    """Return a setup hint if the editable install is shadowed."""
+    spec = importlib.util.find_spec("inference_models")
+    if spec is None or spec.origin is not None:
+        return None
+    return SHADOWED_INFERENCE_MODELS_MESSAGE
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    message = _shadowed_inference_models_error()
+    if message is not None:
+        pytest.exit(message, returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 @pytest.hookimpl(tryfirst=True)

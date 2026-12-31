@@ -25,10 +25,16 @@ Create a Python environment and install the repo in editable mode:
 ```bash
 conda create -n inference-development python=3.11
 conda activate inference-development
-pip install -e ./inference_models -e ./workflows -e ./stream_vision -e .
+pip install --config-settings editable_mode=compat -e ./inference_models \
+    -e ./workflows -e ./stream_vision -e .
 # optional models
-pip install -e ./inference_models -e ./workflows -e ./stream_vision -e ".[sam]"
+pip install --config-settings editable_mode=compat -e ./inference_models \
+    -e ./workflows -e ./stream_vision -e ".[sam]"
 ```
+
+`inference_models` needs `editable_mode=compat`: with the default setuptools
+editable install, the repo-root `inference_models/` project folder shadows the
+real package as an empty namespace package when running Python from the root.
 
 Run development commands from the repository root so the checkout's SDK source
 takes precedence over the installed SDK dependency. The unpublished development
