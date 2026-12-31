@@ -30,6 +30,7 @@ import numpy as np
 import supervision as sv
 import torch
 from pydantic import AliasChoices, ConfigDict, Field
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.query_language.operations.classification_results.base import (
     extract_top_class_tensor_native,
 )
@@ -51,6 +52,7 @@ from roboflow_workflows.core_steps.sinks.roboflow.dataset_upload.active_learning
     return_strategy_credit,
     use_credit_of_matching_strategy,
 )
+from roboflow_workflows.errors import RuntimeInputError
 from roboflow_workflows.execution_engine.constants import (
     IMAGE_DIMENSIONS_KEY,
     INFERENCE_ID_KEY,
@@ -406,7 +408,42 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
         result = []
         predictions = [None] * len(images) if predictions is None else predictions
         image_names = [None] * len(images) if image_name is None else image_name
-        for image, prediction, img_name in zip(images, predictions, image_names):
+        granted = reject_batch_with_downscaled_oriented_prediction(
+            images=images,
+            predictions=predictions,
+            selected=None,
+            target_project=target_project,
+            usage_quota_name=usage_quota_name,
+            persist_predictions=persist_predictions,
+            minutely_usage_limit=minutely_usage_limit,
+            hourly_usage_limit=hourly_usage_limit,
+            daily_usage_limit=daily_usage_limit,
+            max_image_size=max_image_size,
+            fire_and_forget=fire_and_forget,
+            cache=self._cache,
+            background_tasks=self._background_tasks,
+            thread_pool_executor=self._thread_pool_executor,
+            api_key=self._api_key,
+            platform_client=self._platform_client,
+        )
+        for position, (image, prediction, img_name) in enumerate(
+            zip(images, predictions, image_names)
+        ):
+            if (
+                granted is not None
+                and position >= granted
+                and is_downscaled_oriented_prediction(
+                    image=image,
+                    prediction=prediction,
+                    persist_predictions=persist_predictions,
+                    max_image_size=max_image_size,
+                )
+            ):
+                # The batch check found no credit for this item, so it did not
+                # check it. A credit given back since then must not let it
+                # through. Any other item follows the usual quota flow.
+                result.append({"error_status": False, "message": QUOTA_SKIP_MESSAGE})
+                continue
             error_status, message = register_datapoint_at_roboflow(
                 image=image,
                 prediction=prediction,
@@ -431,6 +468,207 @@ class RoboflowDatasetUploadBlockV1(WorkflowBlock):
             )
             result.append({"error_status": error_status, "message": message})
         return result
+
+
+QUOTA_SKIP_MESSAGE = "Registration skipped due to usage quota exceeded"
+
+
+def is_downscaled_oriented_prediction(
+    image: WorkflowImageData,
+    prediction: Optional[TensorNativePrediction],
+    persist_predictions: bool,
+    max_image_size: Tuple[int, int],
+) -> bool:
+    """Tell whether the block would upload oriented detections for a downscaled image.
+
+    Args:
+        image: Image to register.
+        prediction: Prediction of that image.
+        persist_predictions: Whether the block uploads the prediction.
+        max_image_size: `(width, height)` an uploaded image must fit within.
+
+    Returns:
+        bool: True for a non-empty oriented prediction that would be uploaded
+        for an image larger than `max_image_size`.
+    """
+    if not persist_predictions:
+        return False
+    if not is_native_obb(prediction) or len(prediction) == 0:
+        return False
+    height, width = image.get_height_and_width()
+    return width > max_image_size[0] or height > max_image_size[1]
+
+
+def reject_downscaled_oriented_prediction(
+    image: WorkflowImageData,
+    prediction: Optional[TensorNativePrediction],
+    persist_predictions: bool,
+    max_image_size: Tuple[int, int],
+) -> None:
+    """Reject oriented detections whose image is downscaled before the upload.
+
+    `scale_tensor_native_prediction` scales `xyxy` and the image size, but not
+    the corners of oriented boxes. The uploaded annotation would state the
+    downscaled image size and keep the boxes in the coordinates of the
+    original image.
+
+    Args:
+        image: Image to register.
+        prediction: Prediction of that image.
+        persist_predictions: Whether the block uploads the prediction.
+        max_image_size: `(width, height)` an uploaded image must fit within.
+
+    Raises:
+        RuntimeInputError: If a non-empty oriented prediction would be uploaded
+            for an image larger than `max_image_size`.
+    """
+    if not is_downscaled_oriented_prediction(
+        image=image,
+        prediction=prediction,
+        persist_predictions=persist_predictions,
+        max_image_size=max_image_size,
+    ):
+        return
+    height, width = image.get_height_and_width()
+    raise RuntimeInputError(
+        public_message="The Roboflow Dataset Upload block cannot upload "
+        f"oriented detections for an image of size {width}x{height}, "
+        f"larger than `max_image_size` {tuple(max_image_size)}, when the "
+        "tensor data representation is enabled: the image would be "
+        "downscaled and the oriented boxes would not, so the annotation "
+        "would not match the stored image. Raise `max_image_size` to "
+        "the image size or set `persist_predictions` to False.",
+        context="workflow_execution | step_execution",
+    )
+
+
+def reject_batch_with_downscaled_oriented_prediction(
+    images: Batch[WorkflowImageData],
+    predictions: List[Optional[TensorNativePrediction]],
+    selected: Optional[List[bool]],
+    target_project: str,
+    usage_quota_name: str,
+    persist_predictions: bool,
+    minutely_usage_limit: int,
+    hourly_usage_limit: int,
+    daily_usage_limit: int,
+    max_image_size: Tuple[int, int],
+    fire_and_forget: bool,
+    cache: WorkflowsCache,
+    background_tasks: Optional[BackgroundTaskScheduler],
+    thread_pool_executor: Optional[ThreadPoolExecutor],
+    api_key: str,
+    platform_client: Optional[RoboflowPlatformClient] = None,
+) -> Optional[int]:
+    """Reject the whole batch before the first item of it is registered.
+
+    Applies `reject_downscaled_oriented_prediction` to every item the block is
+    about to upload, before any of them is registered or scheduled, so a
+    rejected batch leaves nothing behind. A batch with no such item is left to
+    the per-item flow and nothing is read or written here.
+
+    When the registration runs inside the step, an item is uploaded only if
+    the usage quota has a credit for it. The credits are taken in the order of
+    the batch and all given back before returning, so an item the quota would
+    skip is not rejected.
+
+    Args:
+        images: Images of the batch.
+        predictions: Prediction of each image.
+        selected: Whether each item passed sampling. `None` selects all.
+        target_project: Target project.
+        usage_quota_name: Name of the usage quota.
+        persist_predictions: Whether the block uploads the predictions.
+        minutely_usage_limit: Limit of the quota per minute.
+        hourly_usage_limit: Limit of the quota per hour.
+        daily_usage_limit: Limit of the quota per day.
+        max_image_size: `(width, height)` an uploaded image must fit within.
+        fire_and_forget: Whether the registration is to run in the background.
+        cache: Cache that holds the usage counters.
+        background_tasks: Background tasks scheduler, if any.
+        thread_pool_executor: Thread pool executor, if any.
+        api_key: Roboflow API key.
+        platform_client: Client of the Roboflow platform.
+
+    Returns:
+        Optional[int]: The number of selected items, counted from the start of
+        the batch, that the usage quota had a credit for. The caller must skip
+        the downscaled oriented uploads among the selected items after them,
+        since a credit given back during the upload would let such an item
+        through that was not checked here. The other items after them follow
+        the usual quota flow. `None`
+        when the quota was not read: no item of the batch is a downscaled
+        oriented upload, or the registration runs in the background.
+
+    Raises:
+        RuntimeInputError: If the block would upload oriented detections for
+            an image larger than `max_image_size`.
+    """
+    selected = [True] * len(images) if selected is None else selected
+    items = [
+        (image, prediction)
+        for image, prediction, chosen in zip(images, predictions, selected)
+        if chosen
+    ]
+    if not any(
+        is_downscaled_oriented_prediction(
+            image=image,
+            prediction=prediction,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
+        for image, prediction in items
+    ):
+        return None
+    in_background = fire_and_forget and (background_tasks or thread_pool_executor)
+    matching_strategies_limits = OrderedDict(
+        {
+            usage_quota_name: [
+                StrategyLimit(
+                    limit_type=StrategyLimitType.MINUTELY, value=minutely_usage_limit
+                ),
+                StrategyLimit(
+                    limit_type=StrategyLimitType.HOURLY, value=hourly_usage_limit
+                ),
+                StrategyLimit(
+                    limit_type=StrategyLimitType.DAILY, value=daily_usage_limit
+                ),
+            ]
+        }
+    )
+    workspace_name = None
+    taken_credits = []
+    try:
+        for image, prediction in items:
+            if not in_background:
+                if workspace_name is None:
+                    workspace_name = get_workspace_name(
+                        api_key=api_key, cache=cache, platform_client=platform_client
+                    )
+                strategy_with_spare_credit = use_credit_of_matching_strategy(
+                    cache=cache,
+                    workspace=workspace_name,
+                    project=target_project,
+                    matching_strategies_limits=matching_strategies_limits,
+                )
+                if strategy_with_spare_credit is None:
+                    return len(taken_credits)
+                taken_credits.append(strategy_with_spare_credit)
+            reject_downscaled_oriented_prediction(
+                image=image,
+                prediction=prediction,
+                persist_predictions=persist_predictions,
+                max_image_size=max_image_size,
+            )
+    finally:
+        for strategy_name in taken_credits:
+            return_strategy_credit(
+                cache=cache,
+                workspace=workspace_name,
+                project=target_project,
+                strategy_name=strategy_name,
+            )
+    return None if in_background else len(taken_credits)
 
 
 def register_datapoint_at_roboflow(
@@ -477,6 +715,14 @@ def register_datapoint_at_roboflow(
         image_name=image_name,
         metadata=metadata,
     )
+    if fire_and_forget and (background_tasks or thread_pool_executor):
+        # An error raised inside the background task would not reach the step.
+        reject_downscaled_oriented_prediction(
+            image=image,
+            prediction=prediction,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
     if fire_and_forget and background_tasks:
         background_tasks.add_task(registration_task)
         return False, "Element registration happens in the background task"
@@ -532,6 +778,21 @@ def execute_registration(
     )
     if strategy_with_spare_credit is None:
         return False, "Registration skipped due to usage quota exceeded"
+    try:
+        reject_downscaled_oriented_prediction(
+            image=image,
+            prediction=prediction,
+            persist_predictions=persist_predictions,
+            max_image_size=max_image_size,
+        )
+    except RuntimeInputError:
+        return_strategy_credit(
+            cache=cache,
+            workspace=workspace_name,
+            project=target_project,
+            strategy_name=strategy_with_spare_credit,
+        )
+        raise
     credit_to_be_returned = False
     try:
         local_image_id = image_name if image_name else str(uuid4())
@@ -661,6 +922,15 @@ def register_datapoint(
         if len(detections) > 0:
             image_metadata = detections.image_metadata or {}
             inference_id = image_metadata.get(INFERENCE_ID_KEY)
+            if is_native_obb(detections):
+                # Oriented detections state the inference id in every row; the
+                # numpy sibling reads the first row. After Detections Combine
+                # and a filter the header keeps the id of a removed row. A row
+                # without an id takes the header one.
+                first_row = (detections.bboxes_metadata or [None])[0] or {}
+                row_inference_id = first_row.get(INFERENCE_ID_KEY)
+                if row_inference_id is not None:
+                    inference_id = str(row_inference_id)
     annotation_follows = not is_prediction_registration_forbidden(prediction=prediction)
     roboflow_image_id = safe_register_image_at_roboflow(
         target_project=target_project,

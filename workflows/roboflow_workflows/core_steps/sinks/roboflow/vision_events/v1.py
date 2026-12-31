@@ -22,6 +22,7 @@ from pydantic import (
     field_validator,
 )
 from roboflow_workflows.core_steps.common.keypoints import real_keypoints_count
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.serializers import mask_to_polygon
 from roboflow_workflows.core_steps.common.workload_presets import (
     COOLDOWN_ACTUAL_RESTRICTION,
@@ -90,6 +91,12 @@ from roboflow_workflows.prototypes.platform_client import (
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 
 logger = logging.getLogger(__name__)
+
+ORIENTED_DETECTIONS_WARNING = (
+    "`roboflow_core/roboflow_vision_events@v1` received oriented detections. "
+    "The event does not record the oriented shape of the boxes: it records only "
+    "their upright bounds."
+)
 
 VALID_EVENT_TYPES = [
     "quality_check",
@@ -843,6 +850,8 @@ class RoboflowVisionEventsBlockV1(WorkflowBlock):
                 **clip_task_parameters,
             )
 
+        if is_native_obb(predictions) and len(predictions) > 0:
+            logger.warning(ORIENTED_DETECTIONS_WARNING)
         self._last_event_fired = datetime.now()
         if fire_and_forget and self._background_tasks:
             self._background_tasks.add_task(task)

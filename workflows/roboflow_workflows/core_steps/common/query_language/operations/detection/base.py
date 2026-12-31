@@ -9,7 +9,8 @@ from roboflow_workflows.core_steps.analytics.velocity.v1 import (
     SPEED_KEY_IN_SV_DETECTIONS,
     VELOCITY_KEY_IN_SV_DETECTIONS,
 )
-from roboflow_workflows.core_steps.common.oriented import NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented import CORNERS, NATIVE_OBB
+from roboflow_workflows.core_steps.common.oriented_geometry import quad_area
 from roboflow_workflows.core_steps.common.query_language.entities.enums import (
     DetectionsProperty,
 )
@@ -48,6 +49,15 @@ def _extract_class_name(detection: tuple) -> str:
     return class_name.item()
 
 
+def _extract_size(detection: tuple) -> float:
+    # An oriented detection: the area of the box itself, not of its upright bounds.
+    # An oriented detection without corners keeps the bounds area.
+    if (detection[5] or {}).get(NATIVE_OBB) and CORNERS in detection[5]:
+        return quad_area([detection[5][CORNERS]]).item()
+    xyxy = detection[0]
+    return ((xyxy[3] - xyxy[1]) * (xyxy[2] - xyxy[0])).item()
+
+
 DETECTION_PROPERTY_EXTRACTION = {
     DetectionsProperty.X_MIN: lambda x: x[0][0].item(),
     DetectionsProperty.Y_MIN: lambda x: x[0][1].item(),
@@ -56,9 +66,7 @@ DETECTION_PROPERTY_EXTRACTION = {
     DetectionsProperty.CONFIDENCE: lambda x: x[2].item(),
     DetectionsProperty.CLASS_ID: lambda x: x[3].item(),
     DetectionsProperty.CLASS_NAME: _extract_class_name,
-    DetectionsProperty.SIZE: lambda x: (
-        (x[0][3] - x[0][1]) * (x[0][2] - x[0][0])
-    ).item(),
+    DetectionsProperty.SIZE: _extract_size,
     DetectionsProperty.CENTER: lambda x: (
         x[0][0] + (x[0][2] - x[0][0]) / 2,
         x[0][1] + (x[0][3] - x[0][1]) / 2,
@@ -173,6 +181,18 @@ def _extract_tracker_id_tensor_native(detection: tuple) -> Optional[int]:
     return int(tracker_id)
 
 
+def _extract_size_tensor_native(detection: tuple) -> float:
+    # An oriented detection: the area of the box itself, not of its upright bounds.
+    # An oriented detection without corners (Detections Stitch v1 with non-max
+    # merging returns them) keeps the bounds area.
+    if (
+        (detection[6] or {}).get(NATIVE_OBB) or (detection[5] or {}).get(NATIVE_OBB)
+    ) and (detection[5] or {}).get(CORNERS) is not None:
+        return quad_area([detection[5][CORNERS]]).item()
+    xyxy = detection[0]
+    return float((xyxy[3] - xyxy[1]) * (xyxy[2] - xyxy[0]))
+
+
 DETECTION_PROPERTY_EXTRACTION_TENSOR_NATIVE = {
     DetectionsProperty.X_MIN: lambda x: float(x[0][0]),
     DetectionsProperty.Y_MIN: lambda x: float(x[0][1]),
@@ -181,7 +201,7 @@ DETECTION_PROPERTY_EXTRACTION_TENSOR_NATIVE = {
     DetectionsProperty.CONFIDENCE: lambda x: (None if x[3] is None else float(x[3])),
     DetectionsProperty.CLASS_ID: lambda x: None if x[2] is None else int(x[2]),
     DetectionsProperty.CLASS_NAME: _extract_class_name_tensor_native,
-    DetectionsProperty.SIZE: lambda x: float((x[0][3] - x[0][1]) * (x[0][2] - x[0][0])),
+    DetectionsProperty.SIZE: _extract_size_tensor_native,
     DetectionsProperty.CENTER: lambda x: (
         float(x[0][0] + (x[0][2] - x[0][0]) / 2),
         float(x[0][1] + (x[0][3] - x[0][1]) / 2),
