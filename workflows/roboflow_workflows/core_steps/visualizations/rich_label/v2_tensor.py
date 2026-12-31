@@ -34,7 +34,10 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_oriented_detection_labels,
     compute_adaptive_rich_font_size,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -379,6 +382,8 @@ class RichLabelVisualizationBlockV2(ColorableVisualizationBlock):
         border_radius: Optional[int],
         max_line_length: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)

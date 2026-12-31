@@ -13,7 +13,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     PredictionsVisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -230,6 +233,8 @@ class ModelComparisonVisualizationBlockV2(PredictionsVisualizationBlock):
         opacity: Optional[float],
         copy_image: bool,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # The footprint of every oriented box (a rectangle, or a quadrilateral
         # after a perspective correction) becomes its mask; the inputs are not
         # changed.

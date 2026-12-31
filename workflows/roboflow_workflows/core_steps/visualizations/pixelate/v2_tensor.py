@@ -40,6 +40,7 @@ from roboflow_workflows.prototypes.block import (
     DependentResource,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import drop_single_channel_axis
 
 TYPE: str = "roboflow_core/pixelate_visualization@v2"
 SHORT_DESCRIPTION = "Pixelate detected objects in an image."
@@ -209,7 +210,7 @@ class PixelateVisualizationBlockV2(PredictionsVisualizationBlock):
             pixel_size,
         )
 
-        scene = image.numpy_image
+        scene = drop_single_channel_axis(image.numpy_image)
         if copy_image:
             scene = scene.copy()
         else:

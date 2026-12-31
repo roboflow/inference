@@ -13,7 +13,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     PredictionsVisualizationBlock,
     PredictionsVisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -193,6 +196,8 @@ class BackgroundColorVisualizationBlockV2(PredictionsVisualizationBlock):
         color: str,
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         if is_native_obb(predictions):
             # The footprint of every box (a rectangle, or a quadrilateral after a
             # perspective correction) becomes its mask; the input is not changed.

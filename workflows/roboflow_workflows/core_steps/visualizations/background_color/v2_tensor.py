@@ -17,7 +17,10 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     PredictionsVisualizationManifest,
     to_supervision_for_annotation,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -199,6 +202,8 @@ class BackgroundColorVisualizationBlockV2(PredictionsVisualizationBlock):
         color: str,
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # Detected on the native carrier: the supervision view built below has
         # no header.
         oriented_corners = (
