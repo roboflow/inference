@@ -216,18 +216,21 @@ class WorkflowsVideoSink:
                     or value.get("type") != "base64"
                 ):
                     continue
+                image = load_image_bgr(value)
                 if key not in stream_sinks:
                     video_target_path = _generate_target_path_for_video(
                         output_directory=self._output_directory,
                         source_id=stream_idx,
                         field_name=key,
                     )
+                    height, width = image.shape[:2]
                     stream_sinks[key] = VideoSink(
                         target_path=video_target_path,
-                        video_info=self._source_video_info,
+                        video_info=sv.VideoInfo(
+                            width=width, height=height, fps=self._source_video_info.fps
+                        ),
                     )
                     stream_sinks[key].start()
-                image = load_image_bgr(value)
                 stream_sinks[key].write_frame(frame=image)
 
     def release(self) -> Optional[Dict[str, str]]:
@@ -310,6 +313,10 @@ class VideoSink:
         )
 
     def write_frame(self, frame: np.ndarray):
+        # cv2.VideoWriter skips frames of any other size than it was opened with.
+        resolution_wh = self.video_info.resolution_wh
+        if (frame.shape[1], frame.shape[0]) != resolution_wh:
+            frame = sv.letterbox_image(image=frame, resolution_wh=resolution_wh)
         self.__writer.write(frame)
 
     def release(self) -> None:
