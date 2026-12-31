@@ -2,7 +2,7 @@ import os
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar, Union
 
 from inference_sdk.config import (
     ENABLE_INTERNAL_REMOTE_EXEC_HEADER,
@@ -13,6 +13,9 @@ from inference_sdk.config import (
 from inference_sdk.http.utils.iterables import make_batches
 from inference_sdk.http.utils.requests import inject_images_into_payload
 
+# SDK loaders return ResizeScale, but callers can also supply plain floats.
+ScaleT = TypeVar("ScaleT", bound=float)
+
 
 class ImagePlacement(Enum):
     DATA = "data"
@@ -20,7 +23,7 @@ class ImagePlacement(Enum):
 
 
 @dataclass(frozen=True)
-class RequestData:
+class RequestData(Generic[ScaleT]):
     """Data class for request data.
 
     Attributes:
@@ -30,7 +33,9 @@ class RequestData:
         parameters: The parameters of the request.
         data: The data of the request.
         payload: The payload of the request.
-        image_scaling_factors: The scaling factors of the images.
+        image_scaling_factors: Per-image scales. SDK loaders provide ResizeScale
+            for resized images and None otherwise. A plain float supplied by
+            a caller remains a plain float.
     """
 
     url: str
@@ -39,18 +44,18 @@ class RequestData:
     parameters: Optional[Dict[str, Union[str, List[str]]]]
     data: Optional[Union[str, bytes]]
     payload: Optional[Dict[str, Any]]
-    image_scaling_factors: List[Optional[float]]
+    image_scaling_factors: List[Optional[ScaleT]]
 
 
 def prepare_requests_data(
     url: str,
-    encoded_inference_inputs: List[Tuple[str, Optional[float]]],
+    encoded_inference_inputs: Sequence[Tuple[str, Optional[ScaleT]]],
     headers: Optional[Dict[str, str]],
     parameters: Optional[Dict[str, Union[str, List[str]]]],
     payload: Optional[Dict[str, Any]],
     max_batch_size: int,
     image_placement: ImagePlacement,
-) -> List[RequestData]:
+) -> List[RequestData[ScaleT]]:
     """Prepare requests data.
 
     Args:
@@ -87,12 +92,12 @@ def prepare_requests_data(
 
 def assembly_request_data(
     url: str,
-    batch_inference_inputs: List[Tuple[str, Optional[float]]],
+    batch_inference_inputs: List[Tuple[str, Optional[ScaleT]]],
     headers: Optional[Dict[str, str]],
     parameters: Optional[Dict[str, Union[str, List[str]]]],
     payload: Optional[Dict[str, Any]],
     image_placement: ImagePlacement,
-) -> RequestData:
+) -> RequestData[ScaleT]:
     """Assemble request data.
 
     Args:

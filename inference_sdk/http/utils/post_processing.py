@@ -5,13 +5,16 @@ import numpy as np
 from PIL import Image
 from requests import Response
 
-from inference_sdk.http.entities import ModelDescription, VisualisationResponseFormat
+from inference_sdk.http.entities import (
+    ModelDescription,
+    ResizeScale,
+    VisualisationResponseFormat,
+)
 from inference_sdk.http.utils.encoding import (
     bytes_to_opencv_image,
     bytes_to_pillow_image,
     encode_base_64,
 )
-from inference_sdk.http.utils.pre_processing import _ResizeScale
 
 CONTENT_TYPE_HEADERS = ["content-type", "Content-Type"]
 IMAGES_TRANSCODING_METHODS = {
@@ -202,7 +205,7 @@ def transform_visualisation_bytes(
 
 
 def _original_dimensions(image: dict, scaling_factor: float) -> Dict[str, int]:
-    if isinstance(scaling_factor, _ResizeScale):
+    if isinstance(scaling_factor, ResizeScale):
         width, height = scaling_factor.original_size
     else:
         width = round(image["width"] / scaling_factor)
@@ -211,7 +214,7 @@ def _original_dimensions(image: dict, scaling_factor: float) -> Dict[str, int]:
 
 
 def _axis_scales(scaling_factor: float) -> Tuple[float, float]:
-    if isinstance(scaling_factor, _ResizeScale):
+    if isinstance(scaling_factor, ResizeScale):
         return scaling_factor.axis_scales
     return scaling_factor, scaling_factor
 
@@ -244,12 +247,17 @@ def adjust_prediction_to_client_scaling_factor(
         prediction["original_image"] = _original_dimensions(
             image=original_image, scaling_factor=scaling_factor
         )
-        mask_metadata["scale_x"] = (
-            prediction["original_image"]["width"] / mask_metadata["width"]
-        )
-        mask_metadata["scale_y"] = (
-            prediction["original_image"]["height"] / mask_metadata["height"]
-        )
+        # The grid spans the image sent to the server, not the source extent.
+        # Bare floats retain the legacy mapping to rounded source dimensions.
+        if isinstance(scaling_factor, ResizeScale):
+            sx, sy = scaling_factor.axis_scales
+            width = original_image["width"] / sx
+            height = original_image["height"] / sy
+        else:
+            width = prediction["original_image"]["width"]
+            height = prediction["original_image"]["height"]
+        mask_metadata["scale_x"] = width / mask_metadata["width"]
+        mask_metadata["scale_y"] = height / mask_metadata["height"]
         return prediction
 
     if "image" in prediction:
@@ -260,10 +268,18 @@ def adjust_prediction_to_client_scaling_factor(
     if predictions_should_not_be_post_processed(prediction=prediction):
         return prediction
     if prediction.get("task_type") == "oriented-object-detection":
+        sx, sy = _axis_scales(scaling_factor)
         for row in prediction["predictions"]:
             if "obb" in row:
-                row["obb"] = [v / scaling_factor for v in row["obb"][:4]] + [
-                    row["obb"][4]
+                cx, cy, width, height, angle = row["obb"]
+                # Side lengths follow the rotated axes, not image x and y.
+                # Keep the nominal scale for them and preserve the angle.
+                row["obb"] = [
+                    cx / sx,
+                    cy / sy,
+                    width / scaling_factor,
+                    height / scaling_factor,
+                    angle,
                 ]
         return prediction
     if "points" in prediction["predictions"][0]:

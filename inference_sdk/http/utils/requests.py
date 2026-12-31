@@ -1,5 +1,5 @@
 import re
-from typing import List, Optional, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 from requests import Response
 
@@ -62,7 +62,7 @@ def deduct_api_key(match: re.Match) -> str:
 
 def inject_images_into_payload(
     payload: dict,
-    encoded_images: List[Tuple[str, Optional[float]]],
+    encoded_images: Sequence[Tuple[str, Optional[float]]],
     key: str = "image",
 ) -> dict:
     """Inject images into the payload.
