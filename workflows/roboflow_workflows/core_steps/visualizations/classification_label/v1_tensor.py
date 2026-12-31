@@ -10,7 +10,10 @@ from roboflow_workflows.core_steps.visualizations.common.base_colorable_tensor i
 from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.constants import (
     CLASS_NAMES_KEY,
     IMAGE_DIMENSIONS_KEY,
@@ -271,6 +274,8 @@ class ClassificationLabelVisualizationBlockV1(ColorableVisualizationBlock):
         text_padding: Optional[int],
         border_radius: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         predictions = to_legacy_classification_prediction(predictions)
         try:
             # Detect task type from predictions

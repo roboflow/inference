@@ -10,7 +10,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     VisualizationBlock,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_KIND,
@@ -186,6 +189,8 @@ class LineCounterZoneVisualizationBlockV1(VisualizationBlock):
         count_out: int,
         opacity: float,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         zone_fingerprint = hashlib.md5(str(zone).encode()).hexdigest()
         key = f"{zone_fingerprint}_{color}_{opacity}_{image.numpy_image.shape}"
         x1, y1 = zone[0]

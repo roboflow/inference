@@ -17,6 +17,7 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     VisualizationManifest,
 )
 from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
     pad_key_points_to_edges,
     str_to_color,
 )
@@ -429,6 +430,8 @@ class KeypointVisualizationBlockV1(VisualizationBlock):
         radius: Optional[int],
         edges: Optional[List[Tuple[int, int]]] = None,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         if (
             annotator_type == "edge"
             and not edges

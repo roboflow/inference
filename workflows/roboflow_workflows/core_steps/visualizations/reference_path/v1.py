@@ -7,7 +7,10 @@ from roboflow_workflows.core_steps.visualizations.common.base import (
     OUTPUT_IMAGE_KEY,
     VisualizationManifest,
 )
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     INTEGER_KIND,
@@ -154,6 +157,8 @@ class ReferencePathVisualizationBlockV1(WorkflowBlock):
         color: str,
         thickness: int,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         reference_path_array = np.array(reference_path)[:, :2].astype(np.int32)
         scene = image.numpy_image
         if copy_image:

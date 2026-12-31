@@ -14,6 +14,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -172,6 +173,8 @@ class ColorVisualizationBlockV1(ColorableVisualizationBlock):
         color_axis: Optional[str],
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # sv.ColorAnnotator fills the `xyxy` box rectangle and never reads
         # `.mask`; skip the device->host dense-mask materialisation.
         predictions = to_supervision_for_annotation(

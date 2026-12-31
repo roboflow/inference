@@ -134,4 +134,4 @@ def test_polygon_zone_visualization_block_accepts_gray_after_color() -> None:
 
     # then
     assert not np.array_equal(color_result, color_image)
-    assert np.array_equal(gray_result, color_result[:, :, 0])
+    assert np.array_equal(gray_result, color_result)

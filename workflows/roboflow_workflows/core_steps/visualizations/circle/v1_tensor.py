@@ -14,6 +14,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import INTEGER_KIND, Selector
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -168,6 +169,8 @@ class CircleVisualizationBlockV1(ColorableVisualizationBlock):
         color_axis: Optional[str],
         thickness: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         # sv.CircleAnnotator draws from `xyxy` only and never reads `.mask`;
         # skip the device->host dense-mask materialisation.
         predictions = to_supervision_for_annotation(

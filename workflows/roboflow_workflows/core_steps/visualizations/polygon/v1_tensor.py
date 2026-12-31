@@ -17,6 +17,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -185,6 +186,8 @@ class PolygonVisualizationBlockV1(ColorableVisualizationBlock):
         color_axis: Optional[str],
         thickness: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         predictions = to_supervision_for_annotation(predictions)
         annotator = self.getAnnotator(
             color_palette,

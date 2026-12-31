@@ -11,7 +11,10 @@ from roboflow_workflows.core_steps.common.query_language.operations.core import 
     build_operations_chain,
 )
 from roboflow_workflows.core_steps.visualizations.common.base import OUTPUT_IMAGE_KEY
-from roboflow_workflows.core_steps.visualizations.common.utils import str_to_color
+from roboflow_workflows.core_steps.visualizations.common.utils import (
+    ensure_color_image,
+    str_to_color,
+)
 from roboflow_workflows.core_steps.visualizations.text_display.utils import (
     TextLayout,
     calculate_relative_position,
@@ -411,6 +414,8 @@ class TextDisplayVisualizationBlockV1(WorkflowBlock):
         offset_y: int,
         copy_image: bool,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         sizing = TextSizing(
             font_scale=font_scale,
             font_thickness=font_thickness,

@@ -7,6 +7,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_colorable import (
     ColorableVisualizationBlock,
     ColorableVisualizationManifest,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import INTEGER_KIND, Selector
 from roboflow_workflows.execution_engine.entities.workload import (
@@ -172,6 +173,8 @@ class CornerVisualizationBlockV1(ColorableVisualizationBlock):
         thickness: Optional[int],
         corner_length: Optional[int],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         annotator = self.getAnnotator(
             color_palette,
             palette_size,

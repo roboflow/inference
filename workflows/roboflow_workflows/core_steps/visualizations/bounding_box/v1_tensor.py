@@ -35,6 +35,7 @@ from roboflow_workflows.core_steps.visualizations.common.triton_launch import (
     tl,
     triton,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     FLOAT_ZERO_TO_ONE_KIND,
@@ -791,6 +792,8 @@ class BoundingBoxVisualizationBlockV1(ColorableVisualizationBlock):
         thickness: Optional[int],
         roundness: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         detections = (
             split_key_point_prediction(predictions)[1]
             if isinstance(predictions, tuple)

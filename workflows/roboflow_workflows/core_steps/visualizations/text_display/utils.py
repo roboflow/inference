@@ -300,8 +300,8 @@ def draw_background_with_alpha(
     # Alpha blend: result = overlay * alpha + original * (1 - alpha)
     blended = cv2.addWeighted(overlay, alpha, roi, 1 - alpha, 0)
 
-    # Write blended result back to image (cv2 drops the axis of a single channel)
-    img[y1_clamped:y2_clamped, x1_clamped:x2_clamped] = blended.reshape(roi.shape)
+    # Write blended result back to image
+    img[y1_clamped:y2_clamped, x1_clamped:x2_clamped] = blended
 
 
 def draw_background(

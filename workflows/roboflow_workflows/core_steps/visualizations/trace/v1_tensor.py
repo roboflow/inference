@@ -18,6 +18,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
     OUTPUT_IMAGE_KEY,
     to_supervision_for_annotation,
 )
+from roboflow_workflows.core_steps.visualizations.common.utils import ensure_color_image
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.types import (
     INTEGER_KIND,
@@ -215,6 +216,8 @@ class TraceVisualizationBlockV1(ColorableVisualizationBlock):
         trace_length: int,
         thickness: int,
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         predictions = to_supervision_for_annotation(predictions)
         if predictions.tracker_id is None:
             raise ValueError(
