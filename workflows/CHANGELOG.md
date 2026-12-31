@@ -278,6 +278,36 @@ for contributor and maintainer responsibilities.
   to Detections Stitch v1 or Detections Consensus v1 together with detections
   from a model. The step fails with `All data dictionaries must have the same
   keys to merge`. Add the two columns in that block.
+- Query-language operations now follow the oriented box for oriented
+  detections. This applies to every block that runs query-language operations
+  (Detections Filter, Detections Transformation, Property Definition,
+  Expression, Continue If), with both data representations. Results for other
+  detections are unchanged.
+  - `DetectionsShift`, `DetectionsOffset` and `DetectionsRename` accept
+    oriented detections. Before, each raised `does not support native oriented
+    detections`. Their declared input and output kinds now include
+    `oriented_object_detection_prediction`.
+  - `DetectionsShift` moves the corners of each box; its upright bounds follow.
+  - `DetectionsOffset` grows each box along its own axes, around its centre
+    and at the same angle: `offset_x` is added to its width (the side along
+    its front edge), `offset_y` to its height. Boxes are not clamped to the
+    image. A negative offset that uses up the width or the height of a box
+    fails with an input error.
+  - `DetectionsRename` gives names and class ids by the same rules as for
+    other detections. Each box keeps its `heading` flag. `class_heading` of
+    the prediction (the per-class front table) follows the whole mapping, also
+    for classes without a detection in the image, so the table does not depend
+    on what the image holds. A mapping that gives one name to a class with a
+    front and a class without fails with an input error on every image, also
+    on an image without detections.
+  - The `size` property is the area of the box itself. Before, it was the
+    area of its upright bounds (2.44 times too large for a 120x40 box at 30
+    degrees). This changes results of existing Workflows that read `size` of
+    oriented detections: `DetectionsPropertyExtract`,
+    `ExtractDetectionProperty` (for example a size condition in Detections
+    Filter) and `SortDetections` with mode `size`. Oriented detections that
+    carry no corners keep the area of their bounds (Detections Stitch v1 with
+    non-max merging returns such detections with tensor data representation).
 - With `ENABLE_TENSOR_DATA_REPRESENTATION`, Detections Combine v1 keeps the
   image of oriented detections that come from Detection Offset v1 when its
   first input is a Workflow input of kind

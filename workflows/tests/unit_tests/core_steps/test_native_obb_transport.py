@@ -786,13 +786,14 @@ def test_declared_kind_deserialization_uses_current_carrier(
     ],
 )
 @pytest.mark.parametrize("marker", ["both", "image", "rows", "empty"])
-def test_query_geometry_operations_reject_native_without_mutation(
-    monkeypatch, tensor, operation, marker
-):
-    """Reject native geometry through the dispatcher before changing either view."""
-    from roboflow_workflows.core_steps.common.query_language.errors import (
-        InvalidInputTypeError,
-    )
+def test_query_geometry_operations_follow_native_boxes_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tensor: bool,
+    operation: Dict[str, Any],
+    marker: str,
+) -> None:
+    """Apply shift, offset and rename to the oriented box; keep the input as it was."""
+    from roboflow_workflows.core_steps.common.oriented import is_native_obb
     from roboflow_workflows.core_steps.common.query_language.operations.core import (
         execute_operations,
     )
@@ -814,11 +815,51 @@ def test_query_geometry_operations_reject_native_without_mutation(
     before_bounds = np.asarray(transport.xyxy).copy()
     before_serialized = serialise_native_obb(transport)
 
-    with pytest.raises(InvalidInputTypeError, match="native oriented detections"):
-        execute_operations(transport, operations=[operation])
+    result = execute_operations(transport, operations=[operation])
 
     np.testing.assert_array_equal(transport.xyxy, before_bounds)
     assert serialise_native_obb(transport) == before_serialized
+    assert type(result) is type(transport)
+    assert is_native_obb(result)
+    serialized = serialise_native_obb(result)
+    assert len(serialized["predictions"]) == len(before_serialized["predictions"])
+    for row, source in zip(serialized["predictions"], before_serialized["predictions"]):
+        expected = list(source["obb"])
+        expected_class = source["class"]
+        if operation["type"] == "DetectionsShift":
+            expected[0] += 30
+            expected[1] += 20
+        elif operation["type"] == "DetectionsOffset":
+            expected[2] += 20
+            expected[3] += 10
+        else:
+            expected_class = operation["class_map"][source["class"]]
+        assert row["obb"] == pytest.approx(expected)
+        assert row["class"] == expected_class
+        assert row["heading"] is source["heading"]
+        assert row["detection_id"] == source["detection_id"]
+    # The upright bounds follow the corners.
+    corners = [_corners_of(row["obb"]) for row in serialized["predictions"]]
+    expected_bounds = (
+        np.concatenate((np.min(corners, axis=1), np.max(corners, axis=1)), axis=1)
+        if corners
+        else np.empty((0, 4))
+    )
+    np.testing.assert_allclose(np.asarray(result.xyxy), expected_bounds, atol=1e-4)
+
+
+def _corners_of(obb: List[float]) -> np.ndarray:
+    cx, cy, width, height, angle = obb
+    c, s = math.cos(angle), math.sin(angle)
+    local = np.array(
+        [
+            [-width / 2, -height / 2],
+            [width / 2, -height / 2],
+            [width / 2, height / 2],
+            [-width / 2, height / 2],
+        ]
+    )
+    return local @ np.array([[c, s], [-s, c]]) + [cx, cy]
 
 
 @pytest.mark.parametrize("tensor", [False, True])
@@ -1109,7 +1150,7 @@ def test_query_rename_preserves_ordinary_classes_and_ids(
     assert int(result.class_id[0]) == 0
 
 
-def test_query_rename_declaration_excludes_native_kind():
+def test_query_rename_declaration_includes_native_kind() -> None:
     from roboflow_workflows.core_steps.common.query_language.entities.operations import (
         DetectionsRename,
     )
@@ -1118,7 +1159,7 @@ def test_query_rename_declaration_excludes_native_kind():
     for kinds in (schema["input_kind"], schema["output_kind"]):
         names = [kind.name for kind in kinds]
         assert "object_detection_prediction" in names
-        assert "oriented_object_detection_prediction" not in names
+        assert "oriented_object_detection_prediction" in names
 
 
 @pytest.mark.parametrize("tensor", [False, True])
