@@ -18,6 +18,30 @@ for contributor and maintainer responsibilities.
 
 ### Changed
 
+- Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
+  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now log a
+  warning when they record an event for oriented detections (which reach their
+  `predictions` input for example through Detections Filter). The recorded
+  event is unchanged: it holds the upright bounds of each oriented box as an
+  ordinary box, and not the oriented shape. The warning is logged once for
+  each recorded event, and not when the sink is disabled or in cooldown, or
+  when the prediction holds no box.
+- Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model
+  Monitoring Inference Aggregator
+  (`roboflow_core/model_monitoring_inference_aggregator@v1`) now accept the
+  `predictions` output of the Oriented Object Detection Model directly. Before,
+  such a Workflow did not compile. Model Monitoring Inference Aggregator takes
+  `model_id` from a step output only, and the Oriented Object Detection Model
+  has no `model_id` output, so the id must come from another step.
+- With `ENABLE_TENSOR_DATA_REPRESENTATION`, Roboflow Dataset Upload v1 and v2
+  now fail with an input error when they would upload oriented detections for
+  an image larger than `max_image_size`. Before, they stored the downscaled
+  image with the oriented boxes in the coordinates of the original image.
+  Raise `max_image_size` to the image size, or set `persist_predictions` to
+  false. Uploads of oriented detections for images within `max_image_size`,
+  and all uploads with the default NumPy data representation, are unchanged:
+  they send the oriented boxes. A registration skipped by `data_percentage`,
+  or by the usage quota when `fire_and_forget` is false, is still skipped.
 - Workflow JSON for oriented detections now holds the values that blocks add
   to a detection, as the JSON for other detections does. Before, an oriented
   detection was written with a fixed set of fields, and these values never
@@ -113,12 +137,11 @@ for contributor and maintainer responsibilities.
   (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
   other detections do. A prediction without an inference id (a VLM answer, a
   Workflow input without `inference_id`) gets a new one.
-  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
-  output of the Oriented Object Detection Model directly. The change applies
-  to oriented detections that reach them through a block that passes them on
-  (for example Detections Filter): Custom Metadata no longer answers that it
-  received no inference ids, and Model Monitoring Inference Aggregator reports
-  their model type and inference id.
+  The change applies to oriented detections that reach Custom Metadata and
+  Model Monitoring Inference Aggregator, directly or through a block that
+  passes them on (for example Detections Filter): Custom Metadata no longer
+  answers that it received no inference ids, and Model Monitoring Inference
+  Aggregator reports their model type and inference id.
   Dataset Upload v1 and v2 now send the inference id of an oriented prediction
   when they register the image (URL parameter `inference_id`): the id of the
   prediction, or the new one when it had none, as they do for other
@@ -132,7 +155,10 @@ for contributor and maintainer responsibilities.
   Monitoring Inference Aggregator use the inference id of each oriented
   detection that reaches them, in both data representations: a detection that
   a filter removed adds no inference id, and when no detection is left Custom
-  Metadata sends nothing.
+  Metadata sends nothing. Dataset Upload v1 and v2 register the image with the
+  inference id of the first oriented detection that reaches them, in both
+  data representations; when no detection is left they register it without
+  an inference id.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the

@@ -30,6 +30,7 @@ from pydantic import (
     NonNegativeInt,
     field_validator,
 )
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.workload_presets import (
     COOLDOWN_ACTUAL_RESTRICTION,
     LOCAL_FILE_SINK_RESTRICTIONS,
@@ -90,6 +91,12 @@ from roboflow_workflows.prototypes.block import (
 from roboflow_workflows.utils.images import encode_image_to_jpeg_bytes
 
 logger = logging.getLogger(__name__)
+
+ORIENTED_DETECTIONS_WARNING = (
+    "`roboflow_core/vision_event_bundle@v1` received oriented detections. "
+    "The bundle does not record the oriented shape of the boxes: it records only "
+    "their upright bounds."
+)
 
 BUNDLE_FORMAT_VERSION = 1
 
@@ -782,6 +789,8 @@ class VisionEventBundleSinkBlockV1(WorkflowBlock):
             value_base_units=value_base_units,
         )
 
+        if is_native_obb(predictions) and len(predictions) > 0:
+            logger.warning(ORIENTED_DETECTIONS_WARNING)
         self._last_event_fired = datetime.now()
         if fire_and_forget and self._background_tasks:
             self._background_tasks.add_task(task)
