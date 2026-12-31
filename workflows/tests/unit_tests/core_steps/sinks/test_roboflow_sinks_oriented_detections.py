@@ -63,6 +63,7 @@ from roboflow_workflows.execution_engine.entities.types import (
 )
 from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
+
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
 TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
@@ -766,9 +767,7 @@ _SAMPLING_SKIP = {
 
 
 def _usage(cache: InMemoryWorkflowsCache) -> Optional[int]:
-    active_learning = importlib.import_module(
-        f"{SINKS}.dataset_upload.active_learning"
-    )
+    active_learning = importlib.import_module(f"{SINKS}.dataset_upload.active_learning")
     return active_learning.get_current_strategy_limit_usage(
         cache=cache,
         workspace="workspace",
