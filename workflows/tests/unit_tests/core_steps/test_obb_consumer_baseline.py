@@ -36,7 +36,7 @@ import math
 import tarfile
 from dataclasses import replace
 from datetime import datetime
-from typing import Optional
+from typing import Any, Callable, Optional, Tuple, Union
 from unittest import mock
 from uuid import UUID
 
@@ -79,6 +79,7 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
     sv_detections_to_native,
 )
+from roboflow_workflows.prototypes.block import BlockResult
 
 from inference_models.models.base.object_detection import Detections
 
@@ -1058,7 +1059,10 @@ def _dataset_upload(version: str):
         implementation = _module("sinks.roboflow.dataset_upload.v1")
         client_calls = []
 
-        def register(predictions, max_image_size=(1920, 1080)) -> mock.MagicMock:
+        def register(
+            predictions: Union[sv.Detections, Detections],
+            max_image_size: Tuple[int, int] = (1920, 1080),
+        ) -> mock.MagicMock:
             client = mock.MagicMock()
             client.get_roboflow_workspace.return_value = "workspace"
             client.register_image_at_roboflow.return_value = {"id": "image-1"}
@@ -1174,7 +1178,7 @@ def _dataset_upload(version: str):
 _SINK_REJECTS = "raises RuntimeInputError naming oriented detections"
 
 
-def _rejected(function) -> str:
+def _rejected(function: Callable[[], Any]) -> str:
     try:
         function()
     except RuntimeInputError as error:
@@ -1186,7 +1190,7 @@ def _rejected(function) -> str:
 def _vision_events() -> dict:
     module = _module("sinks.roboflow.vision_events.v1")
 
-    def run(disable_sink: bool):
+    def run(disable_sink: bool) -> BlockResult:
         block = _block(
             module,
             api_key="key",

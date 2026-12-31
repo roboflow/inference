@@ -17,6 +17,9 @@ import json
 import math
 import tarfile
 from datetime import datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Dict, List, Optional, Tuple, Union
 from unittest import mock
 
 import numpy as np
@@ -29,6 +32,7 @@ from roboflow_workflows.core_steps.common.oriented import (
     native_obb_to_tensor,
 )
 from roboflow_workflows.core_steps.common.tensor_native import (
+    TensorNativeDetections,
     take_detections_by_indices,
 )
 from roboflow_workflows.core_steps.common.utils import (
@@ -57,6 +61,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     STRING_KIND,
 )
+from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
 from roboflow_workflows.utils.in_memory_cache import InMemoryWorkflowsCache
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
@@ -72,7 +77,7 @@ INFERENCE_ID = "inference-1"
 SINKS = "roboflow_workflows.core_steps.sinks.roboflow"
 
 
-def _module(path: str):
+def _module(path: str) -> ModuleType:
     return importlib.import_module(f"{SINKS}.{path}" + ("_tensor" if TENSOR else ""))
 
 
@@ -106,7 +111,7 @@ def _image(width: int = WIDTH, height: int = HEIGHT) -> WorkflowImageData:
     )
 
 
-def _oriented(empty: bool = False):
+def _oriented(empty: bool = False) -> Union[sv.Detections, TensorNativeDetections]:
     """Build the carrier the Oriented Object Detection Model block emits."""
     detections = attach_parents_coordinates_to_sv_detections(
         native_obb_from_inference(_response(empty=empty)), _image()
@@ -117,7 +122,7 @@ def _oriented(empty: bool = False):
     return detections
 
 
-def _upright():
+def _upright() -> Union[sv.Detections, TensorNativeDetections]:
     """Build an ordinary detection whose box is the bounds of the tilted box."""
     if not TENSOR:
         return sv.Detections(
@@ -163,13 +168,13 @@ def _platform_client() -> mock.MagicMock:
 class _OrientedModel:
     """Stands in for the model manager behind the oriented model block."""
 
-    def __init__(self, empty: bool = False):
+    def __init__(self, empty: bool = False) -> None:
         self._empty = empty
 
-    def add_model(self, **_):
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, **_):
+    def run_oriented_object_detection(self, **_: Any) -> List[dict]:
         return [_response(empty=self._empty)]
 
 
@@ -262,14 +267,18 @@ def _run_workflow(
 # --------------------------------------------------------------------------
 
 
-def _vision_events_block():
+def _vision_events_block() -> Tuple[ModuleType, WorkflowBlock]:
     module = _module("vision_events.v1")
     return module, module.RoboflowVisionEventsBlockV1(
         api_key="key", background_tasks=None, thread_pool_executor=None
     )
 
 
-def _run_vision_events(block, predictions, disable_sink: bool):
+def _run_vision_events(
+    block: WorkflowBlock,
+    predictions: Optional[Union[sv.Detections, TensorNativeDetections]],
+    disable_sink: bool,
+) -> BlockResult:
     return block.run(
         input_image=_image(),
         output_image=None,
@@ -286,7 +295,9 @@ def _run_vision_events(block, predictions, disable_sink: bool):
 
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("disable_sink", [False, True])
-def test_vision_events_rejects_oriented_detections(empty, disable_sink) -> None:
+def test_vision_events_rejects_oriented_detections(
+    empty: bool, disable_sink: bool
+) -> None:
     module, block = _vision_events_block()
 
     with mock.patch.object(module.requests, "post") as post:
@@ -300,7 +311,9 @@ def test_vision_events_rejects_oriented_detections(empty, disable_sink) -> None:
 
 
 @pytest.mark.parametrize("predictions", ["upright", None])
-def test_vision_events_keeps_accepting_other_predictions(predictions) -> None:
+def test_vision_events_keeps_accepting_other_predictions(
+    predictions: Optional[str],
+) -> None:
     module, block = _vision_events_block()
     predictions = _upright() if predictions == "upright" else None
 
@@ -318,7 +331,9 @@ def test_vision_events_keeps_accepting_other_predictions(predictions) -> None:
         )
 
 
-def _run_bundle(predictions, directory):
+def _run_bundle(
+    predictions: Union[sv.Detections, TensorNativeDetections], directory: Path
+) -> BlockResult:
     module = _module("vision_events_bundle.v1")
     [block_class] = [
         value
@@ -348,7 +363,9 @@ def _run_bundle(predictions, directory):
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_vision_event_bundle_rejects_oriented_detections(empty, tmp_path) -> None:
+def test_vision_event_bundle_rejects_oriented_detections(
+    empty: bool, tmp_path: Path
+) -> None:
     with pytest.raises(RuntimeInputError) as error:
         _run_bundle(_oriented(empty=empty), tmp_path)
 
@@ -358,7 +375,9 @@ def test_vision_event_bundle_rejects_oriented_detections(empty, tmp_path) -> Non
     assert list(tmp_path.iterdir()) == []
 
 
-def test_vision_event_bundle_keeps_writing_upright_detections(tmp_path) -> None:
+def test_vision_event_bundle_keeps_writing_upright_detections(
+    tmp_path: Path,
+) -> None:
     result = _run_bundle(_upright(), tmp_path)
 
     assert result["error_status"] is False, result
@@ -383,7 +402,7 @@ def _vision_events_step() -> dict:
     }
 
 
-def _bundle_step(directory) -> dict:
+def _bundle_step(directory: Path) -> dict:
     return {
         "type": "roboflow_core/vision_event_bundle@v1",
         "name": "bundle",
@@ -398,7 +417,7 @@ def _bundle_step(directory) -> dict:
 
 @pytest.mark.parametrize("sink", ["event", "bundle"])
 def test_workflow_with_oriented_detections_fails_at_the_vision_events_sink(
-    sink, tmp_path
+    sink: str, tmp_path: Path
 ) -> None:
     step = _vision_events_step() if sink == "event" else _bundle_step(tmp_path)
     module = _module("vision_events.v1")
@@ -425,14 +444,17 @@ def test_workflow_with_oriented_detections_fails_at_the_vision_events_sink(
 
 def _upload(
     version: str,
-    predictions,
-    client,
+    predictions: Union[
+        Union[sv.Detections, TensorNativeDetections],
+        List[Union[sv.Detections, TensorNativeDetections]],
+    ],
+    client: mock.MagicMock,
     *,
     cache: InMemoryWorkflowsCache = None,
-    thread_pool_executor=None,
+    thread_pool_executor: Optional[mock.MagicMock] = None,
     real_quota: bool = False,
-    **parameters,
-):
+    **parameters: Any,
+) -> BlockResult:
     module = _module(f"dataset_upload.{version}")
     implementation = _module("dataset_upload.v1")
     [block_class] = [
@@ -490,7 +512,7 @@ _REGISTERED = [
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_sends_the_oriented_box(version) -> None:
+def test_dataset_upload_sends_the_oriented_box(version: str) -> None:
     client = _platform_client()
 
     result = _upload(version, _oriented(), client)
@@ -509,7 +531,9 @@ def test_dataset_upload_sends_the_oriented_box(version) -> None:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_of_an_oriented_box_for_a_downscaled_image(version) -> None:
+def test_dataset_upload_of_an_oriented_box_for_a_downscaled_image(
+    version: str,
+) -> None:
     client = _platform_client()
     half = (WIDTH // 2, HEIGHT // 2)
 
@@ -537,7 +561,7 @@ def test_dataset_upload_of_an_oriented_box_for_a_downscaled_image(version) -> No
     "case", ["empty prediction", "predictions not persisted", "image fits exactly"]
 )
 def test_dataset_upload_does_not_reject_what_it_uploads_correctly(
-    version, case
+    version: str, case: str
 ) -> None:
     client = _platform_client()
     half = (WIDTH // 2, HEIGHT // 2)
@@ -568,7 +592,7 @@ def test_dataset_upload_does_not_reject_what_it_uploads_correctly(
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_dataset_upload_keeps_scaling_upright_boxes_of_a_downscaled_image(
-    version,
+    version: str,
 ) -> None:
     client = _platform_client()
     half = (WIDTH // 2, HEIGHT // 2)
@@ -583,7 +607,9 @@ def test_dataset_upload_keeps_scaling_upright_boxes_of_a_downscaled_image(
     assert (row["width"], row["height"]) == pytest.approx((62.0, 48.0))
 
 
-def _two_model_runs_combined_and_filtered(kept_rows: list):
+def _two_model_runs_combined_and_filtered(
+    kept_rows: list,
+) -> Union[sv.Detections, TensorNativeDetections]:
     """Join two oriented model runs with Detections Combine v1 and keep some rows.
 
     Row 0 comes from ``inference-1`` and row 1 from ``inference-2``. The tensor
@@ -615,7 +641,7 @@ def _two_model_runs_combined_and_filtered(kept_rows: list):
     [([0, 1], "inference-1"), ([0], "inference-1"), ([1], "inference-2"), ([], None)],
 )
 def test_dataset_upload_registers_the_inference_of_the_first_kept_oriented_row(
-    version, kept_rows, expected_id
+    version: str, kept_rows: List[int], expected_id: Optional[str]
 ) -> None:
     # Same root cause as finding R01: the tensor blocks read the header id, the
     # id of a row the filter may have removed. The NumPy blocks read row 0.
@@ -671,7 +697,9 @@ def test_dataset_upload_v2_skipped_by_sampling_is_still_skipped() -> None:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_skipped_by_the_usage_quota_is_still_skipped(version) -> None:
+def test_dataset_upload_skipped_by_the_usage_quota_is_still_skipped(
+    version: str,
+) -> None:
     client = _platform_client()
 
     result = _upload(
@@ -690,7 +718,9 @@ def test_dataset_upload_skipped_by_the_usage_quota_is_still_skipped(version) -> 
 
 @_tensor_only
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_returns_the_quota_credit_of_a_rejected_item(version) -> None:
+def test_dataset_upload_returns_the_quota_credit_of_a_rejected_item(
+    version: str,
+) -> None:
     client, cache = _platform_client(), InMemoryWorkflowsCache()
     one_credit = dict(cache=cache, real_quota=True, minutely_usage_limit=1)
 
@@ -705,7 +735,9 @@ def test_dataset_upload_returns_the_quota_credit_of_a_rejected_item(version) -> 
 
 @_tensor_only
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_in_the_background_rejects_before_scheduling(version) -> None:
+def test_dataset_upload_in_the_background_rejects_before_scheduling(
+    version: str,
+) -> None:
     client, executor = _platform_client(), mock.MagicMock()
 
     with pytest.raises(RuntimeInputError, match="oriented detections"):
@@ -733,7 +765,7 @@ _SAMPLING_SKIP = {
 }
 
 
-def _usage(cache: InMemoryWorkflowsCache):
+def _usage(cache: InMemoryWorkflowsCache) -> Optional[int]:
     active_learning = importlib.import_module(
         f"{SINKS}.dataset_upload.active_learning"
     )
@@ -750,7 +782,7 @@ def _usage(cache: InMemoryWorkflowsCache):
 @pytest.mark.parametrize("widths", [(WIDTH, _WIDE), (_WIDE, WIDTH)])
 @pytest.mark.parametrize("background", [False, True])
 def test_dataset_upload_rejects_the_batch_before_the_first_upload(
-    version, widths, background
+    version: str, widths: Tuple[int, int], background: bool
 ) -> None:
     client, cache = _platform_client(), InMemoryWorkflowsCache()
     executor = mock.MagicMock() if background else None
@@ -823,7 +855,9 @@ def test_dataset_upload_v2_rejects_the_batch_for_a_sampled_item() -> None:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_dataset_upload_does_not_reject_a_batch_item_the_quota_skips(version) -> None:
+def test_dataset_upload_does_not_reject_a_batch_item_the_quota_skips(
+    version: str,
+) -> None:
     client, cache = _platform_client(), InMemoryWorkflowsCache()
 
     result = _upload(
@@ -843,7 +877,9 @@ def test_dataset_upload_does_not_reject_a_batch_item_the_quota_skips(version) ->
     assert _usage(cache) == 1
 
 
-def _client_with_second_registration(second) -> mock.MagicMock:
+def _client_with_second_registration(
+    second: Union[Dict[str, bool], RuntimeError],
+) -> mock.MagicMock:
     client = _platform_client()
     client.register_image_at_roboflow.side_effect = [{"id": "a"}, second, {"id": "c"}]
     return client
@@ -857,7 +893,7 @@ _SECOND_REGISTRATIONS = [{"duplicate": True}, RuntimeError("registration failed"
 @pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("second", _SECOND_REGISTRATIONS)
 def test_dataset_upload_keeps_the_quota_skip_when_a_credit_is_given_back(
-    version, second
+    version: str, second: Union[Dict[str, bool], RuntimeError]
 ) -> None:
     client, widths = _client_with_second_registration(second), (WIDTH, WIDTH, _WIDE)
 
@@ -881,7 +917,7 @@ def test_dataset_upload_keeps_the_quota_skip_when_a_credit_is_given_back(
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 def test_dataset_upload_of_an_upright_batch_does_not_touch_the_quota_early(
-    version,
+    version: str,
 ) -> None:
     client = _platform_client()
     implementation = _module("dataset_upload.v1")
@@ -920,7 +956,7 @@ def _upload_step(version: str, max_image_size: tuple) -> dict:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_workflow_uploads_oriented_detections_to_a_dataset(version) -> None:
+def test_workflow_uploads_oriented_detections_to_a_dataset(version: str) -> None:
     client = _platform_client()
 
     result = _run_workflow(
@@ -933,7 +969,9 @@ def test_workflow_uploads_oriented_detections_to_a_dataset(version) -> None:
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_workflow_with_a_downscaled_image_and_oriented_detections(version) -> None:
+def test_workflow_with_a_downscaled_image_and_oriented_detections(
+    version: str,
+) -> None:
     client = _platform_client()
     steps = [_DETECT, _FILTER, _upload_step(version, (WIDTH // 2, HEIGHT // 2))]
 
@@ -950,7 +988,9 @@ def test_workflow_with_a_downscaled_image_and_oriented_detections(version) -> No
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("widths", [(WIDTH, _WIDE), (_WIDE, WIDTH)])
-def test_workflow_rejects_the_batch_before_the_first_upload(version, widths) -> None:
+def test_workflow_rejects_the_batch_before_the_first_upload(
+    version: str, widths: Tuple[int, int]
+) -> None:
     client = _platform_client()
     engine = ExecutionEngine.init(
         workflow_definition={
@@ -1001,7 +1041,7 @@ def test_workflow_rejects_the_batch_before_the_first_upload(version, widths) -> 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("second", _SECOND_REGISTRATIONS)
 def test_workflow_keeps_the_quota_skip_when_a_credit_is_given_back(
-    version, second
+    version: str, second: Union[Dict[str, bool], RuntimeError]
 ) -> None:
     client, widths = _client_with_second_registration(second), (WIDTH, WIDTH, _WIDE)
     engine = ExecutionEngine.init(
@@ -1050,7 +1090,9 @@ def test_workflow_keeps_the_quota_skip_when_a_credit_is_given_back(
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
-def test_workflow_uploads_a_fitting_image_with_a_credit_given_back(version) -> None:
+def test_workflow_uploads_a_fitting_image_with_a_credit_given_back(
+    version: str,
+) -> None:
     client, widths = _platform_client(), (WIDTH, WIDTH, WIDTH, _WIDE)
     client.register_image_at_roboflow.side_effect = [
         {"id": "a"},
@@ -1148,7 +1190,7 @@ _ORIENTED_KIND = (
     ],
 )
 def test_manifest_accepts_the_oriented_kind_next_to_the_previous_kinds(
-    path, type_literals
+    path: str, type_literals: Tuple[str, ...]
 ) -> None:
     manifest = _module(path).BlockManifest
 
