@@ -5359,3 +5359,431 @@ def test_input_whose_frame_parent_is_the_text_none_is_saved_with_frame_parent_id
     assert _parent_ids(serialise_native_obb(replayed)) == _parent_ids(
         serialise_native_obb(direct)
     )
+
+
+# --------------------------------------------------------------------------
+# Finding R23: Detections Combine v1 after an input without rows
+# --------------------------------------------------------------------------
+# A Workflow input of oriented detections without rows names no image: no row
+# is left to name it. Detections Combine v1 takes the image frame of its
+# first input, so the header of its output then names no image either and the
+# rows keep their `parent_id`. The NumPy block first writes the image of each
+# input to its rows. The tensor block did not: the rows of Detection Offset
+# hold the detection they were made from in their `parent_id`, that value
+# stayed in the output, and every reader took it as the image.
+# Now the rows of the second input name the image that its header states.
+# Detection Offset v2 lives in another pull request; `_offset_like_v2` builds
+# the carrier it builds and, without `state_source`, the one of Offset v1.
+
+KEEP_ALL_ROWS = [
+    {
+        "type": "DetectionsFilter",
+        "filter_operation": {
+            "type": "StatementGroup",
+            "statements": [
+                {
+                    "type": "BinaryStatement",
+                    "left_operand": {
+                        "type": "DynamicOperand",
+                        "operations": [
+                            {
+                                "type": "ExtractDetectionProperty",
+                                "property_name": "confidence",
+                            }
+                        ],
+                    },
+                    "comparator": {"type": "(Number) >="},
+                    "right_operand": {"type": "StaticOperand", "value": 0.0},
+                }
+            ],
+        },
+    }
+]
+
+
+def _input_without_rows(name="b"):
+    """Read a Workflow input of oriented detections that has no detection."""
+    payload = {**_whole_image_json(name), "predictions": []}
+    return deserialize_native_obb(name, payload)
+
+
+def _combine_v1(tensor):
+    module = detections_combine_v1_tensor if tensor else detections_combine_v1
+
+    def combine(first, second):
+        return module.DetectionsCombineBlockV1().run(first, second)["predictions"]
+
+    return combine
+
+
+def _parents_or_image(sources):
+    return [value or "image" for value in sources]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+@pytest.mark.parametrize("empty_first", [True, False])
+@pytest.mark.parametrize("state_source", [True, False])
+def test_combine_v1_of_an_input_without_rows_and_an_offset_result_names_the_image(
+    monkeypatch, tensor, rows, empty_first, state_source
+):
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    combine = _combine_v1(tensor)
+    grown = _offset_like_v2(
+        deserialize_native_obb("a", _whole_image_json("a", rows)),
+        state_source=state_source,
+    )
+    empty = _input_without_rows()
+    sources = ["a-plane0", "a-stone1"][rows] if state_source else [None] * rows.stop
+
+    combined = combine(*((empty, grown) if empty_first else (grown, empty)))
+
+    payload = json.loads(json.dumps(serialise_native_obb(combined)))
+    assert _frame_and_sources(combined) == ("image", sources)
+    assert _parent_ids(payload) == _parents_or_image(sources)
+    assert payload.get(FRAME_PARENT_ID) == ("image" if state_source else None)
+    assert_native_invariants(combined)
+    # The JSON comes back with the same image and the same source detections.
+    replayed = deserialize_native_obb("upload", payload)
+    assert _frame_and_sources(replayed) == ("image", sources)
+    _assert_same_payload(payload, serialise_native_obb(replayed))
+    # Another prediction of the image joins the output: its rows keep the image.
+    # Before, they got the first source detection of the grown rows.
+    untouched = deserialize_native_obb("c", _whole_image_json("c", rows))
+    joined = combine(combined, untouched)
+    assert _frame_and_sources(joined) == ("image", sources + [None] * rows.stop)
+    assert (
+        _parent_ids(serialise_native_obb(joined))
+        == _parents_or_image(sources) + ["image"] * rows.stop
+    )
+    # The output is the second input of another Detections Combine.
+    nested = combine(_input_without_rows("d"), combined)
+    assert _frame_and_sources(nested) == ("image", sources)
+    _assert_same_payload(payload, serialise_native_obb(nested))
+
+
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+@pytest.mark.parametrize("state_source", [True, False])
+def test_combine_v1_of_an_input_without_rows_gives_one_json_in_every_order_and_mode(
+    monkeypatch, rows, state_source
+):
+    payloads = []
+    for tensor in (False, True):
+        monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+        for empty_first in (True, False):
+            grown = _offset_like_v2(
+                deserialize_native_obb("a", _whole_image_json("a", rows)),
+                state_source=state_source,
+            )
+            inputs = (_input_without_rows(), grown)
+            combined = _combine_v1(tensor)(*inputs[:: 1 if empty_first else -1])
+            payloads.append(serialise_native_obb(combined))
+
+    for payload in payloads[1:]:
+        _assert_same_payload(payloads[0], payload)
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("first_has_rows", [False, True])
+@pytest.mark.parametrize("first_image", ["image", "other-image"])
+def test_combine_v1_keeps_the_image_that_its_first_input_states(
+    monkeypatch, tensor, first_has_rows, first_image
+):
+    # The model block states the image also for a prediction without rows.
+    # Detections Combine keeps the frame of such a first input, as before: the
+    # second input does not replace an image that the first one states.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = response()
+    payload["predictions"] = payload["predictions"][: 1 if first_has_rows else 0]
+    first = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), _workflow_image(first_image)
+    )
+    second = _model_prediction(rows=slice(1, 2))
+    if tensor:
+        first, second = native_obb_to_tensor(first), native_obb_to_tensor(second)
+
+    combined = _combine_v1(tensor)(first, _offset_like_v2(second))
+
+    sources = [None, "stone1"] if first_has_rows else ["stone1"]
+    assert _frame_and_sources(combined) == (first_image, sources)
+    saved = serialise_native_obb(combined)
+    assert saved[FRAME_PARENT_ID] == first_image
+    assert _parent_ids(saved) == [value or first_image for value in sources]
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize(
+    "second", ["workflow input", "model", "filtered offset result"]
+)
+def test_combine_v1_of_two_inputs_without_rows(monkeypatch, tensor, second):
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    combine = _combine_v1(tensor)
+    model = _model_prediction()
+    if tensor:
+        model = native_obb_to_tensor(model)
+    without_rows = {
+        "workflow input": _input_without_rows("c"),
+        "model": _keep_rows(model, []),
+        "filtered offset result": _keep_rows(_offset_like_v2(model), []),
+    }[second]
+
+    combined = combine(_input_without_rows(), without_rows)
+
+    # The JSON of an output without rows is what it was.
+    assert serialise_native_obb(combined) == {
+        "predictions": [],
+        "image": {"height": 79, "width": 101},
+        "task_type": "oriented-object-detection",
+        "class_heading": {"plane": True, "stone": False},
+    }
+    assert_native_invariants(combined)
+    # The output takes part in a later Detections Combine as its inputs do.
+    grown = _offset_like_v2(deserialize_native_obb("a", _whole_image_json("a")))
+    later = combine(combined, grown)
+    assert _frame_and_sources(later) == ("image", ["a-plane0", "a-stone1"])
+    assert serialise_native_obb(later)[FRAME_PARENT_ID] == "image"
+
+
+@pytest.mark.parametrize("tensor", [False, True])
+@pytest.mark.parametrize("second", ["other size", "crop"])
+def test_combine_v1_still_refuses_another_image_after_an_input_without_rows(
+    monkeypatch, tensor, second
+):
+    # An input without rows states the size of its image. A second input of an
+    # image of another size, or of a crop of the image, is refused as before.
+    monkeypatch.setattr(environment, "ENABLE_TENSOR_DATA_REPRESENTATION", tensor)
+    payload = response()
+    if second == "other size":
+        payload["image"] = {"width": 120, "height": 80}
+        image = WorkflowImageData(
+            parent_metadata=ImageParentMetadata(parent_id="image"),
+            numpy_image=np.zeros((80, 120, 3), dtype=np.uint8),
+        )
+    else:
+        image = WorkflowImageData.create_crop(
+            WorkflowImageData(
+                parent_metadata=ImageParentMetadata(parent_id="image"),
+                numpy_image=np.zeros((200, 300, 3), dtype=np.uint8),
+            ),
+            "crop-1",
+            np.zeros((79, 101, 3), dtype=np.uint8),
+            20,
+            13,
+        )
+    other = attach_parents_coordinates_to_sv_detections(
+        native_obb_from_inference(payload), image
+    )
+    if tensor:
+        other = native_obb_to_tensor(other)
+
+    for inputs in (
+        (_input_without_rows(), _offset_like_v2(other)),
+        (_offset_like_v2(other), _input_without_rows()),
+    ):
+        with pytest.raises(RuntimeInputError, match="oriented detections must"):
+            _combine_v1(tensor)(*inputs)
+
+
+def _run_combine_v1_after_an_offset(offset, *, rows, empty_first):
+    """Run Detection Offset, then Detections Combine v1 with an input without rows.
+
+    With ``offset="v1"`` the workflow runs Detection Offset v1 on input ``a``
+    (through Detections Filter, which passes oriented detections on). With
+    ``offset="v2"`` the input ``grown`` declares no kind, so the Execution
+    Engine hands the carrier that Detection Offset v2 builds to Detections
+    Combine as it is, as after an Offset v2 step. A second Detections Combine
+    joins the untouched input ``c``. The data representation is the one the
+    environment selects.
+    """
+    oriented = ["oriented_object_detection_prediction"]
+    inputs = [
+        {"type": "WorkflowBatchInput", "name": name, "kind": oriented}
+        for name in ("b", "c")
+    ]
+    parameters = {
+        "b": [{**_whole_image_json("b"), "predictions": []}],
+        "c": [_whole_image_json("c", rows)],
+    }
+    steps = []
+    if offset == "v1":
+        inputs.append({"type": "WorkflowBatchInput", "name": "a", "kind": oriented})
+        parameters["a"] = [_whole_image_json("a", rows)]
+        steps = [
+            {
+                "type": "roboflow_core/detections_filter@v1",
+                "name": "filter",
+                "predictions": "$inputs.a",
+                "operations": KEEP_ALL_ROWS,
+            },
+            {
+                "type": "roboflow_core/detection_offset@v1",
+                "name": "offset",
+                "predictions": "$steps.filter.predictions",
+                "offset_width": 20,
+                "offset_height": 10,
+            },
+        ]
+        grown = "$steps.offset.predictions"
+    else:
+        inputs.append({"type": "WorkflowBatchInput", "name": "grown"})
+        parameters["grown"] = [
+            _offset_like_v2(deserialize_native_obb("a", _whole_image_json("a", rows)))
+        ]
+        grown = "$inputs.grown"
+    one, two = ("$inputs.b", grown) if empty_first else (grown, "$inputs.b")
+    steps += [
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combined",
+            "prediction_one": one,
+            "prediction_two": two,
+        },
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "joined",
+            "prediction_one": "$steps.combined.predictions",
+            "prediction_two": "$inputs.c",
+        },
+    ]
+    workflow = {
+        "version": "1.0",
+        "inputs": inputs,
+        "steps": steps,
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": f"{step}_{coordinates_system}",
+                "selector": f"$steps.{step}.predictions",
+                "coordinates_system": coordinates_system,
+            }
+            for step in ("combined", "joined")
+            for coordinates_system in ("own", "parent")
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(runtime_parameters=parameters, serialize_results=True)
+    finally:
+        engine.close()
+    return result
+
+
+@pytest.mark.parametrize("rows", [slice(0, 1), slice(0, 2)])
+@pytest.mark.parametrize("empty_first", [True, False])
+@pytest.mark.parametrize("offset", ["v1", "v2"])
+def test_combine_v1_workflow_of_an_input_without_rows_and_an_offset_result(
+    rows, empty_first, offset
+):
+    # Finding R23 through the Execution Engine. Detection Offset v1 states no
+    # source detection, so its rows name the image; the rows of Offset v2 name
+    # the detection they were made from, and the response names the image.
+    # Before, with `ENABLE_TENSOR_DATA_REPRESENTATION` and the input without
+    # rows first, every row named the first detection of input `a`.
+    result = _run_combine_v1_after_an_offset(offset, rows=rows, empty_first=empty_first)
+
+    sources = ["a-plane0", "a-stone1"][rows] if offset == "v2" else [None] * rows.stop
+    for coordinates_system in ("own", "parent"):
+        combined = result[f"combined_{coordinates_system}"]
+        assert _parent_ids(combined) == _parents_or_image(sources)
+        assert combined.get(FRAME_PARENT_ID) == ("image" if offset == "v2" else None)
+        assert _parent_ids(result[f"joined_{coordinates_system}"]) == (
+            _parents_or_image(sources) + ["image"] * rows.stop
+        )
+    assert result["combined_own"] == result["combined_parent"]
+    # The JSON of the output goes back in as a Workflow input. Detections
+    # Consensus still takes it as a prediction of the image: every grown box
+    # has a match in input `c`. Before, Consensus refused the two inputs.
+    again = _run_two_json_inputs_through_filters(
+        LOOSE_CONSENSUS_V1_STEP,
+        a=_with_whole_image_origin(json.loads(json.dumps(result["combined_own"]))),
+        b=_whole_image_json("c", rows),
+    )
+    assert _parent_ids(again["own"]) == ["image"] * rows.stop
+    assert [row["class"] for row in again["own"]["predictions"]] == [
+        "plane",
+        "stone",
+    ][rows]
+
+
+@pytest.mark.parametrize("offset", ["none", "v1"])
+def test_consensus_v1_right_after_combine_v1_of_an_input_without_rows(offset):
+    # The header of that Detections Combine output names no image, as before.
+    # The tensor Detections Consensus v1 reads the image and its origin from
+    # the header: with an image but no origin there, its output could not be
+    # serialized. So the fix of finding R23 writes the rows and leaves the
+    # header as it was, and this workflow returns what it returned.
+    if not ENABLE_TENSOR_DATA_REPRESENTATION:
+        pytest.skip(
+            "With the NumPy data representation this workflow fails as on main: "
+            "the output of Detections Combine has no origin columns."
+        )
+    oriented = ["oriented_object_detection_prediction"]
+    steps = [
+        {
+            "type": "roboflow_core/detections_filter@v1",
+            "name": f"filter_{name}",
+            "predictions": f"$inputs.{name}",
+            "operations": KEEP_ALL_ROWS,
+        }
+        for name in ("a", "c")
+    ]
+    grown = "$steps.filter_a.predictions"
+    if offset == "v1":
+        steps.append(
+            {
+                "type": "roboflow_core/detection_offset@v1",
+                "name": "offset",
+                "predictions": grown,
+                "offset_width": 20,
+                "offset_height": 10,
+            }
+        )
+        grown = "$steps.offset.predictions"
+    steps += [
+        {
+            "type": "roboflow_core/detections_combine@v1",
+            "name": "combined",
+            "prediction_one": "$inputs.b",
+            "prediction_two": grown,
+        },
+        {
+            **LOOSE_CONSENSUS_V1_STEP,
+            "name": "vote",
+            "predictions_batches": [
+                "$steps.combined.predictions",
+                "$steps.filter_c.predictions",
+            ],
+        },
+    ]
+    workflow = {
+        "version": "1.0",
+        "inputs": [
+            {"type": "WorkflowBatchInput", "name": name, "kind": oriented}
+            for name in ("a", "b", "c")
+        ],
+        "steps": steps,
+        "outputs": [
+            {
+                "type": "JsonField",
+                "name": "vote",
+                "selector": "$steps.vote.predictions",
+            }
+        ],
+    }
+    engine = ExecutionEngine.init(workflow_definition=workflow)
+    try:
+        [result] = engine.run(
+            runtime_parameters={
+                "a": [_whole_image_json("a")],
+                "b": [{**_whole_image_json("b"), "predictions": []}],
+                "c": [_whole_image_json("c")],
+            },
+            serialize_results=True,
+        )
+    finally:
+        engine.close()
+
+    assert [row["class"] for row in result["vote"]["predictions"]] == [
+        "plane",
+        "stone",
+    ]

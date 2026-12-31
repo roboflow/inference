@@ -12,6 +12,8 @@ from roboflow_workflows.core_steps.common.keypoints import (
     MAX_KEYPOINTS_PADDING_CELLS,
 )
 from roboflow_workflows.execution_engine.constants import RLE_MASK_KEY_IN_SV_DETECTIONS
+from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 UNKNOWN_CLASS_COLOR = sv.Color.GREY
 UNKNOWN_CLASS_COLOR_RGB = UNKNOWN_CLASS_COLOR.as_rgb()
@@ -48,6 +50,36 @@ class NegativeSafeColorPalette(sv.ColorPalette):
         if not self.colors:
             raise ValueError("A color palette must contain at least one color.")
         return self.colors[idx % len(self.colors)]
+
+
+def ensure_color_image(image: WorkflowImageData) -> WorkflowImageData:
+    """Give a single-channel image three equal channels, so it can hold color.
+
+    Args:
+        image: Image a block is about to draw on, in either representation.
+
+    Returns:
+        ``image`` itself when it already has color. Otherwise a new image in the
+        same representation; the input is unchanged.
+    """
+    if image.is_tensor_materialised():
+        if image.tensor_image.shape[0] != 1:
+            return image
+
+        color_image = WorkflowImageData.copy_and_replace(
+            origin_image_data=image,
+            tensor_image=image.tensor_image.expand(3, -1, -1).clone(),
+        )
+        return color_image
+
+    bgr_image = convert_gray_image_to_bgr(image.numpy_image)
+    if bgr_image is image.numpy_image:
+        return image
+
+    color_image = WorkflowImageData.copy_and_replace(
+        origin_image_data=image, numpy_image=bgr_image
+    )
+    return color_image
 
 
 def ensure_dense_masks(detections: sv.Detections) -> sv.Detections:
