@@ -5,9 +5,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
+from prometheus_client import CollectorRegistry
 from starlette.status import (
     HTTP_200_OK,
     HTTP_201_CREATED,
@@ -75,6 +77,31 @@ def test_builder_html_injects_csrf(builder_app, builder_env_session):
     assert token_match, "CSRF token not found in HTML response"
     token = token_match.group(1)
     assert len(token) == 32, "CSRF token should be 32 hex digits long"
+
+
+def test_builder_page_opens_on_the_full_server(builder_env_session, monkeypatch):
+    """
+    Verify that GET /build answers on the real server, metrics included.
+    The other tests here mount the router on a bare app, and the tests of the
+    full server replace its instrumentator, so neither shows an error between
+    the two.
+    """
+    import inference.core.interfaces.http.http_api as http_api
+
+    monkeypatch.setattr(http_api, "ENABLE_BUILDER", True)
+    # Other tests read the process-wide registry, so leave it as it is.
+    monkeypatch.setattr(
+        "inference.core.managers.prometheus.REGISTRY", CollectorRegistry()
+    )
+    model_manager = MagicMock()
+    model_manager.pingback = None
+    model_manager.num_errors = 0
+
+    interface = http_api.HttpInterface(model_manager=model_manager)
+    response = TestClient(interface.app).get("/build")
+
+    assert response.status_code == HTTP_200_OK
+    assert "text/html" in response.headers["content-type"]
 
 
 def test_builder_edit_injects_csrf(builder_app, builder_env_session):

@@ -281,7 +281,10 @@ A few legacy behaviours are not (yet) available here:
   carries a workflow specification, the steps of that specification, is posted
   to `TELEMETRY_API_USAGE_ENDPOINT_URL`;
   the per-model, `workflows` and `workflow_block` rows of the legacy server are
-  not sent, and stream routes report nothing yet. Other
+  not sent, and stream routes report nothing yet. Unlike the legacy server,
+  `inference_server` still records error rows for requests whose API key was
+  refused with HTTP 401 `OAuthException` and re-queues 401 usage responses
+  (`usage/request_hook.py`, `usage/delivery.py`; tracked in `INF-1982`). Other
   telemetry side effects of the legacy server are not ported. Active learning is ported for
   `/infer/object_detection`, `/infer/instance_segmentation`,
   `/infer/classification` and `/{dataset_id}/{version_id}`; it needs the
