@@ -118,6 +118,8 @@ Bundled execution engine: `1.21.0`.
   error, without first waiting for requests whose answers it would discard. Requests already running are not interrupted.
 - Gemini 4 Helium in the Google Gemini blocks (`roboflow_core/google_gemini@v6`, `@v7` and `@v8`) now uses `gemini-helium`, the id Google serves. `0.8.2` sent `gemini-4-helium`, so every run of that model failed with a 400. Workflows that select `gemini-4-helium` must select `gemini-helium`.
 - Bounding Rectangle (`roboflow_core/bounding_rect@v1`) passes an empty prediction set through. A frame where the segmentation model found nothing comes with no mask, and the block used to raise `ValueError: Mask missing`, which stopped the workflow.
+- The Local File Sink and S3 Sink now give successive writes in the same
+  process distinct timestamped names, even when the system clock repeats.
 - Text Display (`roboflow_core/text_display@v1`) accepts a workflow input or a step output for `font_scale`, `font_thickness`, `padding` and `border_radius`. Linking any of the four used to raise `TypeError` during validation, which the hosted API returned as a 500 `Internal error.` Linked values follow the same limits as fixed ones, and a value outside them fails with an error that names the field.
 
 ## `0.8.2`
