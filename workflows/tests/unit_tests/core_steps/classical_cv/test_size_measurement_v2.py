@@ -16,7 +16,6 @@ from roboflow_workflows.environment import ENABLE_TENSOR_DATA_REPRESENTATION
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
-
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     TILTED,
     TRAPEZOID,

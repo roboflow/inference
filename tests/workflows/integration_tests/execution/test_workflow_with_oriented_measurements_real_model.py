@@ -321,21 +321,21 @@ def _assert_model_output_is_known(prediction: dict) -> None:
     assert prediction["image"] == {"width": IMAGE_WIDTH, "height": IMAGE_HEIGHT}
     assert prediction["class_heading"] == CLASS_HEADING, "model class heading"
     rows = prediction["predictions"]
-    assert sorted(row["class"] for row in rows) == sorted(EXPECTED_BY_CLASS), (
-        f"one scissor lift and one forklift expected, got {rows}"
-    )
+    assert sorted(row["class"] for row in rows) == sorted(
+        EXPECTED_BY_CLASS
+    ), f"one scissor lift and one forklift expected, got {rows}"
     for row in rows:
         class_name, heading, confidence, obb = EXPECTED_BY_CLASS[row["class"]]
         assert row["heading"] is heading, f"model: heading of {class_name}"
         assert row["confidence"] == pytest.approx(
             confidence, abs=CONFIDENCE_TOLERANCE
         ), f"model: confidence of {class_name}"
-        assert row["obb"][:4] == pytest.approx(obb[:4], abs=BOX_TOLERANCE), (
-            f"model: box of {class_name}"
-        )
-        assert abs(_wrapped(row["obb"][4] - obb[4])) < ANGLE_TOLERANCE, (
-            f"model: angle of {class_name}"
-        )
+        assert row["obb"][:4] == pytest.approx(
+            obb[:4], abs=BOX_TOLERANCE
+        ), f"model: box of {class_name}"
+        assert (
+            abs(_wrapped(row["obb"][4] - obb[4])) < ANGLE_TOLERANCE
+        ), f"model: angle of {class_name}"
 
 
 def _by_class(prediction: dict) -> dict:
@@ -359,14 +359,14 @@ def test_area_and_size_of_real_oriented_boxes_follow_their_own_sides(
     assert areas["task_type"] == "oriented-object-detection", "area: task type"
     model_rows = _by_class(result["predictions"])
     area_rows = _by_class(areas)
-    assert len(areas["predictions"]) == len(result["predictions"]["predictions"]), (
-        "area: one row per model detection"
-    )
+    assert len(areas["predictions"]) == len(
+        result["predictions"]["predictions"]
+    ), "area: one row per model detection"
     assert set(area_rows) == set(model_rows), "area: one row per model detection"
     for class_name, row in area_rows.items():
-        assert row["obb"] == pytest.approx(model_rows[class_name]["obb"], abs=EXACT), (
-            f"area: box of {class_name} changed"
-        )
+        assert row["obb"] == pytest.approx(
+            model_rows[class_name]["obb"], abs=EXACT
+        ), f"area: box of {class_name} changed"
         assert row["area_px"] == pytest.approx(
             EXPECTED_AREA[class_name], abs=AREA_TOLERANCE[class_name]
         ), f"area: area_px of {class_name}"
@@ -378,9 +378,9 @@ def test_area_and_size_of_real_oriented_boxes_follow_their_own_sides(
             row["area_px"] / PIXELS_PER_UNIT**2, rel=EXACT
         ), f"area: area_converted of {class_name}"
     # 94,700 px^2 oriented against 230,557 px^2 for the upright bounds.
-    assert area_rows["forklift"]["area_px"] < FORKLIFT_UPRIGHT_AREA / 2, (
-        "area: the tilted forklift was measured by its upright bounds"
-    )
+    assert (
+        area_rows["forklift"]["area_px"] < FORKLIFT_UPRIGHT_AREA / 2
+    ), "area: the tilted forklift was measured by its upright bounds"
 
     # then: Size Measurement v2, one entry per model detection, in model order
     dimensions = result["dimensions"]
@@ -421,18 +421,18 @@ def test_distance_and_overlap_between_real_oriented_boxes(
 
     # then: Distance Measurement v2, the gap between the upright bounds
     distance_pixel = result["distance_pixel"]
-    assert distance_pixel == pytest.approx(EXPECTED_GAP_PX, abs=GAP_TOLERANCE), (
-        f"distance: gap {distance_pixel} px, expected {EXPECTED_GAP_PX} px"
-    )
+    assert distance_pixel == pytest.approx(
+        EXPECTED_GAP_PX, abs=GAP_TOLERANCE
+    ), f"distance: gap {distance_pixel} px, expected {EXPECTED_GAP_PX} px"
     # The same run: the rule applied to the model's own boxes (1 px for the
     # rounding of corners rebuilt from the serialized boxes).
     model_rows = _by_class(result["predictions"])
     own_gap = round(_upright_bounds(model_rows["forklift"]["obb"])[0]) - round(
         _upright_bounds(model_rows["scissor-lift"]["obb"])[2]
     )
-    assert abs(distance_pixel - own_gap) <= 1, (
-        f"distance: gap {distance_pixel} px, the model's boxes give {own_gap} px"
-    )
+    assert (
+        abs(distance_pixel - own_gap) <= 1
+    ), f"distance: gap {distance_pixel} px, the model's boxes give {own_gap} px"
     assert result["distance_cm"] == pytest.approx(
         distance_pixel / PIXEL_RATIO, rel=EXACT
     ), "distance: distance_cm is not distance_pixel / pixel_ratio"
@@ -448,7 +448,7 @@ def test_distance_and_overlap_between_real_oriented_boxes(
     (pair,) = contained
     assert pair["reference_class"] == "forklift", "overlap: reference class"
     assert pair["candidate_class"] == "forklift", "overlap: candidate class"
-    assert pair["reference_detection_id"] == pair["candidate_detection_id"], (
-        "overlap: the kept box is not paired with itself"
-    )
+    assert (
+        pair["reference_detection_id"] == pair["candidate_detection_id"]
+    ), "overlap: the kept box is not paired with itself"
     assert pair["overlap_ratio"] == 1.0, "overlap: ratio of a box with itself"

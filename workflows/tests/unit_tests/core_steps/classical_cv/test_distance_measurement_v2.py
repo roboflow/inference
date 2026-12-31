@@ -23,7 +23,6 @@ from roboflow_workflows.prototypes.block import BlockResult, WorkflowBlock
 
 from inference_models.models.base.instance_segmentation import InstanceDetections
 from inference_models.models.base.object_detection import Detections
-
 from tests.unit_tests.core_steps._oriented_measurement_inputs import (
     SHARED_CLASS_ID_ROWS,
     TILTED,
