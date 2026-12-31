@@ -1347,6 +1347,8 @@ class ModelManager:
             s["supports_observed_duration"] = getattr(
                 backend, "supports_observed_duration", False
             )
+            s["end_exclusive_spans"] = getattr(backend, "end_exclusive_spans", False)
+            s["direct_square_resize"] = getattr(backend, "direct_square_resize", None)
             try:
                 s["actions"] = self.get_supported_actions(model_id)
             except Exception:

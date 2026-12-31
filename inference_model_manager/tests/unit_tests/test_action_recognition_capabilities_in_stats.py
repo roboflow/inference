@@ -6,6 +6,7 @@ import pytest
 
 from inference_model_manager.model_manager import ModelManager
 from inference_models.models.base.action_recognition import ActionRecognitionModel
+from inference_models.models.common.action_recognition import DirectSquareResize
 
 
 class _ActionRecognition(ActionRecognitionModel):
@@ -24,14 +25,22 @@ class _ActionRecognition(ActionRecognitionModel):
 class _ScoringActionRecognition(_ActionRecognition):
     supports_confidence = True
     supports_observed_duration = True
+    end_exclusive_spans = True
+    direct_square_resize = DirectSquareResize(side=112, antialias=True)
 
 
 @pytest.mark.parametrize(
     "model,expected",
     [
-        pytest.param(_ScoringActionRecognition(), (True, True), id="supported"),
-        pytest.param(_ActionRecognition(), (False, False), id="unsupported"),
-        pytest.param(SimpleNamespace(), (False, False), id="other-task"),
+        pytest.param(
+            _ScoringActionRecognition(),
+            (True, True, True, {"side": 112, "antialias": True}),
+            id="supported",
+        ),
+        pytest.param(
+            _ActionRecognition(), (False, False, False, None), id="unsupported"
+        ),
+        pytest.param(SimpleNamespace(), (False, False, False, None), id="other-task"),
     ],
 )
 def test_stats_entry_reports_action_recognition_capabilities(model, expected):
@@ -48,6 +57,8 @@ def test_stats_entry_reports_action_recognition_capabilities(model, expected):
         assert (
             entry["supports_confidence"],
             entry["supports_observed_duration"],
+            entry["end_exclusive_spans"],
+            entry["direct_square_resize"],
         ) == expected
     finally:
         mm.shutdown()
