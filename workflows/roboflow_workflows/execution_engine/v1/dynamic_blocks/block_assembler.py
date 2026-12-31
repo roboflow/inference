@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Type, Union
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
@@ -64,6 +64,11 @@ from roboflow_workflows.prototypes.workspace_resolver import (
     WorkspaceResolver,
 )
 
+if TYPE_CHECKING:
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+        CustomPythonSandbox,
+    )
+
 
 @execution_phase(
     name="dynamic_blocks_compilation",
@@ -76,6 +81,7 @@ def compile_dynamic_blocks(
     workspace_resolver: WorkspaceResolver = NULL_WORKSPACE_RESOLVER,
     skip_class_eval: Optional[bool] = False,
     structural: bool = False,
+    custom_python_sandbox: Optional["CustomPythonSandbox"] = None,
 ) -> List[BlockSpecification]:
     """Compile dynamic block definitions into block specifications.
 
@@ -94,13 +100,16 @@ def compile_dynamic_blocks(
         workspace_resolver: Resolves the workspace in executable mode.
         skip_class_eval: If True, the block class is not evaluated.
         structural: If True, compile for inspection only, as described above.
+        custom_python_sandbox: The sandbox reserved for this run, if there is
+            one. The code is then checked there and no workspace is resolved.
 
     Returns:
         One block specification per dynamic block definition.
 
     Raises:
         WorkflowEnvironmentConfigurationError: If custom Python is not allowed
-            in this installation and `structural` is False.
+            in this installation and `structural` is False, or if there is a
+            sandbox but custom Python is not executed remotely.
         DynamicBlockError: If a definition does not match the
             `DynamicBlockDefinition` schema, with the Pydantic
             `ValidationError` as inner error, or if a valid definition cannot
@@ -127,6 +136,7 @@ def compile_dynamic_blocks(
             workspace_resolver=workspace_resolver,
             skip_class_eval=skip_class_eval,
             structural=structural,
+            custom_python_sandbox=custom_python_sandbox,
         )
         compiled_blocks.append(block_specification)
     return compiled_blocks
@@ -190,6 +200,7 @@ def create_dynamic_block_specification(
     workspace_resolver: WorkspaceResolver = NULL_WORKSPACE_RESOLVER,
     skip_class_eval: Optional[bool] = False,
     structural: bool = False,
+    custom_python_sandbox: Optional["CustomPythonSandbox"] = None,
 ) -> BlockSpecification:
     if not structural:
         # Inspection reports the tensor contract as a portable restriction
@@ -214,6 +225,7 @@ def create_dynamic_block_specification(
         skip_class_eval=skip_class_eval,
         manifest_description=dynamic_block_definition.manifest,
         structural=structural,
+        custom_python_sandbox=custom_python_sandbox,
     )
     return BlockSpecification(
         block_source=BLOCK_SOURCE,

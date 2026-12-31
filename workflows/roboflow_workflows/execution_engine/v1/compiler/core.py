@@ -1,7 +1,7 @@
 import json
 from copy import deepcopy
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
 from packaging.version import Version
 from roboflow_workflows.execution_engine.entities.base import WorkflowParameter
@@ -64,6 +64,11 @@ from roboflow_workflows.execution_engine.v1.inner_workflow.reference_resolution 
 from roboflow_workflows.prototypes.block import WorkflowBlockManifest
 from roboflow_workflows.prototypes.workspace_resolver import NULL_WORKSPACE_RESOLVER
 
+if TYPE_CHECKING:
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+        CustomPythonSandbox,
+    )
+
 COMPILATION_CACHE = BasicWorkflowsCache[GraphCompilationResult](
     cache_size=256,
     hash_functions=[
@@ -109,6 +114,33 @@ def _effective_dynamic_api_key(
     )
 
 
+def get_effective_custom_python_sandbox(
+    init_parameters: Dict[str, Union[Any, Callable[[None], Any]]],
+) -> Optional["CustomPythonSandbox"]:
+    """Return the sandbox reserved for the custom Python blocks of this run.
+
+    The sandbox may be given under the dynamic blocks' namespace, the core one
+    or the bare name, in this order of preference. `None` counts as not given,
+    so a default set under one name never hides a sandbox given under another.
+
+    Args:
+        init_parameters: Init parameters of the Execution Engine.
+
+    Returns:
+        The sandbox, or None when there is none.
+    """
+    for key in (
+        "dynamic_workflows_blocks.custom_python_sandbox",
+        "workflows_core.custom_python_sandbox",
+        "custom_python_sandbox",
+    ):
+        sandbox = init_parameters.get(key)
+        if sandbox is not None:
+            return sandbox
+
+    return None
+
+
 def _is_resolver_dependent(
     workflow_definition: dict, dynamic_blocks_definitions: List[dict]
 ) -> bool:
@@ -148,7 +180,14 @@ def compile_workflow(
     steps = initialise_steps(
         steps_manifest=graph_compilation_results.parsed_workflow_definition.steps,
         available_blocks=graph_compilation_results.available_blocks,
-        explicit_init_parameters=init_parameters,
+        # The engine sets this key itself. Callers that compile without it must
+        # not be required to know about the sandbox.
+        explicit_init_parameters={
+            **init_parameters,
+            "dynamic_workflows_blocks.custom_python_sandbox": (
+                get_effective_custom_python_sandbox(init_parameters)
+            ),
+        },
         initializers=graph_compilation_results.initializers,
         profiler=profiler,
     )
@@ -221,6 +260,7 @@ def compile_workflow_graph(
         profiler=profiler,
         api_key=_effective_dynamic_api_key(init_parameters),
         workspace_resolver=_effective_workspace_resolver(init_parameters),
+        custom_python_sandbox=get_effective_custom_python_sandbox(init_parameters),
     )
     available_blocks = statically_defined_blocks + dynamic_blocks
     validate_inner_workflow_composition_from_raw_workflow_definition(

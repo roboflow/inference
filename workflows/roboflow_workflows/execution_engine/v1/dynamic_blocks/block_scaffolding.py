@@ -8,7 +8,8 @@ import types
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
+from uuid import uuid4
 
 from roboflow_workflows._compat_names import get_logger
 from roboflow_workflows.environment import (
@@ -62,6 +63,11 @@ from roboflow_workflows.prototypes.workspace_resolver import (
     NULL_WORKSPACE_RESOLVER,
     WorkspaceResolver,
 )
+
+if TYPE_CHECKING:
+    from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+        CustomPythonSandbox,
+    )
 
 logger = get_logger(__name__)
 
@@ -189,6 +195,38 @@ def _acquire_modal_executor(workspace_id: str):
         _close_modal_executors(evicted_executors)
 
 
+@contextmanager
+def _acquire_remote_execution(block: Any):
+    """Yield the function that runs ``block`` remotely: in the sandbox reserved
+    for this run when there is one, and in the workspace's executor otherwise."""
+    sandbox = block._custom_python_sandbox
+    if sandbox is not None:
+        yield partial(sandbox.execute_remote, block_id=block._sandbox_block_id)
+        return
+
+    workspace_id = block._workspace_resolver.resolve_workspace(block._api_key)
+
+    if not workspace_id:
+        workspace_id = MODAL_ANONYMOUS_WORKSPACE_NAME
+
+    with _acquire_modal_executor(workspace_id) as executor:
+        yield partial(executor.execute_remote, workspace_id=workspace_id)
+
+
+def _ensure_sandbox_can_be_used(sandbox: Optional["CustomPythonSandbox"]) -> None:
+    """Refuse a sandbox that the execution mode would ignore: the code would run
+    on this machine although the caller asked for a sandbox."""
+    if sandbox is None or WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE == "modal":
+        return
+
+    raise WorkflowEnvironmentConfigurationError(
+        public_message="`custom_python_sandbox` requires custom Python blocks to be "
+        "executed remotely. This can be changed by setting environmental variable "
+        "`WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE=modal`",
+        context="workflow_compilation | dynamic_blocks_compilation",
+    )
+
+
 def _current_workflow_execution_id() -> Optional[str]:
     """Return the current workflow execution id, sourced from the existing
     ``inference_sdk.config.execution_id`` ContextVar.
@@ -208,7 +246,12 @@ USAGE_BLOCK_KIND = "custom_python"
 # the same init parameters, so `steps_initialiser` treats both alike and a
 # placeholder that is initialised by mistake fails in its own constructor
 # rather than in parameter resolution.
-DYNAMIC_BLOCK_INIT_PARAMETERS = ["api_key", "workspace_resolver", "execution_observer"]
+DYNAMIC_BLOCK_INIT_PARAMETERS = [
+    "api_key",
+    "workspace_resolver",
+    "execution_observer",
+    "custom_python_sandbox",
+]
 
 STRUCTURAL_PLACEHOLDER_MESSAGE = (
     "Dynamic block `{block_type_name}` was compiled as a structural placeholder "
@@ -381,6 +424,7 @@ def assembly_custom_python_block(
     skip_class_eval: Optional[bool] = False,
     manifest_description: Optional[ManifestDescription] = None,
     structural: bool = False,
+    custom_python_sandbox: Optional["CustomPythonSandbox"] = None,
 ) -> Type[WorkflowBlock]:
     if structural:
         # Before `create_dynamic_module`: no exec, no Modal validation, no
@@ -400,6 +444,7 @@ def assembly_custom_python_block(
         api_key=api_key,
         workspace_resolver=workspace_resolver,
         skip_class_eval=skip_class_eval,
+        custom_python_sandbox=custom_python_sandbox,
     )
 
     if not hasattr(code_module, python_code.run_function_name):
@@ -432,10 +477,6 @@ def assembly_custom_python_block(
         # precedence over conversion errors.
         if WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE == "modal":
             # Remote execution via Modal - allowed even if local execution is disabled
-            from roboflow_workflows.execution_engine.v1.dynamic_blocks.modal_executor import (
-                ModalExecutor,
-            )
-
             kwargs = convert_kwargs_to_legacy(
                 kwargs=kwargs,
                 manifest_description=self._manifest_description,
@@ -443,19 +484,13 @@ def assembly_custom_python_block(
                 declared_input_kinds=declared_input_kinds,
             )
 
-            workspace_id = self._workspace_resolver.resolve_workspace(self._api_key)
-
-            if not workspace_id:
-                workspace_id = MODAL_ANONYMOUS_WORKSPACE_NAME
-
-            with _acquire_modal_executor(workspace_id) as executor:
+            with _acquire_remote_execution(self) as execute_remote:
                 started_at = time.monotonic()
                 try:
-                    remote_result = executor.execute_remote(
+                    remote_result = execute_remote(
                         block_type_name=block_type_name,
                         python_code=python_code,
                         inputs=kwargs,
-                        workspace_id=workspace_id,
                         workflow_context=self.get_workflow_context(),
                     )
                 finally:
@@ -544,7 +579,9 @@ def assembly_custom_python_block(
         api_key: Optional[str] = None,
         workspace_resolver: WorkspaceResolver = NULL_WORKSPACE_RESOLVER,
         execution_observer: Optional[ExecutionObserver] = None,
+        custom_python_sandbox: Optional["CustomPythonSandbox"] = None,
     ):
+        _ensure_sandbox_can_be_used(custom_python_sandbox)
         self._init_results = init_function()
         self._api_key = api_key
         self._workspace_resolver = workspace_resolver
@@ -553,6 +590,9 @@ def assembly_custom_python_block(
             if execution_observer is not None
             else NULL_EXECUTION_OBSERVER
         )
+        self._custom_python_sandbox = custom_python_sandbox
+        # Names this block's state in the sandbox: one `self` per step.
+        self._sandbox_block_id = uuid4().hex
 
     def get_workflow_context(self) -> Dict[str, Any]:
         return {
@@ -607,7 +647,9 @@ def create_dynamic_module(
     api_key: Optional[str] = None,
     workspace_resolver: WorkspaceResolver = NULL_WORKSPACE_RESOLVER,
     skip_class_eval: Optional[bool] = False,
+    custom_python_sandbox: Optional["CustomPythonSandbox"] = None,
 ) -> types.ModuleType:
+    _ensure_sandbox_can_be_used(custom_python_sandbox)
 
     if skip_class_eval:
         # Create a stub module for local reference
@@ -633,14 +675,17 @@ def create_dynamic_module(
             validate_code_in_modal,
         )
 
-        validation_workspace = workspace_resolver.resolve_workspace(api_key)
+        # Both will raise if validation fails
+        if custom_python_sandbox is not None:
+            validate_code_in_modal(python_code, sandbox=custom_python_sandbox)
+        else:
+            validation_workspace = workspace_resolver.resolve_workspace(api_key)
 
-        # Fall back to "anonymous" for non-authenticated users
-        if not validation_workspace:
-            validation_workspace = MODAL_ANONYMOUS_WORKSPACE_NAME
+            # Fall back to "anonymous" for non-authenticated users
+            if not validation_workspace:
+                validation_workspace = MODAL_ANONYMOUS_WORKSPACE_NAME
 
-        # This will raise if validation fails
-        validate_code_in_modal(python_code, validation_workspace)
+            validate_code_in_modal(python_code, validation_workspace)
 
         # Create a stub module for local reference
         dynamic_module = types.ModuleType(module_name)

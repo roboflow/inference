@@ -32,6 +32,10 @@ from roboflow_workflows.execution_engine.v1.dynamic_blocks.modal_executor import
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.representation_boundary import (
     RepresentationBoundaryError,
 )
+from roboflow_workflows.execution_engine.v1.dynamic_blocks.sandbox import (
+    SandboxLostError,
+    SandboxUnavailableError,
+)
 
 from inference_models.models.base.object_detection import Detections
 
@@ -429,3 +433,60 @@ def test_modal_executor_does_not_send_credentials_to_redirect_target(
 
     assert target.received_headers == []
     assert redirector.received_headers[0]["Modal-Key"] == "modal-key"
+
+
+class _Sandbox:
+    def __init__(self, outcome) -> None:
+        self._outcome = outcome
+        self.calls = []
+
+    def execute_remote(self, **kwargs):
+        self.calls.append(kwargs)
+        if isinstance(self._outcome, Exception):
+            raise self._outcome
+
+        return self._outcome
+
+
+def test_validate_code_in_modal_runs_in_the_sandbox_when_there_is_one(
+    execute_remote, monkeypatch
+) -> None:
+    monkeypatch.setattr(modal_executor, "MODAL_AVAILABLE", False)
+    sandbox = _Sandbox({"valid": True})
+
+    for _ in range(2):
+        result = validate_code_in_modal(_block_code(), "workspace-a", sandbox=sandbox)
+        assert result is True
+
+    # Not cached: the check is also what opens the run in the sandbox.
+    assert len(sandbox.calls) == 2
+    assert sandbox.calls[0]["python_code"].run_function_name == "validate_syntax"
+    assert sandbox.calls[0]["block_id"]
+    execute_remote.assert_not_called()
+
+
+@pytest.mark.parametrize("error_class", [SandboxUnavailableError, SandboxLostError])
+def test_validate_code_in_modal_lets_sandbox_errors_through(error_class) -> None:
+    error = error_class("no sandbox")
+
+    with pytest.raises(error_class) as raised:
+        validate_code_in_modal(_block_code(), sandbox=_Sandbox(error))
+
+    assert raised.value is error
+
+
+def test_modal_server_errors_keep_naming_the_modal_webexec_server() -> None:
+    executor = modal_executor.WebSocketModalExecutor(workspace_id="workspace")
+    refused = {"success": False, "error_type": "Refused", "server_error": True}
+
+    with pytest.raises(DynamicBlockError) as for_this_request:
+        executor._raise_server_error_if_infrastructure(refused, "MyBlock")
+    with pytest.raises(DynamicBlockError) as without_an_address:
+        executor._check_response_id(refused, "request-1")
+
+    assert str(for_this_request.value).startswith(
+        "The Modal webexec server could not complete the request for block "
+    )
+    assert str(without_an_address.value).startswith(
+        "The Modal webexec server rejected the request "
+    )

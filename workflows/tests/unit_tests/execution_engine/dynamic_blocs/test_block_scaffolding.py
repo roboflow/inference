@@ -7,7 +7,11 @@ from roboflow_workflows.errors import (
     DynamicBlockError,
     WorkflowEnvironmentConfigurationError,
 )
-from roboflow_workflows.execution_engine.v1.dynamic_blocks import block_scaffolding
+from roboflow_workflows.execution_engine.core import ExecutionEngine
+from roboflow_workflows.execution_engine.v1.dynamic_blocks import (
+    block_scaffolding,
+    modal_executor,
+)
 from roboflow_workflows.execution_engine.v1.dynamic_blocks.block_scaffolding import (
     assembly_custom_python_block,
     create_dynamic_module,
@@ -843,3 +847,129 @@ def test_modal_executor_cache_does_not_close_active_entry(monkeypatch) -> None:
     assert created_executors[0].closed is False
     assert "workspace-a" in block_scaffolding._MODAL_EXECUTOR_CACHE
     _clear_modal_executor_cache()
+
+
+class _FakeSandbox:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def execute_remote(self, **kwargs):
+        self.calls.append(kwargs)
+
+        return {"result": 1}
+
+
+_SANDBOX_BLOCK_CODE = PythonCode(
+    type="PythonCode",
+    run_function_code="def run(self, a):\n    return {'result': a}\n",
+    init_function_code="def init():\n    return {}\n",
+)
+
+
+@pytest.fixture
+def modal_mode():
+    with mock.patch.object(
+        block_scaffolding, "WORKFLOWS_CUSTOM_PYTHON_EXECUTION_MODE", "modal"
+    ):
+        yield
+
+
+def _assembly_sandbox_block(**kwargs):
+    return assembly_custom_python_block(
+        block_type_name="Counter",
+        unique_identifier="sandbox-block",
+        manifest=BlockManifest,
+        python_code=_SANDBOX_BLOCK_CODE,
+        **kwargs,
+    )
+
+
+def test_block_runs_in_the_sandbox_without_resolving_the_workspace(
+    modal_mode, isolated_modal_executor_cache
+) -> None:
+    resolver = StubResolver("workspace")
+    sandbox = _FakeSandbox()
+    block_class = _assembly_sandbox_block(skip_class_eval=True)
+    blocks = [
+        block_class(workspace_resolver=resolver, custom_python_sandbox=sandbox)
+        for _ in range(2)
+    ]
+
+    results = [blocks[0].run(a=1), blocks[0].run(a=2), blocks[1].run(a=3)]
+
+    assert results == [{"result": 1}] * 3
+    assert resolver.calls == []
+    assert block_scaffolding._MODAL_EXECUTOR_CACHE == {}
+    assert [call["inputs"] for call in sandbox.calls] == [{"a": 1}, {"a": 2}, {"a": 3}]
+    assert sandbox.calls[0]["python_code"] is _SANDBOX_BLOCK_CODE
+    assert sandbox.calls[0]["workflow_context"]["block_type"] == "Counter"
+    # One id per step, stable over its calls.
+    first, second, other = [call["block_id"] for call in sandbox.calls]
+    assert first == second != other
+
+
+def test_sandbox_outside_of_modal_mode_is_refused() -> None:
+    # The code would otherwise run on the worker without anybody noticing.
+    sandbox = _FakeSandbox()
+    block_class = _assembly_sandbox_block()
+
+    with pytest.raises(WorkflowEnvironmentConfigurationError, match="modal"):
+        block_class(custom_python_sandbox=sandbox)
+    with pytest.raises(WorkflowEnvironmentConfigurationError, match="modal"):
+        _assembly_sandbox_block(custom_python_sandbox=sandbox)
+
+    assert sandbox.calls == []
+
+
+_SANDBOX_WORKFLOW = {
+    "version": "1.0",
+    "inputs": [{"type": "WorkflowParameter", "name": "value"}],
+    "dynamic_blocks_definitions": [
+        {
+            "type": "DynamicBlockDefinition",
+            "manifest": {
+                "type": "ManifestDescription",
+                "block_type": "SandboxProbe",
+                "inputs": {
+                    "a": {
+                        "type": "DynamicInputDefinition",
+                        "selector_types": ["input_parameter"],
+                    }
+                },
+                "outputs": {"result": {"type": "DynamicOutputDefinition", "kind": []}},
+            },
+            "code": {
+                "type": "PythonCode",
+                "run_function_code": _SANDBOX_BLOCK_CODE.run_function_code,
+            },
+        }
+    ],
+    "steps": [{"type": "SandboxProbe", "name": "probe", "a": "$inputs.value"}],
+    "outputs": [
+        {"type": "JsonField", "name": "result", "selector": "$steps.probe.result"}
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "workflows_core.custom_python_sandbox",
+        "custom_python_sandbox",
+        "dynamic_workflows_blocks.custom_python_sandbox",
+    ],
+)
+def test_sandbox_given_to_the_engine_reaches_the_dynamic_block(
+    modal_mode, isolated_modal_executor_cache, key: str
+) -> None:
+    sandbox = _FakeSandbox()
+    with mock.patch.object(modal_executor, "validate_code_in_modal") as validate:
+        engine = ExecutionEngine.init(
+            workflow_definition=_SANDBOX_WORKFLOW,
+            init_parameters={"workflows_core.api_key": "k", key: sandbox},
+        )
+    result = engine.run(runtime_parameters={"value": 7})
+
+    assert validate.call_args.kwargs["sandbox"] is sandbox
+    assert result == [{"result": 1}]
+    assert [call["inputs"] for call in sandbox.calls] == [{"a": 7}]
