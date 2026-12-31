@@ -13,6 +13,7 @@ from roboflow_workflows.core_steps import loader
 from roboflow_workflows.core_steps.common.oriented import (
     is_native_obb,
     native_corners,
+    native_obb_from_inference,
     serialise_native_obb,
 )
 from roboflow_workflows.core_steps.common.oriented_geometry import corners_to_xyxy
@@ -23,6 +24,7 @@ from tests.unit_tests.core_steps._oriented_invariants import assert_native_invar
 from tests.unit_tests.core_steps._oriented_tracking_helpers import (
     CLASS_HEADING,
     ORIENTED_WORKFLOW_INPUTS,
+    TENSOR,
     TILTED_BOUNDS,
     TILTED_CORNERS,
     block,
@@ -590,6 +592,328 @@ def test_stabilizer_v3_keeps_its_state_when_it_rejects_an_oriented_frame() -> No
     ]
 
 
+# Optional values of a row, under their keys in the Workflow JSON. A row keeps
+# such a value when other rows of the output have none. The source detection of
+# a row is its `parent_id`; a row without one states the parent of the image
+# frame there.
+OPTIONAL_VALUES_OF_A_ROW = [
+    ("area_px", 3600.0),
+    ("area_converted", 36.0),
+    ("time_in_zone", 1.5),
+    ("path_deviation", 2.5),
+    ("data", "code"),
+    ("speed", 2.0),
+    ("smoothed_speed", 2.0),
+    ("parent_id", "source"),
+]
+# Values that the Workflow JSON states in every row or in none. The `None` of
+# `nearest_target_distance` is a value: "no target".
+VALUES_OF_EVERY_ROW_OR_NONE = [
+    ("velocity", [2.0, 0.0]),
+    ("smoothed_velocity", [2.0, 0.0]),
+    ("nearest_target_distance", 10.0),
+    ("nearest_target_distance", None),
+]
+ABSENT = "the row does not state the value"
+STABILIZER_ALONE_WORKFLOW = {
+    "version": "1.0",
+    "inputs": ORIENTED_WORKFLOW_INPUTS,
+    "steps": [
+        {
+            "type": "roboflow_core/stabilize_detections@v3",
+            "name": "stabilizer",
+            "image": "$inputs.image",
+            "detections": "$inputs.predictions",
+        }
+    ],
+    "outputs": STABILIZER_WORKFLOW["outputs"],
+}
+
+
+def _stated(track: int, *, states: typing.Optional[tuple]) -> dict:
+    """The optional ``(key, value)`` as a row of ``track`` states it."""
+    if states is None:
+        return {}
+
+    key, value = states
+    # Every row has its own source detection.
+    stated = {key: f"{value}-{track}" if key == "parent_id" else value}
+
+    return stated
+
+
+def _track_row(track: int, *, frame: int, **stated) -> dict:
+    """Track 1, 2 or 3 on a frame, as the Workflow JSON states it.
+
+    Upright 60x40, 90x40 and 120x40 px boxes at x = 50, 175 and 300 that move
+    2 px per frame.
+    """
+    row = _tracked_row(
+        track,
+        cx=-75.0 + 125.0 * track + 2.0 * frame,
+        width=30.0 + 30.0 * track,
+        degrees=0.0,
+        detection_id=f"forklift-{track}",
+    )
+    row.update(stated)
+
+    return row
+
+
+def _tracks(tracks: tuple, *, frame: int, states: typing.Optional[tuple] = None):
+    """The given tracks on a frame; every row states ``states``, a ``(key, value)``."""
+    rows = [
+        _track_row(track, frame=frame, **_stated(track, states=states))
+        for track in tracks
+    ]
+    detections = oriented(*rows)
+
+    return detections
+
+
+def _values(serialized: dict, *, key: str) -> list:
+    """Read ``key`` of every serialized row; ``ABSENT`` when a row has no such key."""
+    values = [row.get(key, ABSENT) for row in serialized["predictions"]]
+
+    return values
+
+
+@pytest.mark.parametrize("stated_by", ["the restored row", "the current rows"])
+@pytest.mark.parametrize(
+    "key, value", OPTIONAL_VALUES_OF_A_ROW + VALUES_OF_EVERY_ROW_OR_NONE
+)
+def test_stabilizer_v3_restores_a_row_whose_optional_values_differ_from_the_current_rows(
+    key: str, value: typing.Any, stated_by: str
+) -> None:
+    # Tracks 1, 2 and 3 move 2 px per frame for four frames. From frame 4 on
+    # track 3 is missing and gets restored. The rows of frame 4 state the
+    # optional value and the rows of the other frames do not, or the reverse.
+    # `uniform` is the same run with a frame 4 that is like the other frames.
+    other_frames = (key, value) if stated_by == "the restored row" else None
+    frame_4 = None if stated_by == "the restored row" else (key, value)
+    seen = [_tracks((1, 2, 3), frame=frame, states=other_frames) for frame in range(4)]
+    frame_5 = _tracks((1, 2), frame=5, states=other_frames)
+
+    mixed = _stabilize(
+        CURRENT, seen + [_tracks((1, 2), frame=4, states=frame_4), frame_5]
+    )
+    uniform = _stabilize(
+        CURRENT, seen + [_tracks((1, 2), frame=4, states=other_frames), frame_5]
+    )
+
+    output = mixed[4]
+    # The output can leave the workflow and come back (rule 5 of the check).
+    assert_native_invariants(output)
+    assert tracker_ids_of(output) == [1, 2, 3]
+    # Smoothing and gap filling do not depend on the optional values.
+    np.testing.assert_array_equal(native_corners(output), native_corners(uniform[4]))
+    np.testing.assert_array_equal(xyxy_of(output), xyxy_of(uniform[4]))
+    serialized = serialise_native_obb(output)
+    assert [row["detection_id"] for row in serialized["predictions"]] == [
+        "forklift-1",
+        "forklift-2",
+        "forklift-3",
+    ]
+    assert serialized_tracker_ids(serialized) == [1, 2, 3]
+    stating = (3,) if stated_by == "the restored row" else (1, 2)
+    if (key, value) in VALUES_OF_EVERY_ROW_OR_NONE:
+        # Not every row has the value, so no row states it.
+        expected = [ABSENT, ABSENT, ABSENT]
+    elif key == "parent_id":
+        expected = [
+            f"{value}-{track}" if track in stating else "image" for track in (1, 2, 3)
+        ]
+        assert serialized["frame_parent_id"] == "image"
+    else:
+        expected = [value if track in stating else ABSENT for track in (1, 2, 3)]
+    assert _values(serialized, key=key) == expected
+    replayed = serialise_native_obb(native_obb_from_inference(serialized))
+    assert _values(replayed, key=key) == expected
+    assert serialized_tracker_ids(replayed) == [1, 2, 3]
+    # Frame 5 is like the frames before frame 4, and track 3 is restored from
+    # the same cached row: the output is that of the run without the frame
+    # that differs. The cached row kept its values.
+    assert tracker_ids_of(mixed[5]) == [1, 2, 3]
+    assert differences(mixed[5], uniform[5]) == []
+
+
+@pytest.mark.parametrize(
+    "key, value", OPTIONAL_VALUES_OF_A_ROW + VALUES_OF_EVERY_ROW_OR_NONE
+)
+def test_stabilizer_v3_keeps_the_optional_values_that_every_row_states(
+    key: str, value: typing.Any
+) -> None:
+    # The current rows and the restored row state the same optional value.
+    states = (key, value)
+    frames = [_tracks((1, 2, 3), frame=frame, states=states) for frame in range(4)]
+    frames.append(_tracks((1, 2), frame=4, states=states))
+
+    output = _stabilize(CURRENT, frames)[-1]
+
+    assert_native_invariants(output)
+    assert tracker_ids_of(output) == [1, 2, 3]
+    expected = [_stated(track, states=states)[key] for track in (1, 2, 3)]
+    assert _values(serialise_native_obb(output), key=key) == expected
+
+
+@pytest.mark.parametrize("current_tracks", [(1,), ()])
+def test_stabilizer_v3_restores_several_rows_whose_optional_values_differ(
+    current_tracks: tuple,
+) -> None:
+    # Frames 0 to 3: tracks 1, 2 and 3 state an area. Frame 4: tracks 1 and 3
+    # state a time in zone; track 2 is restored. Frame 5: tracks 2 and 3 are
+    # restored from rows of two different frames; track 1 is seen without
+    # optional values, or is restored as well. Every row that was seen before
+    # frame 5 states a velocity.
+    velocity = {"velocity": [2.0, 0.0]}
+    frames = [
+        oriented(
+            *[
+                _track_row(track, frame=frame, area_px=3600.0, **velocity)
+                for track in (1, 2, 3)
+            ]
+        )
+        for frame in range(4)
+    ]
+    frames.append(
+        oriented(
+            *[
+                _track_row(track, frame=4, time_in_zone=1.5, **velocity)
+                for track in (1, 3)
+            ]
+        )
+    )
+    frames.append(_tracks(current_tracks, frame=5))
+
+    outputs = _stabilize(CURRENT, frames)
+
+    for output in outputs:
+        assert_native_invariants(output)
+    serialized = serialise_native_obb(outputs[4])
+    assert serialized_tracker_ids(serialized) == [1, 3, 2]
+    assert _values(serialized, key="area_px") == [ABSENT, ABSENT, 3600.0]
+    assert _values(serialized, key="time_in_zone") == [1.5, 1.5, ABSENT]
+    assert _values(serialized, key="velocity") == [[2.0, 0.0]] * 3
+    serialized = serialise_native_obb(outputs[5])
+    assert serialized_tracker_ids(serialized) == [1, 2, 3]
+    assert [row["detection_id"] for row in serialized["predictions"]] == [
+        "forklift-1",
+        "forklift-2",
+        "forklift-3",
+    ]
+    assert _values(serialized, key="area_px") == [ABSENT, 3600.0, ABSENT]
+    if current_tracks:
+        # The row of the current frame states no velocity, so no row does.
+        assert _values(serialized, key="time_in_zone") == [ABSENT, ABSENT, 1.5]
+        assert _values(serialized, key="velocity") == [ABSENT, ABSENT, ABSENT]
+    else:
+        # All three rows are restored and all of them state a velocity.
+        assert _values(serialized, key="time_in_zone") == [1.5, ABSENT, 1.5]
+        assert _values(serialized, key="velocity") == [[2.0, 0.0]] * 3
+    replayed = serialise_native_obb(native_obb_from_inference(serialized))
+    for key in ("area_px", "time_in_zone", "velocity", "tracker_id"):
+        assert _values(replayed, key=key) == _values(serialized, key=key)
+
+
+def test_stabilizer_v3_does_not_change_its_input_or_its_cached_rows_when_optional_values_differ() -> (
+    None
+):
+    # Tracks 1 and 2 state an area, a velocity and a source detection for four
+    # frames. On frame 4 track 1 states none of them and track 2 is restored.
+    instance = block(CURRENT)
+    for frame in range(4):
+        rows = [
+            _track_row(
+                track,
+                frame=frame,
+                area_px=3600.0,
+                velocity=[2.0, 0.0],
+                parent_id=f"source-{track}",
+            )
+            for track in (1, 2)
+        ]
+        run(instance, image=image(frame), detections=oriented(*rows))
+    cached = instance._batch_of_last_known_oriented["video"]
+    cached_row = cached[2][0]
+    cached_row_before = deepcopy(cached_row)
+    detections = _tracks((1,), frame=4)
+    untouched = deepcopy(detections)
+
+    output = run(instance, image=image(4), detections=detections)[OUTPUT]
+
+    serialized = serialise_native_obb(output)
+    assert serialized_tracker_ids(serialized) == [1, 2]
+    assert _values(serialized, key="area_px") == [ABSENT, 3600.0]
+    assert _values(serialized, key="velocity") == [ABSENT, ABSENT]
+    assert _values(serialized, key="parent_id") == ["image", "source-2"]
+    assert differences(detections, untouched) == []
+    # The restored row is still the cached one, with every value it had.
+    assert cached[2][0] is cached_row
+    assert differences(cached_row, cached_row_before) == []
+    row = serialise_native_obb(cached_row)["predictions"][0]
+    assert (row["area_px"], row["velocity"]) == (3600.0, [2.0, 0.0])
+    # The row of the current frame is cached as it came in.
+    row = serialise_native_obb(cached[1][0])["predictions"][0]
+    assert "area_px" not in row and "velocity" not in row
+
+
+@pytest.mark.skipif(
+    not TENSOR, reason="a NumPy column states a velocity in every row or in none"
+)
+def test_stabilizer_v3_states_a_velocity_in_no_row_when_a_row_of_the_frame_has_none() -> (
+    None
+):
+    # Tensor rows hold their optional values one by one, so one frame can state
+    # a velocity in some rows only (the tensor Detections Combine v1 emits such
+    # a frame). The Workflow JSON of such a frame could not be read again.
+    detections = _tracks((1, 2), frame=0)
+    detections.bboxes_metadata[0]["velocity"] = [2.0, 0.0]
+    detections.bboxes_metadata[0]["area_px"] = 3600.0
+    untouched = deepcopy(detections)
+
+    output = run(block(CURRENT), image=image(), detections=detections)[OUTPUT]
+
+    assert_native_invariants(output)
+    serialized = serialise_native_obb(output)
+    assert _values(serialized, key="velocity") == [ABSENT, ABSENT]
+    assert _values(serialized, key="area_px") == [3600.0, ABSENT]
+    assert differences(detections, untouched) == []
+
+
+def test_stabilizer_v3_rejects_a_missing_tracker_id_between_frames_whose_optional_values_differ() -> (
+    None
+):
+    # Four frames with an area and a velocity, then two frames where track 2
+    # is restored beside a row without them.
+    valid = [
+        oriented(
+            *[
+                _track_row(track, frame=frame, area_px=3600.0, velocity=[2.0, 0.0])
+                for track in (1, 2)
+            ]
+        )
+        for frame in range(4)
+    ] + [_tracks((1,), frame=4), _tracks((1,), frame=5)]
+    # Track 2 comes back without its id, with another optional value.
+    invalid = oriented(
+        _track_row(1, frame=6, speed=2.0),
+        _track_row(2, frame=6, speed=2.0, tracker_id=None),
+    )
+
+    alone = _stabilize(CURRENT, valid)
+    instance = block(CURRENT)
+    with_rejected = []
+    for frame, detections in enumerate(valid):
+        with pytest.raises(ValueError, match="tracker_id not initialized"):
+            run(instance, image=image(frame), detections=deepcopy(invalid))
+        with_rejected.append(
+            run(instance, image=image(frame), detections=deepcopy(detections))[OUTPUT]
+        )
+
+    assert differences(alone, with_rejected) == []
+    assert [tracker_ids_of(output) for output in alone] == [[1, 2]] * 6
+
+
 def test_stabilizer_v3_manifest() -> None:
     instance = block(CURRENT)
     manifest = instance.get_manifest()
@@ -811,4 +1135,83 @@ def test_stabilizer_v3_in_a_workflow_rejects_a_missing_tracker_id_and_keeps_its_
         pytest.approx([52.0, 150.0, 60.0, 40.0, 0.0]),
         pytest.approx([177.0, 150.0, 90.0, 40.0, 0.0]),
         pytest.approx([302.0, 150.0, 120.0, 40.0, 0.0]),
+    ]
+
+
+@pytest.mark.parametrize("stated_by", ["the restored row", "the current row"])
+@pytest.mark.parametrize(
+    "key, value, kept",
+    [
+        ("area_px", 3600.0, True),
+        ("parent_id", "source", True),
+        ("velocity", [2.0, 0.0], False),
+        ("smoothed_velocity", [2.0, 0.0], False),
+        ("nearest_target_distance", 10.0, False),
+    ],
+)
+def test_stabilizer_v3_in_a_workflow_restores_a_row_whose_optional_values_differ(
+    key: str, value: typing.Any, kept: bool, stated_by: str
+) -> None:
+    # Two forklifts move 2 px per frame for five frames; on frame 5 only the
+    # first is seen and the stabilizer restores the second. The rows of frame 5
+    # state the optional value and the rows of the other frames do not, or the
+    # reverse. The tracker gives the ids.
+    def payload(frame: int) -> dict:
+        tracks = (1, 2) if frame < 5 else (1,)
+        states = (frame < 5) == (stated_by == "the restored row")
+        rows = []
+        for track in tracks:
+            row = _track_row(track, frame=frame, parent_id="image")
+            del row["tracker_id"]
+            if states:
+                row.update(_stated(track, states=(key, value)))
+            rows.append(row)
+        response = oriented_response(*rows)
+        if key == "parent_id" and states:
+            response["frame_parent_id"] = "image"
+
+        return response
+
+    serialized, carriers = [], []
+    for serialize, results in ((True, serialized), (False, carriers)):
+        engine = ExecutionEngine.init(workflow_definition=STABILIZER_WORKFLOW)
+        try:
+            for frame in range(6):
+                results.append(
+                    run_workflow(engine, payload(frame), serialize=serialize)["result"]
+                )
+        finally:
+            engine.close()
+
+    for carrier in carriers:
+        assert_native_invariants(carrier)
+    result = serialized[5]
+    tracker_ids = serialized_tracker_ids(serialized[4])
+    assert len(tracker_ids) == 2
+    assert serialized_tracker_ids(result) == tracker_ids
+    assert [row["detection_id"] for row in result["predictions"]] == [
+        "forklift-1",
+        "forklift-2",
+    ]
+    stating = (2,) if stated_by == "the restored row" else (1,)
+    if not kept:
+        expected = [ABSENT, ABSENT]
+    elif key == "parent_id":
+        expected = [
+            f"{value}-{track}" if track in stating else "image" for track in (1, 2)
+        ]
+        assert result["frame_parent_id"] == "image"
+    else:
+        expected = [value if track in stating else ABSENT for track in (1, 2)]
+    assert _values(result, key=key) == expected
+    # The Workflow JSON of the frame is a valid workflow input.
+    engine = ExecutionEngine.init(workflow_definition=STABILIZER_ALONE_WORKFLOW)
+    try:
+        replayed = run_workflow(engine, result, serialize=True)["result"]
+    finally:
+        engine.close()
+    assert serialized_tracker_ids(replayed) == tracker_ids
+    assert _values(replayed, key=key) == expected
+    assert [row["obb"] for row in replayed["predictions"]] == [
+        pytest.approx(row["obb"]) for row in result["predictions"]
     ]

@@ -4,6 +4,7 @@ from typing import Dict, List, Literal, Tuple, Type, Union
 import numpy as np
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
+    _EVERY_ROW_OR_NONE_KEYS,
     empty_native_like,
     is_native_obb,
     native_corners,
@@ -28,7 +29,10 @@ from roboflow_workflows.core_steps.transformations.stabilize_detections.v1_tenso
 from roboflow_workflows.core_steps.transformations.stabilize_detections.v2_tensor import (
     BlockManifest as V2BlockManifest,
 )
-from roboflow_workflows.execution_engine.constants import CLASS_NAMES_KEY
+from roboflow_workflows.execution_engine.constants import (
+    CLASS_NAMES_KEY,
+    NEAREST_TARGET_DISTANCE_KEY,
+)
 from roboflow_workflows.execution_engine.entities.base import (
     OutputDefinition,
     WorkflowImageData,
@@ -405,4 +409,22 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
         merged_detections = replace_native_corners(
             merged_detections, np.stack(list(predicted_corners.values()))
         )
+        # A restored row can hold other optional values than the rows of this
+        # frame. Every row keeps its own values, with one exception: a velocity,
+        # a smoothed velocity and a nearest target distance are stated in every
+        # row or in none (Workflow JSON with such a value in some rows only
+        # cannot be read again), so a value that a row lacks is left out of all
+        # rows, as in the NumPy block. `None` is a value only for the distance.
+        # The rows edited here are the copies made by `replace_native_corners`;
+        # the cached rows keep what they came in with.
+        rows = merged_detections.bboxes_metadata
+        for key in _EVERY_ROW_OR_NONE_KEYS:
+            stated = [
+                row.get(key) is not None
+                or (key == NEAREST_TARGET_DISTANCE_KEY and key in row)
+                for row in rows
+            ]
+            if any(stated) and not all(stated):
+                for row in rows:
+                    row.pop(key, None)
         return {OUTPUT_KEY: merged_detections}

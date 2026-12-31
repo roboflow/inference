@@ -4,6 +4,7 @@ import numpy as np
 import supervision as sv
 from pydantic import ConfigDict, Field
 from roboflow_workflows.core_steps.common.oriented import (
+    align_native_obb_optional_values,
     empty_native_like,
     is_native_obb,
     native_corners,
@@ -351,12 +352,17 @@ class StabilizeTrackedDetectionsBlockV3(StabilizeTrackedDetectionsBlockV1):
             return {OUTPUT_KEY: empty_detections}
         header["class_heading"] = class_heading
         # Every row goes into the frame of the current prediction, so rows of
-        # earlier frames merge with rows of this one.
+        # earlier frames merge with rows of this one. A restored row can hold
+        # other optional values than the rows of this frame (an area, a
+        # velocity, a source detection). The columns are made equal on copies
+        # of the rows; the cached rows keep what they came in with.
         merged_detections = sv.Detections.merge(
-            [
-                native_obb_in_frame(detection, header)
-                for detection in predicted_detections.values()
-            ]
+            align_native_obb_optional_values(
+                [
+                    native_obb_in_frame(detection, header)
+                    for detection in predicted_detections.values()
+                ]
+            )
         )
         # Writes the corners and sets `xyxy` to their upright bounds.
         merged_detections = replace_native_corners(
