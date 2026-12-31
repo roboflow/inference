@@ -151,6 +151,169 @@ def test_manual_publication_never_gets_latest(tmp_path, force, custom):
     assert not queried
 
 
+@pytest.mark.parametrize(
+    "version,custom,expected",
+    [
+        ("1.12.2rc1", "rc1", "1.12.2-rc1"),
+        ("1.12.2rc10", "rc10", "1.12.2-rc10"),
+        ("1.12.2-rc1", "rc1", "1.12.2-rc1"),
+        ("1.12.2.rc1", "rc1", "1.12.2-rc1"),
+        ("1.12.2", "rc1", "1.12.2-rc1"),
+        ("1.12.0.post1", "rc1", "1.12.0.post1-rc1"),
+        ("1.12.0-post1", "rc1", "1.12.0-post1-rc1"),
+        ("1.12.2rc1", "", "1.12.2rc1"),
+        ("1.12.2rc1", "check-e1fc46d4c", "1.12.2rc1-check-e1fc46d4c"),
+        ("1.2.0rc5", "webrtc-rc4", "1.2.0rc5-webrtc-rc4"),
+        ("1.12.0-post1", "base-v0.0.5-rc1", "1.12.0-post1-base-v0.0.5-rc1"),
+        ("1.12.2", "1.12.20", "1.12.2-1.12.20"),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "py3.14-experimental-"])
+def test_manual_candidate_tag_has_one_rc_suffix(
+    tmp_path, version, custom, expected, prefix
+):
+    result, tags, queried = _tags(
+        tmp_path,
+        EVENT_NAME="workflow_dispatch",
+        VERSION=version,
+        CUSTOM_TAG=custom,
+        TAG_PREFIX=prefix,
+    )
+    assert result.returncode == 0, result.stderr
+    assert tags == f"roboflow/image:{prefix}{expected}"
+    assert not queried
+
+
+@pytest.mark.parametrize(
+    "version,custom,message",
+    [
+        ("1.12.2rc2", "rc3", "different release candidates"),
+        ("1.12.2rc10", "rc1", "different release candidates"),
+        ("1.12.2rc1", "RC1", "Write the release candidate suffix"),
+        ("1.12.2rc1", "rc01", "Write the release candidate suffix"),
+        ("1.12.2rc1", "rc.1", "Write the release candidate suffix"),
+        ("1.12.2", "rc0", "Write the release candidate suffix"),
+        ("1.12.2rc01", "rc1", "Cannot match"),
+        ("1.12.2rc1.dev3", "rc1", "Cannot match"),
+        ("1.12.2rc1-rc1", "rc1", "Cannot match"),
+        ("1.12.2", "1.12.2-rc1", "Pass only the suffix"),
+        ("1.12.2", "v1.12.2-rc1", "Pass only the suffix"),
+        ("1.12.2rc1", "1.12.2rc1", "Pass only the suffix"),
+        ("1.12.2", "1.12.2", "Pass only the suffix"),
+    ],
+)
+def test_manual_candidate_tag_rejects_ambiguous_suffixes(
+    tmp_path, version, custom, message
+):
+    result, tags, _ = _tags(
+        tmp_path, EVENT_NAME="workflow_dispatch", VERSION=version, CUSTOM_TAG=custom
+    )
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not tags
+
+
+@pytest.mark.parametrize("build_images", ["true", "false"])
+@pytest.mark.parametrize(
+    "version,expected", [("1.12.2rc1", "1.12.2-rc1"), ("1.12.2", "1.12.2-rc1")]
+)
+def test_fast_track_resolves_the_tag_that_the_build_pushes(
+    tmp_path, version, expected, build_images
+):
+    workflows = ROOT / ".github/workflows"
+    fast_track = yaml.safe_load(
+        (workflows / "fast_track_integration_tests.yml").read_text()
+    )
+    steps = fast_track["jobs"]["resolve"]["steps"]
+    [action] = [s for s in steps if s.get("uses") == "./.github/actions/determine-tags"]
+    action_id = action["id"]
+    assert action["with"]["custom_tag"] == "${{ inputs.custom_tag }}"
+    assert action["with"]["version"] == "${{ steps.version.outputs.version }}"
+    for name in ("cpu", "gpu"):
+        assert fast_track["jobs"]["build-" + name]["with"]["custom_tag"] == (
+            "${{ inputs.custom_tag }}"
+        )
+        build = yaml.safe_load((workflows / f"docker.{name}.yml").read_text())
+        [built] = [
+            s["with"]
+            for s in build["jobs"]["docker"]["steps"]
+            if s.get("uses") == "./.github/actions/determine-tags"
+        ]
+        assert built["custom_tag"] == "${{ inputs.custom_tag }}"
+        assert built["version"] == "${{ env.VERSION }}"
+
+    result, tags, _ = _tags(
+        tmp_path / "action",
+        EVENT_NAME="workflow_dispatch",
+        VERSION=version,
+        CUSTOM_TAG="rc1",
+        BASE_IMAGE=action["with"]["base_image"],
+    )
+    assert result.returncode == 0, result.stderr
+    [resolve] = [s for s in steps if s.get("id") == "resolve"]
+    assert resolve["env"] == {
+        "BUILD_IMAGES": "${{ inputs.build_images }}",
+        "IMAGE_TAGS": "${{ steps.%s.outputs.image_tags }}" % action_id,
+        "version": "${{ steps.version.outputs.version }}",
+    }
+    assert fast_track["jobs"]["resolve"]["outputs"] == {
+        "image_tag": "${{ steps.resolve.outputs.image_tag }}",
+        "version": "${{ steps.resolve.outputs.version }}",
+    }
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "docker-calls"
+    docker = fake_bin / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(calls))}\n')
+    docker.chmod(0o755)
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-c", resolve["run"]],
+        env={
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "BUILD_IMAGES": build_images,
+            "IMAGE_TAGS": tags,
+            "version": version,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "GITHUB_REF_NAME": "release/1.12.2",
+            "GITHUB_SHA": "0" * 40,
+        },
+        check=True,
+        timeout=10,
+    )
+    assert output.read_text() == f"version={version}\nimage_tag={expected}\n"
+    if build_images == "false":
+        assert calls.read_text().splitlines() == [
+            f"manifest inspect roboflow/roboflow-inference-server-{name}:{expected}"
+            for name in ("cpu", "gpu")
+        ]
+    else:
+        assert not calls.exists()
+
+
+def test_fast_track_stops_when_the_tag_is_refused():
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/fast_track_integration_tests.yml").read_text()
+    )["jobs"]
+    for name in ("server-cpu", "t4"):
+        assert "resolve" in jobs[name]["needs"]
+        assert "needs.resolve.result == 'success'" in jobs[name]["if"]
+    [report] = jobs["summary"]["steps"]
+    assert report["env"]["R_RESOLVE"] == "${{ needs.resolve.result }}"
+    env = {name: "success" for name in report["env"] if name.startswith("R_")}
+    script = report["run"].replace("$GITHUB_STEP_SUMMARY", "/dev/null")
+    tags = {"IMAGE_TAG": "", "BUILT_CPU_TAG": "", "BUILT_GPU_TAG": ""}
+    for resolve, code in (("success", 0), ("failure", 1)):
+        result = subprocess.run(
+            ["bash", "-c", script],
+            env={"PATH": os.environ["PATH"], **env, **tags, "R_RESOLVE": resolve},
+            capture_output=True,
+            timeout=10,
+        )
+        assert result.returncode == code
+
+
 def test_failed_latest_lookup_does_not_publish(tmp_path):
     result, tags, _ = _tags(tmp_path, api_failure=True)
     assert result.returncode != 0
