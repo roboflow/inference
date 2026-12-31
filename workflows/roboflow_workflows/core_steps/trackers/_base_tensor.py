@@ -48,6 +48,7 @@ from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
 from roboflow_workflows.prototypes.block import (
@@ -314,5 +315,35 @@ def tracker_describe_outputs() -> List[OutputDefinition]:
         OutputDefinition(
             name="already_seen_instances",
             kind=TRACKER_PREDICTION_KINDS,
+        ),
+    ]
+
+
+#: Detection kinds of the tracker versions that also accept oriented detections
+#: (the v2 blocks). The v1 blocks keep ``TRACKER_PREDICTION_KINDS``.
+#:
+#: The run-loop needs no oriented branch here. An oriented prediction is a
+#: native ``Detections`` whose corners and heading live in ``bboxes_metadata``
+#: and whose header is ``image_metadata``. ``_run_tracker`` associates on
+#: ``xyxy`` (the upright bounds of the corners) and returns rows of the input
+#: through ``take_prediction_by_indices``, which keeps both, also for a frame
+#: without detections.
+ORIENTED_TRACKER_PREDICTION_KINDS = TRACKER_PREDICTION_KINDS + [
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
+]
+
+
+def oriented_tracker_describe_outputs() -> List[OutputDefinition]:
+    """Output definitions of the tracker versions that accept oriented detections.
+
+    The same three outputs as ``tracker_describe_outputs``; the kinds mirror
+    ``ORIENTED_TRACKER_PREDICTION_KINDS``.
+    """
+    return [
+        OutputDefinition(name=OUTPUT_KEY, kind=ORIENTED_TRACKER_PREDICTION_KINDS),
+        OutputDefinition(name="new_instances", kind=ORIENTED_TRACKER_PREDICTION_KINDS),
+        OutputDefinition(
+            name="already_seen_instances",
+            kind=ORIENTED_TRACKER_PREDICTION_KINDS,
         ),
     ]

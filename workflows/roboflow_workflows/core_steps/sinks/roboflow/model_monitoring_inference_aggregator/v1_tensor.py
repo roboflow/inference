@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from roboflow_workflows.core_steps.common.entities import StepExecutionMode
+from roboflow_workflows.core_steps.common.oriented import is_native_obb
 from roboflow_workflows.core_steps.common.tensor_native import (
     KeyPointPrediction,
     split_key_point_prediction,
@@ -24,6 +25,7 @@ from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
     TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
     TENSOR_NATIVE_OBJECT_DETECTION_PREDICTION_KIND,
+    TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
 )
 from roboflow_workflows.execution_engine.entities.types import (
     BOOLEAN_KIND,
@@ -224,6 +226,7 @@ class BlockManifest(WorkflowBlockManifest):
             TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
             TENSOR_NATIVE_KEYPOINT_DETECTION_PREDICTION_KIND,
             TENSOR_NATIVE_CLASSIFICATION_PREDICTION_KIND,
+            TENSOR_NATIVE_ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
         ]
     ) = Field(
         description="Model predictions (object detection, instance segmentation, keypoint detection, or classification) to aggregate and report to Roboflow Model Monitoring. Predictions are collected in memory, grouped by class name, and the most confident prediction per class is selected as a representative sample. Predictions accumulate between reporting intervals based on the frequency setting. Supported prediction types: supervision Detections objects or classification prediction dictionaries.",
@@ -648,13 +651,19 @@ def format_predictions_for_model_monitoring(
             class_names = image_metadata.get(CLASS_NAMES_KEY) or {}
             inference_id = image_metadata.get(INFERENCE_ID_KEY, "")
             prediction_type = image_metadata.get(PREDICTION_TYPE_KEY, "")
+            # Oriented detections state the inference id in every row, as the
+            # numpy sibling's `sv.Detections.data[INFERENCE_ID_KEY]` does: after
+            # Detections Combine the rows come from several model runs, and the
+            # header keeps the id of a row that a filter may have removed. A row
+            # without an id takes the header one.
+            oriented = is_native_obb(detections)
             for (
                 _xyxy,
                 _mask,
                 class_id,
                 confidence,
                 _tracker_id,
-                _data,
+                data,
                 _meta,
             ) in detections:
                 class_id_int = int(class_id)
@@ -662,7 +671,11 @@ def format_predictions_for_model_monitoring(
                 prediction = ParsedPrediction(
                     class_name=class_name,
                     confidence=(float(confidence) if confidence is not None else 0.0),
-                    inference_id=inference_id,
+                    inference_id=(
+                        str((data or {}).get(INFERENCE_ID_KEY, inference_id))
+                        if oriented
+                        else inference_id
+                    ),
                     model_type=prediction_type,
                     model_id=model_id,
                 )

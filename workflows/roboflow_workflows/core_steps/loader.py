@@ -154,9 +154,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.distance_measurement.v1 import (
         DistanceMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.distance_measurement.v2 import (
+        DistanceMeasurementBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.classical_cv.distance_measurement.v1_tensor import (
         DistanceMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.distance_measurement.v2_tensor import (
+        DistanceMeasurementBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -190,12 +196,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v1 import (
         MaskAreaMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v2 import (
+        MaskAreaMeasurementBlockV2,
+    )
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1 import (
         MaskEdgeSnapBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v1_tensor import (
         MaskAreaMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.mask_area_measurement.v2_tensor import (
+        MaskAreaMeasurementBlockV2,
     )
     from roboflow_workflows.core_steps.classical_cv.mask_edge_snap.v1_tensor import (
         MaskEdgeSnapBlockV1,
@@ -247,12 +259,18 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.classical_cv.size_measurement.v1 import (
         SizeMeasurementBlockV1,
     )
+    from roboflow_workflows.core_steps.classical_cv.size_measurement.v2 import (
+        SizeMeasurementBlockV2,
+    )
     from roboflow_workflows.core_steps.classical_cv.template_matching.v1 import (
         TemplateMatchingBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.classical_cv.size_measurement.v1_tensor import (
         SizeMeasurementBlockV1,
+    )
+    from roboflow_workflows.core_steps.classical_cv.size_measurement.v2_tensor import (
+        SizeMeasurementBlockV2,
     )
     from roboflow_workflows.core_steps.classical_cv.template_matching.v1_tensor import (
         TemplateMatchingBlockV1,
@@ -419,12 +437,26 @@ else:
         DetectionsClassesReplacementBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_classes_replacement.v2 import (
+        DetectionsClassesReplacementBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_classes_replacement.v2_tensor import (
+        DetectionsClassesReplacementBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1 import (
         DetectionsConsensusBlockV1,
+    )
+    from roboflow_workflows.core_steps.fusion.detections_consensus.v2 import (
+        DetectionsConsensusBlockV2,
     )
 else:
     from roboflow_workflows.core_steps.fusion.detections_consensus.v1_tensor import (
         DetectionsConsensusBlockV1,
+    )
+    from roboflow_workflows.core_steps.fusion.detections_consensus.v2_tensor import (
+        DetectionsConsensusBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -436,12 +468,28 @@ else:
         DetectionsListRollUpBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_list_rollup.v2 import (
+        DetectionsListRollUpBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_list_rollup.v2_tensor import (
+        DetectionsListRollUpBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.detections_stitch.v1 import (
         DetectionsStitchBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.fusion.detections_stitch.v1_tensor import (
         DetectionsStitchBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.fusion.detections_stitch.v2 import (
+        DetectionsStitchBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.fusion.detections_stitch.v2_tensor import (
+        DetectionsStitchBlockV2,
     )
 
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
@@ -475,9 +523,15 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.fusion.overlap_analysis.v1 import (
         OverlapAnalysisBlockV1,
     )
+    from roboflow_workflows.core_steps.fusion.overlap_analysis.v2 import (
+        OverlapAnalysisBlockV2,
+    )
 else:
     from roboflow_workflows.core_steps.fusion.overlap_analysis.v1_tensor import (
         OverlapAnalysisBlockV1,
+    )
+    from roboflow_workflows.core_steps.fusion.overlap_analysis.v2_tensor import (
+        OverlapAnalysisBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.math.cosine_similarity.v1 import (
@@ -875,6 +929,14 @@ else:
     from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v1_tensor import (
         StabilityAIInpaintingBlockV1,
     )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2 import (
+        StabilityAIInpaintingBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.models.foundation.stability_ai.inpainting.v2_tensor import (
+        StabilityAIInpaintingBlockV2,
+    )
 
 from roboflow_workflows.core_steps.models.foundation.stability_ai.outpainting.v1 import (
     StabilityAIOutpaintingBlockV1,
@@ -1190,12 +1252,28 @@ else:
         BoTSORTBlockV1 as TrackerBoTSORTBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.botsort.v2 import (
+        BoTSORTBlockV2 as TrackerBoTSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.botsort.v2_tensor import (
+        BoTSORTBlockV2 as TrackerBoTSORTBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.bytetrack.v1 import (
         ByteTrackBlockV1 as TrackerByteTrackBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.trackers.bytetrack.v1_tensor import (
         ByteTrackBlockV1 as TrackerByteTrackBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.bytetrack.v2 import (
+        ByteTrackBlockV2 as TrackerByteTrackBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.bytetrack.v2_tensor import (
+        ByteTrackBlockV2 as TrackerByteTrackBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.ocsort.v1 import (
@@ -1206,12 +1284,28 @@ else:
         OCSORTBlockV1 as TrackerOCSORTBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.ocsort.v2 import (
+        OCSORTBlockV2 as TrackerOCSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.ocsort.v2_tensor import (
+        OCSORTBlockV2 as TrackerOCSORTBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.trackers.sort.v1 import (
         SORTBlockV1 as TrackerSORTBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.trackers.sort.v1_tensor import (
         SORTBlockV1 as TrackerSORTBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.trackers.sort.v2 import (
+        SORTBlockV2 as TrackerSORTBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.trackers.sort.v2_tensor import (
+        SORTBlockV2 as TrackerSORTBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.absolute_static_crop.v1 import (
@@ -1267,6 +1361,14 @@ else:
         DetectionOffsetBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detection_offset.v2 import (
+        DetectionOffsetBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detection_offset.v2_tensor import (
+        DetectionOffsetBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.transformations.detections_combine.v1 import (
         DetectionsCombineBlockV1,
     )
@@ -1295,6 +1397,14 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.transformations.detections_merge.v2_tensor import (
         DetectionsMergeBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v3 import (
+        DetectionsMergeBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.detections_merge.v3_tensor import (
+        DetectionsMergeBlockV3,
     )
 
 from roboflow_workflows.core_steps.transformations.detections_transformation.v1 import (
@@ -1395,6 +1505,15 @@ else:
         StabilizeTrackedDetectionsBlockV2,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v3 import (
+        StabilizeTrackedDetectionsBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.stabilize_detections.v3_tensor import (
+        StabilizeTrackedDetectionsBlockV3,
+    )
+
 from roboflow_workflows.core_steps.transformations.stitch_images.v1 import (
     StitchImagesBlockV1,
 )
@@ -1425,6 +1544,15 @@ else:
         TrackClassLockBlockV1,
     )
 
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.transformations.track_class_lock.v2 import (
+        TrackClassLockBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.transformations.track_class_lock.v2_tensor import (
+        TrackClassLockBlockV2,
+    )
+
 # Visualizers
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.anomaly_heatmap.v1 import (
@@ -1443,6 +1571,14 @@ else:
         BackgroundColorVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.background_color.v2 import (
+        BackgroundColorVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.background_color.v2_tensor import (
+        BackgroundColorVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.blur.v1 import (
         BlurVisualizationBlockV1,
     )
@@ -1451,12 +1587,28 @@ else:
         BlurVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.blur.v2 import (
+        BlurVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.blur.v2_tensor import (
+        BlurVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.bounding_box.v1 import (
         BoundingBoxVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.bounding_box.v1_tensor import (
         BoundingBoxVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.bounding_box.v2 import (
+        BoundingBoxVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.bounding_box.v2_tensor import (
+        BoundingBoxVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.circle.v1 import (
@@ -1483,12 +1635,28 @@ else:
         ColorVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.color.v2 import (
+        ColorVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.color.v2_tensor import (
+        ColorVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.corner.v1 import (
         CornerVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.corner.v1_tensor import (
         CornerVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.corner.v2 import (
+        CornerVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.corner.v2_tensor import (
+        CornerVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.crop.v1 import (
@@ -1575,6 +1743,14 @@ else:
     from roboflow_workflows.core_steps.visualizations.label.v2_tensor import (
         LabelVisualizationBlockV2,
     )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.label.v3 import (
+        LabelVisualizationBlockV3,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.label.v3_tensor import (
+        LabelVisualizationBlockV3,
+    )
 
 from roboflow_workflows.core_steps.visualizations.line_zone.v1 import (
     LineCounterZoneVisualizationBlockV1,
@@ -1597,12 +1773,28 @@ else:
         ModelComparisonVisualizationBlockV1,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.model_comparison.v2 import (
+        ModelComparisonVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.model_comparison.v2_tensor import (
+        ModelComparisonVisualizationBlockV2,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.pixelate.v1 import (
         PixelateVisualizationBlockV1,
     )
 else:
     from roboflow_workflows.core_steps.visualizations.pixelate.v1_tensor import (
         PixelateVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.pixelate.v2 import (
+        PixelateVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.pixelate.v2_tensor import (
+        PixelateVisualizationBlockV2,
     )
 if not ENABLE_TENSOR_DATA_REPRESENTATION:
     from roboflow_workflows.core_steps.visualizations.polygon.v1 import (
@@ -1635,6 +1827,14 @@ if not ENABLE_TENSOR_DATA_REPRESENTATION:
 else:
     from roboflow_workflows.core_steps.visualizations.rich_label.v1_tensor import (
         RichLabelVisualizationBlockV1,
+    )
+if not ENABLE_TENSOR_DATA_REPRESENTATION:
+    from roboflow_workflows.core_steps.visualizations.rich_label.v2 import (
+        RichLabelVisualizationBlockV2,
+    )
+else:
+    from roboflow_workflows.core_steps.visualizations.rich_label.v2_tensor import (
+        RichLabelVisualizationBlockV2,
     )
 
 from roboflow_workflows.core_steps.visualizations.action_recognition.v1 import (
@@ -1928,6 +2128,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         DynamicCropBlockV2,
         DetectionsFilterBlockV1,
         DetectionOffsetBlockV1,
+        DetectionOffsetBlockV2,
         PerClassConfidenceFilterBlockV1,
         DepthEstimationBlockV1,
         RoboflowVisualSearchBlockV1,
@@ -1949,17 +2150,20 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CameraCalibrationBlockV1,
         DynamicZonesBlockV1,
         SizeMeasurementBlockV1,
+        SizeMeasurementBlockV2,
         BufferBlockV1,
         FrameDelayBlockV1,
         VideoClipRecorderBlockV1,
         ImageStackBlockV1,
         ImageStackBlockV2,
         DetectionsClassesReplacementBlockV1,
+        DetectionsClassesReplacementBlockV2,
         ExpressionBlockV1,
         PropertyDefinitionBlockV1,
         StringTemplateBlockV1,
         DimensionCollapseBlockV1,
         DetectionsListRollUpBlockV1,
+        DetectionsListRollUpBlockV2,
         FirstNonEmptyOrDefaultBlockV1,
         CurrentTimeBlockV1,
         AnthropicClaudeBlockV1,
@@ -1975,12 +2179,16 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         CosineSimilarityBlockV1,
         AnomalyHeatmapVisualizationBlockV1,
         BackgroundColorVisualizationBlockV1,
+        BackgroundColorVisualizationBlockV2,
         BarcodeDetectorBlockV1,
         BlurVisualizationBlockV1,
+        BlurVisualizationBlockV2,
         BoundingBoxVisualizationBlockV1,
+        BoundingBoxVisualizationBlockV2,
         BoundingRectBlockV1,
         DetectionsMergeBlockV1,
         DetectionsMergeBlockV2,
+        DetectionsMergeBlockV3,
         ByteTrackerBlockV2,
         CacheGetBlockV1,
         CacheSetBlockV1,
@@ -1993,16 +2201,22 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PerceptionEncoderModelBlockV1,
         CogVLMBlockV1,
         ColorVisualizationBlockV1,
+        ColorVisualizationBlockV2,
         ConvertGrayscaleBlockV1,
         ContrastEqualizationBlockV1,
         CornerVisualizationBlockV1,
+        CornerVisualizationBlockV2,
         CropVisualizationBlockV1,
         DecisionModelBlockV1,
         DetectionsConsensusBlockV1,
+        DetectionsConsensusBlockV2,
         DetectionsDifferenceBlockV1,
         DetectionsStitchBlockV1,
+        DetectionsStitchBlockV2,
         OverlapAnalysisBlockV1,
+        OverlapAnalysisBlockV2,
         DistanceMeasurementBlockV1,
+        DistanceMeasurementBlockV2,
         DetectionsNearestNeighborBlockV1,
         DominantColorBlockV1,
         DotVisualizationBlockV1,
@@ -2036,13 +2250,16 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         LMMForClassificationBlockV1,
         LabelVisualizationBlockV1,
         LabelVisualizationBlockV2,
+        LabelVisualizationBlockV3,
         RichLabelVisualizationBlockV1,
+        RichLabelVisualizationBlockV2,
         ClassificationLabelVisualizationBlockV1,
         LineCounterBlockV1,
         LineCounterBlockV2,
         LineCounterZoneVisualizationBlockV1,
         MaskVisualizationBlockV1,
         ModelComparisonVisualizationBlockV1,
+        ModelComparisonVisualizationBlockV2,
         MorphologicalTransformationBlockV1,
         OCRModelBlockV1,
         OpenAIBlockV1,
@@ -2058,6 +2275,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         PathDeviationAnalyticsBlockV1,
         PathDeviationAnalyticsBlockV2,
         PixelateVisualizationBlockV1,
+        PixelateVisualizationBlockV2,
         PixelationCountBlockV1,
         PixelationCountBlockV2,
         PolygonVisualizationBlockV1,
@@ -2085,10 +2303,12 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         SegmentAnything3VideoBlockV1,
         SegPreviewBlockV1,
         StabilityAIInpaintingBlockV1,
+        StabilityAIInpaintingBlockV2,
         StabilityAIImageGenBlockV1,
         StabilityAIOutpaintingBlockV1,
         StabilizeTrackedDetectionsBlockV1,
         StabilizeTrackedDetectionsBlockV2,
+        StabilizeTrackedDetectionsBlockV3,
         GeoTagDetectionBlockV1,
         StitchImagesBlockV1,
         StitchOCRDetectionsBlockV2,
@@ -2099,6 +2319,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         TimeInZoneBlockV3,
         TimeInZoneBlockV4,
         TrackClassLockBlockV1,
+        TrackClassLockBlockV2,
         TriangleVisualizationBlockV1,
         TextDisplayVisualizationBlockV1,
         ActionRecognitionVisualizationBlockV1,
@@ -2118,9 +2339,13 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         ReferencePathVisualizationBlockV1,
         ByteTrackerBlockV3,
         TrackerByteTrackBlockV1,
+        TrackerByteTrackBlockV2,
         TrackerBoTSORTBlockV1,
+        TrackerBoTSORTBlockV2,
         TrackerSORTBlockV1,
+        TrackerSORTBlockV2,
         TrackerOCSORTBlockV1,
+        TrackerOCSORTBlockV2,
         WebhookSinkBlockV1,
         VelocityBlockV1,
         RoboflowInstanceSegmentationModelBlockV2,
@@ -2199,6 +2424,7 @@ def load_blocks() -> List[Type[WorkflowBlock]]:
         QRCodeGeneratorBlockV1,
         DetectionsCombineBlockV1,
         MaskAreaMeasurementBlockV1,
+        MaskAreaMeasurementBlockV2,
         MaskEdgeSnapBlockV1,
         ContrastEnhancementBlock,
         MorphologicalTransformationBlockV2,

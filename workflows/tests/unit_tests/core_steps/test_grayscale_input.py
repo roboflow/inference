@@ -44,6 +44,7 @@ IMAGE = {"image": "$inputs.image"}
 IMAGE_AND_PREDICTIONS = {**IMAGE, "predictions": "$inputs.predictions"}
 DRAWING_BLOCKS = {
     "background_color_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "background_color_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "crop_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "halo_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
     "halo_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
@@ -61,7 +62,16 @@ DRAWING_BLOCKS = {
             "predictions_b": "$inputs.predictions",
         },
     ),
+    "model_comparison_visualization@v2": (
+        "image",
+        {
+            **IMAGE,
+            "predictions_a": "$inputs.predictions",
+            "predictions_b": "$inputs.predictions",
+        },
+    ),
     "rich_label_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "rich_label_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
 }
 OTHER_BLOCKS = {
     "convert_grayscale@v1": ("image", IMAGE),
@@ -85,12 +95,23 @@ OTHER_BLOCKS = {
             "instant_first_frame_activation": True,
         },
     ),
+    "trackers_botsort@v2": (
+        "tracked_detections",
+        {
+            **IMAGE,
+            "detections": "$inputs.predictions",
+            "enable_cmc": True,
+            "instant_first_frame_activation": True,
+        },
+    ),
 }
 # These accepted (H, W) already, but not (H, W, 1).
 HW_BLOCKS = {
     "blur_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "blur_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "camera_focus@v2": ("image", IMAGE),
     "pixelate_visualization@v1": ("image", IMAGE_AND_PREDICTIONS),
+    "pixelate_visualization@v2": ("image", IMAGE_AND_PREDICTIONS),
     "text_display@v1": ("image", {**IMAGE, "text": "text", "background_opacity": 0.5}),
 }
 BLOCKS = {**DRAWING_BLOCKS, **OTHER_BLOCKS, **HW_BLOCKS}
