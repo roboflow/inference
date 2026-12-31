@@ -349,9 +349,7 @@ def test_without_filtering_every_row_is_kept_in_crop_order() -> None:
     assert [row["detection_id"] for row in serialized_rows(result)] == ["a", "b"]
 
 
-@pytest.mark.parametrize(
-    "strategy,expected", [("none", ["a", "b"]), ("nms", ["a"])]
-)
+@pytest.mark.parametrize("strategy,expected", [("none", ["a", "b"]), ("nms", ["a"])])
 def test_kept_rows_still_name_their_source_detection(
     strategy: str, expected: list
 ) -> None:
@@ -388,7 +386,9 @@ def test_crop_with_grown_rows_stitches_with_a_crop_without_them(
 
     # then: no row is lost; the grown row names its source, the model rows the frame
     parents = [row["parent_id"] for row in serialized_rows(result)]
-    assert parents == (["image", "image", "b"] if raw_first else ["image", "b", "image"])
+    assert parents == (
+        ["image", "image", "b"] if raw_first else ["image", "b", "image"]
+    )
 
 
 # Finding R14 for this block: crops whose rows differ in the values a block

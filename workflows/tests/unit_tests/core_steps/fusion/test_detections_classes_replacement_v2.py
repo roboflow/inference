@@ -6,9 +6,7 @@ from typing import Any, Optional
 import numpy as np
 import pytest
 from pydantic import ValidationError
-from roboflow_workflows.core_steps.common.oriented import (
-    native_corners,
-)
+from roboflow_workflows.core_steps.common.oriented import native_corners
 from roboflow_workflows.errors import RuntimeInputError
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (

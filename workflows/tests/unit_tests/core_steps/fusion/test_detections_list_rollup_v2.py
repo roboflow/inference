@@ -632,9 +632,7 @@ def _crops_at(
 
 def _frame(detections: Any) -> dict:
     """Read the values that state the image frame of an oriented prediction."""
-    return {
-        key: np.asarray(header_of(detections)[key]).tolist() for key in FRAME_KEYS
-    }
+    return {key: np.asarray(header_of(detections)[key]).tolist() for key in FRAME_KEYS}
 
 
 def _stitched(children: list, reference_image: WorkflowImageData) -> Any:
@@ -2293,9 +2291,7 @@ def test_workflow_on_the_image_itself_states_the_image_as_before() -> None:
             "image": {"height": HEIGHT, "width": WIDTH},
             "class_heading": CLASS_HEADING,
         }
-        assert rows[0]["obb"] == pytest.approx(
-            [80.0, 80.0, 20.0, 10.0, np.radians(30)]
-        )
+        assert rows[0]["obb"] == pytest.approx([80.0, 80.0, 20.0, 10.0, np.radians(30)])
         assert rows[0]["parent_id"] == other_rows[0]["parent_id"]
 
 

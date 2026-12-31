@@ -5,9 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 from pydantic import ValidationError
-from roboflow_workflows.core_steps.common.oriented import (
-    native_corners,
-)
+from roboflow_workflows.core_steps.common.oriented import native_corners
 from roboflow_workflows.errors import RuntimeInputError
 
 from tests.unit_tests.core_steps._oriented_geometry_writers import (
@@ -331,7 +329,7 @@ def test_block_runs_in_a_workflow_with_oriented_input() -> None:
     }
 
     # when
-    (first, second) = run_workflow(
+    first, second = run_workflow(
         definition, {"predictions": [response([TILTED, FURTHER]), response([])]}
     )
 

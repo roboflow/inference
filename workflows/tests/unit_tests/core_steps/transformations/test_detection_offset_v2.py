@@ -315,7 +315,7 @@ def test_block_runs_in_a_workflow_with_oriented_input() -> None:
     }
 
     # when
-    (first, second) = run_workflow(
+    first, second = run_workflow(
         definition, {"predictions": [response([TILTED]), response([])]}
     )
 

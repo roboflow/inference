@@ -356,9 +356,9 @@ def _run(
 
 def _by_class(prediction: dict) -> dict:
     rows = {row["class"]: row for row in prediction["predictions"]}
-    assert len(rows) == len(prediction["predictions"]), (
-        f"one row per class expected, got {prediction['predictions']}"
-    )
+    assert len(rows) == len(
+        prediction["predictions"]
+    ), f"one row per class expected, got {prediction['predictions']}"
     return rows
 
 
@@ -370,15 +370,15 @@ def _assert_whole_image_oriented(prediction: dict, name: str) -> None:
 def _assert_close_to_expected(row: dict, name: str) -> None:
     class_name, heading, confidence, obb = EXPECTED_BY_CLASS[row["class"]]
     assert row["heading"] is heading, f"{name}: heading of {class_name}"
-    assert row["confidence"] == pytest.approx(confidence, abs=CONFIDENCE_TOLERANCE), (
-        f"{name}: confidence of {class_name}"
-    )
-    assert row["obb"][:4] == pytest.approx(obb[:4], abs=BOX_TOLERANCE), (
-        f"{name}: box of {class_name}"
-    )
-    assert abs(_wrapped(row["obb"][4] - obb[4])) < ANGLE_TOLERANCE, (
-        f"{name}: angle of {class_name}"
-    )
+    assert row["confidence"] == pytest.approx(
+        confidence, abs=CONFIDENCE_TOLERANCE
+    ), f"{name}: confidence of {class_name}"
+    assert row["obb"][:4] == pytest.approx(
+        obb[:4], abs=BOX_TOLERANCE
+    ), f"{name}: box of {class_name}"
+    assert (
+        abs(_wrapped(row["obb"][4] - obb[4])) < ANGLE_TOLERANCE
+    ), f"{name}: angle of {class_name}"
 
 
 def _assert_near_expected_from_crop(row: dict, name: str) -> None:
@@ -390,9 +390,9 @@ def _assert_near_expected_from_crop(row: dict, name: str) -> None:
         f"whole-image model output; not in whole-image coordinates?"
     )
     if heading:
-        assert abs(_wrapped(row["obb"][4] - obb[4])) < CROP_ANGLE_TOLERANCE, (
-            f"{name}: front of {class_name} turned"
-        )
+        assert (
+            abs(_wrapped(row["obb"][4] - obb[4])) < CROP_ANGLE_TOLERANCE
+        ), f"{name}: front of {class_name} turned"
 
 
 @pytest.mark.skipif(
@@ -463,13 +463,13 @@ def test_offset_merge_and_classes_replacement_on_whole_image_model_output(
     )
     expected_corners = np.concatenate([_corners(obb) for *_, obb in EXPECTED])
     for corner in model_corners:
-        assert _outside_distance(merged["obb"], corner) <= 1e-3, (
-            f"model box corner {corner} outside the merged box {merged['obb']}"
-        )
+        assert (
+            _outside_distance(merged["obb"], corner) <= 1e-3
+        ), f"model box corner {corner} outside the merged box {merged['obb']}"
     for corner in expected_corners:
-        assert _outside_distance(merged["obb"], corner) <= CORNER_TOLERANCE, (
-            f"EXPECTED corner {corner} outside the merged box {merged['obb']}"
-        )
+        assert (
+            _outside_distance(merged["obb"], corner) <= CORNER_TOLERANCE
+        ), f"EXPECTED corner {corner} outside the merged box {merged['obb']}"
     # the two boxes do not overlap, so the merged box holds both areas; it is
     # the smallest rotated box around the 8 same-run model corners (the 1e-3
     # relative margin is rounding only)
@@ -511,12 +511,15 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     # given: the forklift zone holds the forklift with a margin and none of
     # the scissor lift; the whole-image zone holds both
     x_min, y_min, x_max, y_max = _upright_bounds(EXPECTED_BY_CLASS["forklift"][3])
-    assert min(
-        x_min - FORKLIFT_ZONE[0],
-        y_min - FORKLIFT_ZONE[1],
-        FORKLIFT_ZONE[2] - x_max,
-        FORKLIFT_ZONE[3] - y_max,
-    ) >= ZONE_MARGIN, "forklift zone too tight"
+    assert (
+        min(
+            x_min - FORKLIFT_ZONE[0],
+            y_min - FORKLIFT_ZONE[1],
+            FORKLIFT_ZONE[2] - x_max,
+            FORKLIFT_ZONE[3] - y_max,
+        )
+        >= ZONE_MARGIN
+    ), "forklift zone too tight"
     x_min, y_min, x_max, y_max = _upright_bounds(EXPECTED_BY_CLASS["scissor-lift"][3])
     assert x_max < FORKLIFT_ZONE[0], "scissor lift reaches the forklift zone"
     assert x_min > 0 and y_min > 0 and y_max < IMAGE_HEIGHT, "scissor lift cut"
@@ -550,9 +553,9 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     _assert_whole_image_oriented(result["stitched"], "stitched")
     assert result["stitched"]["class_heading"] == CLASS_HEADING
     stitched_rows = _by_class(result["stitched"])
-    assert set(stitched_rows) == set(EXPECTED_BY_CLASS), (
-        "one scissor lift and one forklift after NMS"
-    )
+    assert set(stitched_rows) == set(
+        EXPECTED_BY_CLASS
+    ), "one scissor lift and one forklift after NMS"
     _assert_close_to_expected(stitched_rows["scissor-lift"], "stitched")
     _assert_near_expected_from_crop(stitched_rows["forklift"], "stitched")
     assert stitched_rows["forklift"]["confidence"] == pytest.approx(
@@ -567,9 +570,7 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     # two confidences are equal)
     copies = [whole_image_rows["forklift"], forklift_zone_rows["forklift"]]
     top_confidence = max(copy["confidence"] for copy in copies)
-    winners = [
-        copy for copy in copies if copy["confidence"] >= top_confidence - EXACT
-    ]
+    winners = [copy for copy in copies if copy["confidence"] >= top_confidence - EXACT]
     assert any(
         stitched_rows["forklift"]["obb"] == pytest.approx(winner["obb"], abs=EXACT)
         and stitched_rows["forklift"]["heading"] is winner["heading"]
@@ -593,9 +594,9 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     _assert_near_expected_from_crop(rolled_up_forklift, "rolled_up")
     for copy_obb in (whole_image_rows["forklift"]["obb"], forklift_in_image):
         for corner in _corners(copy_obb):
-            assert _outside_distance(rolled_up_forklift["obb"], corner) <= 1e-3, (
-                f"forklift copy corner {corner} outside the rolled-up box"
-            )
+            assert (
+                _outside_distance(rolled_up_forklift["obb"], corner) <= 1e-3
+            ), f"forklift copy corner {corner} outside the rolled-up box"
     # Roll-Up v2 gives the smallest rotated box around the 8 corners of the
     # two copies (the 1e-3 relative margin is rounding only)
     copy_corners = np.concatenate(
