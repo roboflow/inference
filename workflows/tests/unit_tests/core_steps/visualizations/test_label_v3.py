@@ -3,7 +3,7 @@
 Runs in both data representations (see ``oriented_inputs``).
 """
 
-from typing import Any, Union
+from typing import Any, List, Optional, Union
 from unittest import mock
 
 import numpy as np
@@ -14,17 +14,7 @@ from roboflow_workflows.core_steps.visualizations.common.label_text import (
     build_oriented_detection_labels,
 )
 
-from roboflow_workflows.core_steps.common.oriented import (
-    native_obb_from_inference,
-    native_obb_to_tensor,
-)
-from roboflow_workflows.core_steps.common.tensor_native import (
-    TensorNativeDetections,
-    TensorNativePrediction,
-)
-from roboflow_workflows.core_steps.common.utils import (
-    attach_parents_coordinates_to_sv_detections,
-)
+from roboflow_workflows.core_steps.common.tensor_native import TensorNativePrediction
 from roboflow_workflows.execution_engine.core import ExecutionEngine
 
 from .oriented_inputs import (
@@ -33,7 +23,9 @@ from .oriented_inputs import (
     SECOND,
     TENSOR,
     TILTED,
+    TRACKER_ID_LABELS,
     UPRIGHT_KINDS,
+    DrawnTexts,
     UntouchedInput,
     assert_image_output,
     assert_siblings_declare_the_same_block,
@@ -50,6 +42,8 @@ from .oriented_inputs import (
     quadrilateral,
     run_block,
     run_workflow,
+    tracked,
+    tracked_payload,
     upright,
     workflow_image,
 )
@@ -218,82 +212,26 @@ def test_label_v3_texts_of_two_oriented_boxes_keep_their_order() -> None:
     assert _texts(oriented(TILTED, second), "Area") == ["4800", "1800"]
 
 
-THIRD = (300.0, 220.0, 50.0, 20.0, 10.0, 0.7, 0, True, "forklift-2", "forklift")
-# Tracker ids per row (`None`: the row has none) and the labels to draw.
-TRACKER_ID_LABELS = [
-    ([42, None], ["42", "No Tracker ID"]),
-    ([None, 42], ["No Tracker ID", "42"]),
-    # 0 is an id.
-    ([0, None], ["0", "No Tracker ID"]),
-    ([None, 0], ["No Tracker ID", "0"]),
-    ([42, 43], ["42", "43"]),
-    ([0, 0], ["0", "0"]),
-    ([None, None], ["No Tracker ID", "No Tracker ID"]),
-    ([42], ["42"]),
-    ([None], ["No Tracker ID"]),
-    ([1, None, 3], ["1", "No Tracker ID", "3"]),
-    ([None, 2, None], ["No Tracker ID", "2", "No Tracker ID"]),
-]
-
-
-def _tracked_payload(tracker_ids: list) -> dict:
-    """Oriented detections JSON; a row without a tracker id states none."""
-    payload = oriented_payload(*(TILTED, SECOND, THIRD)[: len(tracker_ids)])
-    for row, tracker_id in zip(payload["predictions"], tracker_ids):
-        if tracker_id is not None:
-            row["tracker_id"] = tracker_id
-    return payload
-
-
-def _tracked(tracker_ids: list) -> Union[sv.Detections, TensorNativeDetections]:
-    """Build the carrier of the active representation from the JSON."""
-    detections = attach_parents_coordinates_to_sv_detections(
-        native_obb_from_inference(_tracked_payload(tracker_ids)),
-        workflow_image(grey()),
-    )
-    return native_obb_to_tensor(detections) if TENSOR else detections
-
-
-class _AnnotatorTexts:
-    """Record the labels `sv.LabelAnnotator.annotate` gets, and still draw."""
-
-    def __init__(self) -> None:
-        self.calls = []
-
-    def __enter__(self) -> "_AnnotatorTexts":
-        annotate, calls = sv.LabelAnnotator.annotate, self.calls
-
-        def spy(annotator: sv.LabelAnnotator, *args: Any, **kwargs: Any) -> np.ndarray:
-            calls.append([str(label) for label in kwargs["labels"]])
-            return annotate(annotator, *args, **kwargs)
-
-        self._patch = mock.patch.object(sv.LabelAnnotator, "annotate", spy)
-        self._patch.start()
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self._patch.stop()
-
-
-@pytest.mark.parametrize("tracker_ids, expected", TRACKER_ID_LABELS)
+@pytest.mark.parametrize("tracker_ids, own, all_or_none", TRACKER_ID_LABELS)
 def test_label_v3_shows_the_tracker_id_of_each_oriented_box(
-    tracker_ids: list, expected: list
+    tracker_ids: List[Optional[int]], own: List[str], all_or_none: List[str]
 ) -> None:
-    predictions = _tracked(tracker_ids)
+    predictions = tracked(tracker_ids)
     untouched = UntouchedInput(predictions)
 
-    with _AnnotatorTexts() as texts:
+    with DrawnTexts(sv.LabelAnnotator) as texts:
         _draw(predictions, grey(), text="Tracker Id")
 
-    assert texts.calls == [expected]
+    # A NumPy carrier has tracker ids in every row or in none.
+    assert texts.calls == [own if TENSOR else all_or_none]
     untouched.check()
 
 
-@pytest.mark.parametrize("tracker_ids, expected", TRACKER_ID_LABELS)
-def test_label_v3_shows_the_tracker_id_of_each_oriented_box_in_a_workflow(
-    tracker_ids: list, expected: list
+@pytest.mark.parametrize("tracker_ids, own, all_or_none", TRACKER_ID_LABELS)
+def test_label_v3_shows_the_tracker_ids_of_a_workflow_input(
+    tracker_ids: List[Optional[int]], own: List[str], all_or_none: List[str]
 ) -> None:
-    with _AnnotatorTexts() as texts:
+    with DrawnTexts(sv.LabelAnnotator) as texts:
         run_workflow(
             step={
                 "type": TYPE,
@@ -301,16 +239,21 @@ def test_label_v3_shows_the_tracker_id_of_each_oriented_box_in_a_workflow(
                 "predictions": "$inputs.predictions",
                 "text": "Tracker Id",
             },
-            predictions_inputs={"predictions": _tracked_payload(tracker_ids)},
+            predictions_inputs={"predictions": tracked_payload(tracker_ids)},
             pixels=grey(),
         )
 
-    assert texts.calls == [expected]
+    # A Workflow input that states a tracker id in some rows only is read
+    # without tracker ids, in both data representations.
+    assert texts.calls == [all_or_none]
 
 
+@pytest.mark.skipif(
+    not TENSOR, reason="only a tensor carrier holds a tracker id in some rows"
+)
 def test_label_v3_draws_the_tracker_id_of_a_partly_tracked_oriented_input() -> None:
-    def drawn(tracker_ids: list) -> np.ndarray:
-        return _draw(_tracked(tracker_ids), grey(), text="Tracker Id")
+    def drawn(tracker_ids: List[Optional[int]]) -> np.ndarray:
+        return _draw(tracked(tracker_ids), grey(), text="Tracker Id")
 
     with_42, with_43 = drawn([42, None]), drawn([43, None])
 
@@ -332,7 +275,7 @@ def test_label_v3_matches_v2_for_partly_tracked_upright_input_in_a_workflow(
     tracker_ids: list,
 ) -> None:
     # What v2 draws for such an input is kept, whatever it is.
-    payload = _tracked_payload(tracker_ids)
+    payload = tracked_payload(tracker_ids)
     del payload["class_heading"]
     payload["task_type"] = "object-detection"
     for row in payload["predictions"]:
@@ -372,7 +315,7 @@ def test_label_v3_matches_v2_for_partly_tracked_upright_input_in_a_workflow(
             init_parameters={},
         )
         try:
-            with _AnnotatorTexts() as texts:
+            with DrawnTexts(sv.LabelAnnotator) as texts:
                 [result] = engine.run(
                     runtime_parameters={"image": grey(), "predictions": [payload]}
                 )

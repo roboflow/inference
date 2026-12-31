@@ -18,8 +18,10 @@ so its upright bounds are (138.04, 102.68, 261.96, 197.32): 11,728 px², against
 import importlib
 import inspect
 import math
+from dataclasses import replace
 from types import ModuleType
 from typing import Any, Dict, List, Optional, Tuple, Type, Union
+from unittest import mock
 
 import numpy as np
 import pycocotools.mask as mask_utils
@@ -72,6 +74,27 @@ TILTED_FOOTPRINT = (TRUE_AREA, TRUE_AREA + 320 // 2 + 1)
 #  detection id, class name)
 TILTED = (200.0, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "forklift-0", "forklift")
 SECOND = (90.0, 60.0, 60.0, 30.0, -20.0, 0.8, 1, False, "pallet-1", "pallet")
+THIRD = (300.0, 220.0, 50.0, 20.0, 10.0, 0.7, 0, True, "forklift-2", "forklift")
+# The "Tracker Id" text of the label blocks. Each entry: the tracker id of
+# each row (`None`: the row has none), the labels when every row keeps its own
+# tracker id, and the labels of a carrier that states tracker ids in every row
+# or in none. Only a tensor carrier can hold a tracker id in some rows: its
+# rows are separate dicts. A NumPy carrier and Workflow JSON read as input
+# state tracker ids in every row or in none.
+TRACKER_ID_LABELS = [
+    ([42, None], ["42", "No Tracker ID"], ["No Tracker ID", "No Tracker ID"]),
+    ([None, 42], ["No Tracker ID", "42"], ["No Tracker ID", "No Tracker ID"]),
+    # 0 is an id.
+    ([0, None], ["0", "No Tracker ID"], ["No Tracker ID", "No Tracker ID"]),
+    ([None, 0], ["No Tracker ID", "0"], ["No Tracker ID", "No Tracker ID"]),
+    ([42, 43], ["42", "43"], ["42", "43"]),
+    ([0, 0], ["0", "0"], ["0", "0"]),
+    ([None, None], ["No Tracker ID", "No Tracker ID"], ["No Tracker ID"] * 2),
+    ([42], ["42"], ["42"]),
+    ([None], ["No Tracker ID"], ["No Tracker ID"]),
+    ([1, None, 3], ["1", "No Tracker ID", "3"], ["No Tracker ID"] * 3),
+    ([None, 2, None], ["No Tracker ID", "2", "No Tracker ID"], ["No Tracker ID"] * 3),
+]
 # (x, y) points inside the tilted box, at least 8 px from its outline.
 INSIDE = [(200, 150), (250, 165), (150, 135)]
 # (x, y) points inside the upright bounds of the tilted box but at least 14 px
@@ -234,8 +257,6 @@ def with_tracker_ids(
     predictions: Union[sv.Detections, TensorNativeDetections], tracker_ids: List[int]
 ) -> Union[sv.Detections, TensorNativeDetections]:
     """Return oriented predictions that carry tracker ids."""
-    from dataclasses import replace
-
     if isinstance(predictions, sv.Detections):
         predictions.tracker_id = np.asarray(tracker_ids)
         return predictions
@@ -246,6 +267,75 @@ def with_tracker_ids(
             for entry, tracker_id in zip(predictions.bboxes_metadata, tracker_ids)
         ],
     )
+
+
+def tracked_payload(tracker_ids: List[Optional[int]]) -> dict:
+    """Oriented detections JSON; a row without a tracker id states none."""
+    payload = oriented_payload(*(TILTED, SECOND, THIRD)[: len(tracker_ids)])
+    for row, tracker_id in zip(payload["predictions"], tracker_ids):
+        if tracker_id is not None:
+            row["tracker_id"] = tracker_id
+    return payload
+
+
+def tracked(
+    tracker_ids: List[Optional[int]],
+) -> Union[sv.Detections, TensorNativeDetections]:
+    """Build oriented detections of the active representation with tracker ids.
+
+    In tensor mode each row with a tracker id gets its `tracker_id` entry, as
+    a block that writes tracker ids leaves it; the other rows get none. In
+    NumPy mode the carrier is read from JSON, so it has tracker ids only when
+    every row states one.
+    """
+    if not TENSOR:
+        return _carrier(tracked_payload(tracker_ids))
+    carrier = oriented(*(TILTED, SECOND, THIRD)[: len(tracker_ids)])
+    return replace(
+        carrier,
+        bboxes_metadata=[
+            dict(entry) if tracker_id is None else dict(entry, tracker_id=tracker_id)
+            for entry, tracker_id in zip(carrier.bboxes_metadata, tracker_ids)
+        ],
+    )
+
+
+def partly_tracked_upright(tracker_ids: List[Optional[int]]) -> TensorNativeDetections:
+    """Build ordinary tensor detections with a tracker id in some rows only."""
+    assert TENSOR, "only a tensor carrier holds a tracker id in some rows"
+    carrier = upright()
+    entries = []
+    for entry, tracker_id in zip(carrier.bboxes_metadata, tracker_ids):
+        entry = {key: value for key, value in entry.items() if key != "tracker_id"}
+        if tracker_id is not None:
+            entry["tracker_id"] = tracker_id
+        entries.append(entry)
+    assert len(entries) == len(carrier.bboxes_metadata)
+    return replace(carrier, bboxes_metadata=entries)
+
+
+class DrawnTexts:
+    """Record the labels the `annotate` of an annotator class gets, and still draw."""
+
+    def __init__(
+        self, annotator_class: Type[Union[sv.LabelAnnotator, sv.RichLabelAnnotator]]
+    ) -> None:
+        self._annotator_class = annotator_class
+        self.calls: List[List[str]] = []
+
+    def __enter__(self) -> "DrawnTexts":
+        annotate, calls = self._annotator_class.annotate, self.calls
+
+        def spy(annotator: Any, *args: Any, **kwargs: Any) -> np.ndarray:
+            calls.append([str(label) for label in kwargs["labels"]])
+            return annotate(annotator, *args, **kwargs)
+
+        self._patch = mock.patch.object(self._annotator_class, "annotate", spy)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self._patch.stop()
 
 
 def _upright_sv(kind: str) -> sv.Detections:

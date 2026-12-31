@@ -38,6 +38,7 @@ from roboflow_workflows.core_steps.visualizations.common.utils import (
     ensure_color_image,
     str_to_color,
 )
+from roboflow_workflows.execution_engine.constants import TRACKER_ID_KEY
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
     TENSOR_NATIVE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
@@ -437,9 +438,14 @@ class RichLabelVisualizationBlockV2(ColorableVisualizationBlock):
         if oriented_corners is not None:
             # sv anchors the label on the rotated box: it reads the corners.
             sv_detections.data[CORNERS] = oriented_corners
-            labels = build_oriented_detection_labels(
-                sv_detections, text, oriented_corners
-            )
+            if text == "Tracker Id" and sv_detections.tracker_id is None:
+                # The supervision view holds tracker ids only when every row
+                # has one. The label of a row is read from the row.
+                labels = _tracker_id_labels(detections)
+            else:
+                labels = build_oriented_detection_labels(
+                    sv_detections, text, oriented_corners
+                )
         else:
             labels = build_detection_labels(sv_detections, text)
         scene = image.numpy_image
@@ -457,3 +463,16 @@ class RichLabelVisualizationBlockV2(ColorableVisualizationBlock):
                 origin_image_data=image, numpy_image=annotated_image
             )
         }
+
+
+def _tracker_id_labels(detections: TensorNativeDetections) -> List[str]:
+    """Build the "Tracker Id" label of each row from its own tracker id.
+
+    A row without a tracker id reads "No Tracker ID", as in
+    ``build_detection_labels``.
+    """
+    labels = []
+    for row in detections.bboxes_metadata or [{}] * int(detections.xyxy.shape[0]):
+        tracker_id = row.get(TRACKER_ID_KEY)
+        labels.append("No Tracker ID" if tracker_id is None else str(int(tracker_id)))
+    return labels

@@ -5,7 +5,7 @@ are those of Label Visualization v3; ``test_label_v3`` also tests the shared
 text builder on its own.
 """
 
-from typing import Any, Union
+from typing import Any, List, Optional, Union
 from unittest import mock
 
 import numpy as np
@@ -15,8 +15,11 @@ from roboflow_workflows.core_steps.common.tensor_native import TensorNativePredi
 
 from .oriented_inputs import (
     ALL_KINDS,
+    TENSOR,
     TILTED,
+    TRACKER_ID_LABELS,
     UPRIGHT_KINDS,
+    DrawnTexts,
     UntouchedInput,
     assert_image_output,
     assert_siblings_declare_the_same_block,
@@ -29,16 +32,20 @@ from .oriented_inputs import (
     noise,
     oriented,
     oriented_payload,
+    partly_tracked_upright,
     pixels_of,
     quadrilateral,
     run_block,
     run_workflow,
+    tracked,
+    tracked_payload,
     upright,
     workflow_image,
 )
 
 PREVIOUS = "visualizations.rich_label.v1"
 CURRENT = "visualizations.rich_label.v2"
+LABEL_V3 = "visualizations.label.v3"
 TYPE = "roboflow_core/rich_label_visualization@v2"
 # Every drawing test needs the approved fonts.
 pytestmark = pytest.mark.usefixtures("bundled_fonts")
@@ -204,6 +211,107 @@ def test_rich_label_v2_texts_of_two_oriented_boxes_keep_their_order() -> None:
         "90, 60 60x30",
     ]
     assert _texts(oriented(TILTED, second), "Area") == ["4800", "1800"]
+
+
+@pytest.mark.parametrize("tracker_ids, own, all_or_none", TRACKER_ID_LABELS)
+def test_rich_label_v2_shows_the_tracker_id_of_each_oriented_box(
+    tracker_ids: List[Optional[int]], own: List[str], all_or_none: List[str]
+) -> None:
+    predictions = tracked(tracker_ids)
+    untouched = UntouchedInput(predictions)
+
+    with DrawnTexts(sv.RichLabelAnnotator) as texts:
+        _draw(predictions, grey(), text="Tracker Id")
+
+    # A NumPy carrier has tracker ids in every row or in none.
+    assert texts.calls == [own if TENSOR else all_or_none]
+    untouched.check()
+
+
+@pytest.mark.parametrize("tracker_ids, own, all_or_none", TRACKER_ID_LABELS)
+def test_rich_label_v2_shows_the_tracker_ids_label_v3_shows(
+    tracker_ids: List[Optional[int]], own: List[str], all_or_none: List[str]
+) -> None:
+    with DrawnTexts(sv.RichLabelAnnotator) as rich_texts:
+        _draw(tracked(tracker_ids), grey(), text="Tracker Id")
+    with DrawnTexts(sv.LabelAnnotator) as texts:
+        run_block(
+            make_block(block_module(LABEL_V3)),
+            image=workflow_image(grey()),
+            predictions=tracked(tracker_ids),
+            copy_image=True,
+            text="Tracker Id",
+        )
+
+    assert len(texts.calls) == 1
+    assert rich_texts.calls == texts.calls
+
+
+@pytest.mark.parametrize("tracker_ids, own, all_or_none", TRACKER_ID_LABELS)
+def test_rich_label_v2_shows_the_tracker_ids_of_a_workflow_input(
+    tracker_ids: List[Optional[int]], own: List[str], all_or_none: List[str]
+) -> None:
+    with DrawnTexts(sv.RichLabelAnnotator) as texts:
+        run_workflow(
+            step={
+                "type": TYPE,
+                "image": "$inputs.image",
+                "predictions": "$inputs.predictions",
+                "text": "Tracker Id",
+            },
+            predictions_inputs={"predictions": tracked_payload(tracker_ids)},
+            pixels=grey(),
+        )
+
+    # A Workflow input that states a tracker id in some rows only is read
+    # without tracker ids, in both data representations.
+    assert texts.calls == [all_or_none]
+
+
+@pytest.mark.skipif(
+    not TENSOR, reason="only a tensor carrier holds a tracker id in some rows"
+)
+def test_rich_label_v2_draws_the_tracker_id_of_a_partly_tracked_oriented_input() -> (
+    None
+):
+    def drawn(tracker_ids: List[Optional[int]]) -> np.ndarray:
+        return _draw(tracked(tracker_ids), grey(), text="Tracker Id")
+
+    with_42 = drawn([42, None])
+
+    assert not np.array_equal(with_42, drawn([43, None]))
+    assert not np.array_equal(with_42, drawn([None, None]))
+    assert not np.array_equal(with_42, drawn([None, 42]))
+    assert not np.array_equal(with_42, drawn([42, 43]))
+
+
+@pytest.mark.skipif(
+    not TENSOR, reason="only a tensor carrier holds a tracker id in some rows"
+)
+@pytest.mark.parametrize(
+    "tracker_ids", [[5, None, 7], [None, 6, None], [0, None, None], [None, None, None]]
+)
+def test_rich_label_v2_matches_v1_for_partly_tracked_upright_input(
+    tracker_ids: List[Optional[int]],
+) -> None:
+    # What v1 draws for such an input is kept: no row shows a tracker id.
+    drawn = []
+    for path in (PREVIOUS, CURRENT):
+        with DrawnTexts(sv.RichLabelAnnotator) as texts:
+            result = run_block(
+                make_block(block_module(path)),
+                image=workflow_image(noise()),
+                predictions=partly_tracked_upright(tracker_ids),
+                copy_image=True,
+                text="Tracker Id",
+            )
+        drawn.append((texts.calls, pixels_of(result)))
+
+    (previous_texts, previous), (current_texts, current) = drawn
+    assert previous_texts == [["No Tracker ID"] * 3]
+    assert current_texts == previous_texts
+    assert np.array_equal(current, previous)
+    assert not np.array_equal(current, noise())
 
 
 @pytest.mark.parametrize("text_position", sorted(ANCHORED))
