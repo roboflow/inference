@@ -46,9 +46,76 @@ for contributor and maintainer responsibilities.
   - Overlap Analysis v2 compares an oriented detection by its four corners. A
     pair whose bounding boxes overlap while the rotated boxes do not is not
     reported.
+- New versions of five blocks that rewrite detection geometry accept oriented
+  detections (`oriented_object_detection_prediction`, the output of the
+  Oriented Object Detection Model) and return oriented detections. For every
+  other kind of prediction a new version returns what the version before it
+  returns. The earlier versions are unchanged and stay available; for oriented
+  detections they keep working on the upright bounds.
+  - `roboflow_core/detection_offset@v2` grows an oriented box along its own
+    axes, around its centre and at its angle: `offset_width` is added to the
+    side along the front of the box, `offset_height` to the other side. The
+    amounts follow the rule for upright boxes (`offset // 2` pixels per side,
+    or the percentage of that side in whole pixels). An oriented box is not
+    clipped to the image. As for upright boxes, each grown box gets a new
+    `detection_id`, and its `parent_id` in Workflow JSON is the
+    `detection_id` of the box it grew from.
+  - `roboflow_core/detections_merge@v3` merges oriented detections into the
+    smallest rotated rectangle around them. The merged detection has no front
+    (`heading` is false). The step fails with an input error when `class_name`
+    is a class that has a front in the input.
+  - `roboflow_core/detections_list_rollup@v2` moves oriented detections made on
+    crops into the parent image and returns one oriented prediction. Boxes of
+    one class whose rotated footprints overlap are merged into the smallest
+    rotated rectangle around them; a merged box of a class with a front keeps
+    the front direction of the first box of its group. Its `parent_detection`
+    input also accepts oriented detections.
+  - `roboflow_core/detections_classes_replacement@v2` replaces the class of
+    oriented detections without touching their geometry. Every detection keeps
+    its `heading` flag and the class table of the prediction is rebuilt. The
+    step fails with an input error when one class name would stand for boxes
+    with and without a front. When no detection gets a class, the output is an
+    empty oriented prediction that keeps the image frame.
+  - `roboflow_core/detections_stitch@v2` moves oriented detections of crops
+    into the reference image; the output states the size of the reference
+    image. With `nms`, overlap is the exact overlap of the rotated boxes, per
+    class. The `nmm` strategy fails with an input error for oriented
+    detections. Oriented predictions with and without the `prediction_type`
+    and `inference_id` columns can be stitched together. As in Detections
+    Stitch v1, the output states `tracker_id`, `velocity`, `smoothed_velocity`
+    and `nearest_target_distance` for every detection or for none: when one
+    crop with detections has none, the value is left out of the whole output.
+    So tracked and untracked crops give an untracked output.
+  The type names without a version (`DetectionOffset`,
+  `DetectionsClassesReplacement`, `DetectionsListRollUp`) still select
+  version 1.
 
 ### Changed
 
+- Roboflow Vision Events (`roboflow_core/roboflow_vision_events@v1`) and Write
+  Vision Event Bundle (`roboflow_core/vision_event_bundle@v1`) now log a
+  warning when they record an event for oriented detections (which reach their
+  `predictions` input for example through Detections Filter). The recorded
+  event is unchanged: it holds the upright bounds of each oriented box as an
+  ordinary box, and not the oriented shape. The warning is logged once for
+  each recorded event, and not when the sink is disabled or in cooldown, or
+  when the prediction holds no box.
+- Custom Metadata (`roboflow_core/roboflow_custom_metadata@v1`) and Model
+  Monitoring Inference Aggregator
+  (`roboflow_core/model_monitoring_inference_aggregator@v1`) now accept the
+  `predictions` output of the Oriented Object Detection Model directly. Before,
+  such a Workflow did not compile. Model Monitoring Inference Aggregator takes
+  `model_id` from a step output only, and the Oriented Object Detection Model
+  has no `model_id` output, so the id must come from another step.
+- With `ENABLE_TENSOR_DATA_REPRESENTATION`, Roboflow Dataset Upload v1 and v2
+  now fail with an input error when they would upload oriented detections for
+  an image larger than `max_image_size`. Before, they stored the downscaled
+  image with the oriented boxes in the coordinates of the original image.
+  Raise `max_image_size` to the image size, or set `persist_predictions` to
+  false. Uploads of oriented detections for images within `max_image_size`,
+  and all uploads with the default NumPy data representation, are unchanged:
+  they send the oriented boxes. A registration skipped by `data_percentage`,
+  or by the usage quota when `fire_and_forget` is false, is still skipped.
 - Workflow JSON for oriented detections now holds the values that blocks add
   to a detection, as the JSON for other detections does. Before, an oriented
   detection was written with a fixed set of fields, and these values never
@@ -144,12 +211,11 @@ for contributor and maintainer responsibilities.
   (`oriented-object-detection`) and their `inference_id` inside a Workflow, as
   other detections do. A prediction without an inference id (a VLM answer, a
   Workflow input without `inference_id`) gets a new one.
-  Custom Metadata and Model Monitoring Inference Aggregator do not accept the
-  output of the Oriented Object Detection Model directly. The change applies
-  to oriented detections that reach them through a block that passes them on
-  (for example Detections Filter): Custom Metadata no longer answers that it
-  received no inference ids, and Model Monitoring Inference Aggregator reports
-  their model type and inference id.
+  The change applies to oriented detections that reach Custom Metadata and
+  Model Monitoring Inference Aggregator, directly or through a block that
+  passes them on (for example Detections Filter): Custom Metadata no longer
+  answers that it received no inference ids, and Model Monitoring Inference
+  Aggregator reports their model type and inference id.
   Dataset Upload v1 and v2 now send the inference id of an oriented prediction
   when they register the image (URL parameter `inference_id`): the id of the
   prediction, or the new one when it had none, as they do for other
@@ -163,7 +229,10 @@ for contributor and maintainer responsibilities.
   Monitoring Inference Aggregator use the inference id of each oriented
   detection that reaches them, in both data representations: a detection that
   a filter removed adds no inference id, and when no detection is left Custom
-  Metadata sends nothing.
+  Metadata sends nothing. Dataset Upload v1 and v2 register the image with the
+  inference id of the first oriented detection that reaches them, in both
+  data representations; when no detection is left they register it without
+  an inference id.
   The two values are not written to Workflow JSON.
   One case stops working, with the default NumPy data representation: a custom
   or plugin block that builds oriented detections itself, without the
