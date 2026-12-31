@@ -55,10 +55,7 @@ from roboflow_workflows.execution_engine.entities.types import (
     ORIENTED_OBJECT_DETECTION_PREDICTION_KIND,
     RLE_INSTANCE_SEGMENTATION_PREDICTION_KIND,
 )
-from roboflow_workflows.prototypes.block import (
-    WorkflowBlock,
-    WorkflowBlockManifest,
-)
+from roboflow_workflows.prototypes.block import WorkflowBlock, WorkflowBlockManifest
 
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 

@@ -197,9 +197,7 @@ def test_color_v2_fills_the_tilted_box_on_a_single_channel_image(
     assert at(output, OUTSIDE_IN_BOUNDS) == [100] * len(OUTSIDE_IN_BOUNDS)
     assert count_within((output != single_channel).sum(), TILTED_FOOTPRINT)
     # Without a copy the block draws into the input image.
-    assert np.array_equal(
-        image.numpy_image, single_channel if copy_image else output
-    )
+    assert np.array_equal(image.numpy_image, single_channel if copy_image else output)
 
 
 def test_color_v2_fills_a_quadrilateral() -> None:
