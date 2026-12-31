@@ -76,10 +76,11 @@ def _call_fast_preprocess(
 
 
 def _reference_preprocess(image_rgb: np.ndarray, target_h: int, target_w: int):
-    resized = TF.resize(
-        Image.fromarray(image_rgb),
-        (target_h, target_w),
-        antialias=True,
+    # Horizontal pass first, as in the CPU path (rfdetr/pre_processing.py):
+    # a single PIL resize lets Pillow 13 run the vertical pass first.
+    image = Image.fromarray(image_rgb)
+    resized = image.resize((target_w, image.height), Image.BILINEAR).resize(
+        (target_w, target_h), Image.BILINEAR
     )
     tensor = TF.to_tensor(resized)
     tensor = TF.normalize(

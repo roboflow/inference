@@ -191,6 +191,9 @@ to see what else you can do with your new server.
 
 ## 🎥 connect to video streams
 
+For managed live cameras, start with the [Cloud Streaming SDK example](examples/cloud_streaming/README.md).
+The following example runs on your own Inference Server.
+
 The inference server is a video processing beast. You can set it up to run
 Workflows on RTSP streams, webcam devices, and more. It will handle hardware
 acceleration, multiprocessing, video decoding and GPU batching to get the
