@@ -4,7 +4,8 @@ name: Fast-track integration tests
 # Dispatch this on the fast-track branch (fast-track/post-vX.Y.Z-ptN). It
 # builds the CPU and GPU server images once with the given tag suffix through
 # the regular build workflows (same Depot cache, same tags the deployment will
-# use: <VERSION>-<custom_tag>), then runs the selected integration suites
+# use: <VERSION>-<custom_tag>, and 1.2.3-rc1 when the version is 1.2.3rc1),
+# then runs the selected integration suites
 # against those prebuilt images instead of rebuilding them inside every test
 # job. That removes ~15 min from the CPU suite and ~32 min per leg from the
 # T4 suite.
@@ -94,10 +95,9 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Resolve
-        id: resolve
+      - name: Read version
+        id: version
         env:
-          BUILD_IMAGES: ${{ inputs.build_images }}
           CUSTOM_TAG: ${{ inputs.custom_tag }}
         run: |
           set -euo pipefail
@@ -106,7 +106,26 @@ jobs:
             echo "::error::custom_tag is required (an empty suffix would build to the released :$version tag)"
             exit 1
           fi
-          image_tag="$version-$CUSTOM_TAG"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The build workflows use the same action, so a resume run looks for the
+      # tag that the build pushed.
+      - name: Determine image tag
+        id: tags
+        uses: ./.github/actions/determine-tags
+        with:
+          custom_tag: ${{ inputs.custom_tag }}
+          version: ${{ steps.version.outputs.version }}
+          base_image: roboflow/roboflow-inference-server-cpu
+          token: ${{ github.token }}
+      - name: Resolve
+        id: resolve
+        env:
+          BUILD_IMAGES: ${{ inputs.build_images }}
+          IMAGE_TAGS: ${{ steps.tags.outputs.image_tags }}
+          version: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          image_tag="${IMAGE_TAGS#roboflow/roboflow-inference-server-cpu:}"
           if [ "$BUILD_IMAGES" != "true" ]; then
             for repo in roboflow-inference-server-cpu roboflow-inference-server-gpu; do
               docker manifest inspect "roboflow/$repo:$image_tag" >/dev/null 2>&1 \
@@ -157,7 +176,7 @@ jobs:
     needs: [resolve, build-cpu]
     # Run when the suite is enabled and the build either succeeded or was
     # skipped on purpose (resume); never after a failed or cancelled build.
-    if: ${{ github.repository == 'roboflow/inference' && github.event_name == 'workflow_dispatch' && !cancelled() && inputs.run_server_cpu && (needs.build-cpu.result == 'success' || (needs.build-cpu.result == 'skipped' && !inputs.build_images)) }}
+    if: ${{ github.repository == 'roboflow/inference' && github.event_name == 'workflow_dispatch' && !cancelled() && needs.resolve.result == 'success' && inputs.run_server_cpu && (needs.build-cpu.result == 'success' || (needs.build-cpu.result == 'skipped' && !inputs.build_images)) }}
     permissions:
       contents: read
       id-token: write
@@ -172,7 +191,7 @@ jobs:
   t4:
     name: NVIDIA T4 regression
     needs: [resolve, build-gpu]
-    if: ${{ github.repository == 'roboflow/inference' && github.event_name == 'workflow_dispatch' && !cancelled() && inputs.run_t4 && (needs.build-gpu.result == 'success' || (needs.build-gpu.result == 'skipped' && !inputs.build_images)) }}
+    if: ${{ github.repository == 'roboflow/inference' && github.event_name == 'workflow_dispatch' && !cancelled() && needs.resolve.result == 'success' && inputs.run_t4 && (needs.build-gpu.result == 'success' || (needs.build-gpu.result == 'skipped' && !inputs.build_images)) }}
     permissions:
       contents: read
       id-token: write
@@ -205,6 +224,7 @@ jobs:
           IMAGE_TAG: ${{ needs.resolve.outputs.image_tag }}
           BUILT_CPU_TAG: ${{ needs.build-cpu.outputs.image_tag }}
           BUILT_GPU_TAG: ${{ needs.build-gpu.outputs.image_tag }}
+          R_RESOLVE: ${{ needs.resolve.result }}
           R_BUILD_CPU: ${{ needs.build-cpu.result }}
           R_BUILD_GPU: ${{ needs.build-gpu.result }}
           R_SERVER_CPU: ${{ needs.server-cpu.result }}
@@ -215,6 +235,7 @@ jobs:
             echo "## Results for image tag \`$IMAGE_TAG\`"
             echo "| Job | Result |"
             echo "|---|---|"
+            echo "| resolve | $R_RESOLVE |"
             echo "| build-cpu | $R_BUILD_CPU |"
             echo "| build-gpu | $R_BUILD_GPU |"
             echo "| server-cpu | $R_SERVER_CPU |"
@@ -229,7 +250,7 @@ jobs:
               exit 1
             fi
           done
-          for r in "$R_BUILD_CPU" "$R_BUILD_GPU" "$R_SERVER_CPU" "$R_T4" "$R_MODELS_GPU"; do
+          for r in "$R_RESOLVE" "$R_BUILD_CPU" "$R_BUILD_GPU" "$R_SERVER_CPU" "$R_T4" "$R_MODELS_GPU"; do
             case "$r" in
               failure|cancelled|timed_out) echo "::error::a job ended with $r"; exit 1 ;;
             esac
