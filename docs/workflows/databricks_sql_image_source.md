@@ -222,7 +222,7 @@ Deterministic, in CI with the workflows unit tests:
 
 Credentialed, against a real warehouse: `workflows/scripts/databricks_live_integration.py`
 (see its docstring) runs import, bad image, oversized metadata, invalid
-credential, slow-query cancellation verified through the warehouse's query
+credential, slow-query termination verified through the warehouse's query
 history, recovery and concurrent-job latency, locally or through the synchronous server `/workflows/run` endpoint, plus `--expect-disabled` and
 `--expect-budget-failure` modes for deployments configured that way. The
 GitHub workflow `Databricks SQL Image Source - live warehouse integration`
@@ -239,6 +239,12 @@ rollout.
 The live runner creates temporary fixture views using `DATABRICKS_SETUP_TOKEN`
 for every run, then submits only the fixed table/view reader configuration with
 `DATABRICKS_TOKEN`. Grant that restricted identity SELECT on the fixture schema.
-Views are dropped after the suite, with an exit cleanup retry on failures. Slow
-case verification requires query history to expose the unique view identifier;
-if it is absent, the case fails instead of claiming cancellation was verified.
+Views are dropped after the suite, with an exit cleanup retry on failures.
+
+The slow case uses a reader probe to identify the warehouse, reader, and start
+of the query-history window. It tracks the matching statement ID for cleanup,
+including while the statement is queued. To pass, the runner must observe that
+statement running before the invocation deadline and verify either cancellation
+or a warehouse timeout within the configured budget. The concurrent case
+measures requests issued after that running observation, while the invocation
+is active and within its deadline. It requires at least one such request.
