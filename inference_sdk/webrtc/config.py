@@ -51,13 +51,13 @@ class StreamConfig:
     requested_plan: Optional[str] = None
     """Requested compute plan for serverless processing (e.g., 'webrtc-gpu-small').
 
-    Only applicable when connecting to Roboflow serverless endpoints.
+    Applies only to the deprecated hosted Serverless Video Streaming API.
     """
 
     requested_region: Optional[str] = None
     """Requested region for processing (e.g., 'us', 'eu').
 
-    Must be a valid Modal region. Only applicable when connecting to Roboflow serverless endpoints.
+    Must be a valid Modal region. Applies only to the deprecated hosted Serverless Video Streaming API.
     See: https://modal.com/docs/guide/region-selection#region-options
     """
 
@@ -66,5 +66,5 @@ class StreamConfig:
 
     Controls how long the serverless function or worker process is allowed to run.
     If not set, the server uses its default (WEBRTC_MODAL_FUNCTION_TIME_LIMIT).
-    Only applicable when connecting to Roboflow serverless endpoints.
+    Applies only to the deprecated hosted Serverless Video Streaming API.
     """

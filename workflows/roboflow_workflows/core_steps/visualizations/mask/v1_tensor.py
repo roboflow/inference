@@ -19,6 +19,7 @@ from roboflow_workflows.core_steps.visualizations.common.base_tensor import (
 )
 from roboflow_workflows.core_steps.visualizations.common.utils import (
     UNKNOWN_CLASS_COLOR_RGB,
+    ensure_color_image,
 )
 from roboflow_workflows.execution_engine.entities.base import WorkflowImageData
 from roboflow_workflows.execution_engine.entities.tensor_native_types import (
@@ -593,6 +594,8 @@ class MaskVisualizationBlockV1(ColorableVisualizationBlock):
         color_axis: Optional[str],
         opacity: Optional[float],
     ) -> BlockResult:
+        image = ensure_color_image(image)
+
         passthrough = empty_predictions_passthrough(
             image=image, detections=predictions, copy_image=copy_image
         )

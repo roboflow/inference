@@ -156,6 +156,16 @@ _OPTIONAL_ROW_FIELDS = (
 # the frame parent of its inputs there.
 # Like the optional values above, a row either has the value or holds `None`.
 SOURCE_DETECTION_ID_KEY = "source_detection_id"
+# Top-level key of a Workflow response: the parent of the image frame. The
+# rows that state a source detection write it as their `parent_id`, so the
+# frame parent has no place in them. `serialise_native_obb` writes the key only
+# when a row states a source detection; every other response is what it was.
+# It also leaves the key out when the first row names the frame parent and a
+# row states that parent as its source: that is a response read without the key.
+# `native_obb_from_inference` reads the frame parent from the key and the
+# source detections from the rows. A response without the key is read as
+# before: the frame parent is the `parent_id` of the first row.
+FRAME_PARENT_ID_KEY = "frame_parent_id"
 # Header mark of a NumPy carrier whose rows can state a source detection.
 # `sv.Detections.merge` needs equal columns, so `_native_obb_in_frame` gives a
 # carrier that joins such a frame the column, holding `None`.
@@ -320,6 +330,11 @@ def _rectangle(corners):
 def native_obb_from_inference(response):
     """Parse native tuples or ordered Workflow quadrilaterals without an AABB cast.
 
+    A response that states ``frame_parent_id`` gets that value as the parent
+    of its image frame; a row whose ``parent_id`` differs from it states the
+    detection it was made from (``SOURCE_DETECTION_ID_KEY``). Without the key
+    the parent of the image frame is the ``parent_id`` of the first row.
+
     Args:
         response: Native inference response dict, including image dimensions.
 
@@ -380,6 +395,11 @@ def native_obb_from_inference(response):
         not isinstance(value, str) or not value for value in parent_ids
     ):
         raise ValueError("Native OBB parent identity must be provided for every row")
+    frame_parent_id = response.get(FRAME_PARENT_ID_KEY)
+    if frame_parent_id is not None and (
+        not isinstance(frame_parent_id, str) or not frame_parent_id
+    ):
+        raise ValueError("Native OBB frame_parent_id must be a non-empty string")
 
     result = sv.Detections(
         xyxy=bounds,
@@ -403,7 +423,16 @@ def native_obb_from_inference(response):
             "image_dimensions": [height, width],
         },
     )
-    if parent_ids and all(parent_ids):
+    if rows and frame_parent_id is not None:
+        # The response states the parent of the image frame itself. A row that
+        # names another parent names the detection it was made from.
+        result.data["parent_id"] = np.asarray([frame_parent_id] * len(rows), dtype=str)
+        sources = [
+            None if value in (None, frame_parent_id) else value for value in parent_ids
+        ]
+        if any(value is not None for value in sources):
+            result.data[SOURCE_DETECTION_ID_KEY] = _optional_column(sources)
+    elif parent_ids and all(parent_ids):
         # The parent of the image frame is read as before: `_native_obb_to_sv`
         # takes it from the first row. Rows that name different parents also
         # state them as the source detection of each row.
@@ -494,7 +523,11 @@ def serialise_native_obb(detections):
         the optional values a block added to it (see ``_OPTIONAL_ROW_FIELDS``).
         The ``parent_id`` of a row is the parent of the image frame, or the
         source detection that a block stated for the row
-        (``SOURCE_DETECTION_ID_KEY``).
+        (``SOURCE_DETECTION_ID_KEY``). When a row states a source detection,
+        the response also holds the parent of the image frame under
+        ``frame_parent_id``; otherwise it has no such key. It has no such key
+        either when the first row names the parent of the image frame and a
+        row states that parent as its source detection.
 
     Raises:
         ValueError: If front metadata or geometry has been dropped.
@@ -553,6 +586,19 @@ def serialise_native_obb(detections):
         "task_type": "oriented-object-detection",
         "class_heading": class_heading,
     }
+    if "parent_id" in detections.metadata and any(
+        SOURCE_DETECTION_ID_KEY in values for values in optional
+    ):
+        frame_parent_id = str(detections.metadata["parent_id"])
+        # A response read without the key has its frame parent in the first
+        # row and as the source of a row (see `native_obb_from_inference`).
+        # It stays without the key: with it, that row would lose its source.
+        if rows[0].get("parent_id") != frame_parent_id or all(
+            SOURCE_DETECTION_ID_KEY not in values
+            or str(values[SOURCE_DETECTION_ID_KEY]) != frame_parent_id
+            for values in optional
+        ):
+            result[FRAME_PARENT_ID_KEY] = frame_parent_id
     if "original_image" in detections.metadata:
         result["original_image"] = dict(detections.metadata["original_image"])
     if PERSPECTIVE_TRANSFORM_KEY in detections.metadata:
@@ -777,6 +823,108 @@ def _native_obb_in_frame(detections, metadata):
         # column as well, so that `sv.Detections.merge` can join the two.
         data[SOURCE_DETECTION_ID_KEY] = np.full(len(detections), None, dtype=object)
     result = replace(detections, data=data, metadata=metadata)
+    return result
+
+
+# Optional values that a response states in every row or in none (see
+# `_OPTIONAL_ROW_FIELDS`).
+_EVERY_ROW_OR_NONE_KEYS = (
+    VELOCITY_KEY_IN_SV_DETECTIONS,
+    SMOOTHED_VELOCITY_KEY_IN_SV_DETECTIONS,
+    NEAREST_TARGET_DISTANCE_KEY,
+)
+
+
+def align_native_obb_optional_values(carriers):
+    """Give NumPy carriers of oriented detections the same optional columns.
+
+    ``sv.Detections.merge`` joins carriers only when all of them hold the same
+    data columns and when all or none of them hold tracker ids. Oriented
+    detections read from Workflow JSON keep the optional values of their rows
+    (the tracker id, ``_OPTIONAL_ROW_FIELDS``, the source detection), so two
+    inputs of one block can differ in these columns. Call this function on
+    the carriers right before ``sv.Detections.merge``. It makes the columns
+    equal:
+
+    * the tracker id and every optional value that a row may lack are kept. A
+      carrier without the column gets one that holds ``None`` in every row,
+      the form such a column has after ``native_obb_from_inference``;
+    * ``velocity``, ``smoothed_velocity`` and ``nearest_target_distance`` are
+      stated in every row or in none. When one carrier lacks such a column, it
+      is removed from the others. No value is made up for a row;
+    * when the source detection column is kept, every carrier gets its header
+      mark, so the headers stay equal as well.
+
+    Only non-empty NumPy carriers of oriented detections are compared and
+    changed: ``sv.Detections.merge`` skips empty carriers, and other detections
+    keep the behaviour of ``sv.Detections.merge``. The columns
+    ``prediction_type`` and ``inference_id`` are not touched (decision D3b).
+
+    When nothing differs, the given sequence itself is returned and nothing is
+    copied. A changed carrier is a new object that shares the arrays of its
+    source; no input is modified.
+
+    Args:
+        carriers: A sequence of the detections that are about to be merged.
+
+    Returns:
+        The given sequence, or a new list with the carriers in the same order.
+    """
+    native = [
+        index
+        for index, carrier in enumerate(carriers)
+        if isinstance(carrier, sv.Detections)
+        and len(carrier)
+        and is_native_obb(carrier)
+    ]
+    if len(native) < 2:
+        return carriers
+
+    stated = [
+        {key for key in _OPTIONAL_ROW_KEYS if key in carriers[index].data}
+        for index in native
+    ]
+    tracked = [carriers[index].tracker_id is not None for index in native]
+    marked = [
+        bool(carriers[index].metadata.get(_ROWS_STATE_SOURCE_DETECTION_KEY))
+        for index in native
+    ]
+    if (
+        all(keys == stated[0] for keys in stated)
+        and len(set(tracked)) == 1
+        and len(set(marked)) == 1
+    ):
+        return carriers
+
+    removed = {
+        key
+        for key in _EVERY_ROW_OR_NONE_KEYS
+        if not all(key in keys for keys in stated)
+    }
+    kept = set().union(*stated) - removed
+    mark = SOURCE_DETECTION_ID_KEY in kept or any(marked)
+    result = list(carriers)
+    for index, keys, has_tracker_ids, has_mark in zip(native, stated, tracked, marked):
+        carrier = carriers[index]
+        changes = {}
+        if keys != kept:
+            data = {
+                key: value for key, value in carrier.data.items() if key not in removed
+            }
+            for key in _OPTIONAL_ROW_KEYS:
+                if key in kept and key not in data:
+                    data[key] = np.full(len(carrier), None, dtype=object)
+            changes["data"] = data
+        if any(tracked) and not has_tracker_ids:
+            changes["tracker_id"] = np.full(len(carrier), None, dtype=object)
+        if mark and not has_mark:
+            changes["metadata"] = {
+                **carrier.metadata,
+                _ROWS_STATE_SOURCE_DETECTION_KEY: True,
+            }
+        if changes:
+            result[index] = replace(carrier, **changes)
+
     return result
 
 

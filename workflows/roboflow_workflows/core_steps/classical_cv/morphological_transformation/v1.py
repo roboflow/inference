@@ -25,6 +25,7 @@ from roboflow_workflows.prototypes.block import (
     WorkflowBlock,
     WorkflowBlockManifest,
 )
+from roboflow_workflows.utils.image_encoding import convert_bgr_image_to_gray
 
 SHORT_DESCRIPTION: str = "Apply morphological transformation to an image."
 LONG_DESCRIPTION = """
@@ -208,7 +209,7 @@ class MorphologicalTransformationBlockV1(WorkflowBlock):
     ) -> BlockResult:
         # Apply morphological closing to the image
         updated_image = update_image(image.numpy_image, kernel_size, operation)
-        # needs needs the channel dimension, which gets stripped by cv2.COLOR_BGR2GRAY
+        # needs the channel dimension, which gets stripped by the conversion to gray
         updated_image = updated_image.reshape(updated_image.shape + (1,))
 
         output = WorkflowImageData.copy_and_replace(
@@ -219,7 +220,7 @@ class MorphologicalTransformationBlockV1(WorkflowBlock):
 
 
 def update_image(img: np.ndarray, kernel_size: int, operation: str):
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    img = convert_bgr_image_to_gray(img)
     kernel = np.ones((kernel_size, kernel_size), np.uint8)
 
     if operation == "Dilation":

@@ -179,19 +179,21 @@ def test_tensor_convert_grayscale_delegates_for_numpy_born_images() -> None:
     assert not numpy_born.is_tensor_materialised(), "delegate must not materialise"
 
 
-def test_tensor_convert_grayscale_raises_on_single_channel_input_like_v1() -> None:
-    # given - cv2.cvtColor rejects 2-D input
-    import cv2
-
+def test_convert_grayscale_returns_a_copy_of_a_gray_image() -> None:
+    # given
     torch, TensorConvertGrayscaleBlockV1 = _tensor_grayscale_imports()
-    gray = np.full((8, 8), 77, dtype=np.uint8)
+    rng = np.random.default_rng(5)
+    gray = rng.integers(0, 256, size=(8, 9), dtype=np.uint8)
     numpy_born, tensor_born = _paired_images(torch, gray)
 
-    # when / then
-    with pytest.raises(cv2.error):
-        ConvertGrayscaleBlockV1().run(image=numpy_born)
-    with pytest.raises(cv2.error):
-        TensorConvertGrayscaleBlockV1().run(image=tensor_born)
+    # when
+    numpy_result = ConvertGrayscaleBlockV1().run(image=numpy_born)["image"]
+    tensor_result = TensorConvertGrayscaleBlockV1().run(image=tensor_born)["image"]
+
+    # then
+    assert np.array_equal(numpy_result.numpy_image, gray)
+    assert np.array_equal(tensor_result.numpy_image, gray)
+    assert not np.shares_memory(numpy_result.numpy_image, gray)
 
 
 def test_tensor_convert_grayscale_on_mps_device(monkeypatch) -> None:
