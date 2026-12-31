@@ -1,0 +1,83 @@
+imagePullSecrets:
+  - name: registry-credentials
+
+envFrom:
+  - secretRef:
+      name: inference-secrets
+  - configMapRef:
+      name: inference-config
+
+serviceAccount:
+  annotations:
+    example.com/role: inference
+
+podAnnotations:
+  example.com/scrape: "true"
+
+podSecurityContext:
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+volumes:
+  - name: tmp
+    emptyDir: {}
+  - name: model-cache
+    persistentVolumeClaim:
+      claimName: inference-model-cache
+
+volumeMounts:
+  - name: tmp
+    mountPath: /tmp
+  - name: model-cache
+    mountPath: /tmp/cache
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    example.com/rewrite: "true"
+  hosts:
+    - host: inference.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: inference-tls
+      hosts:
+        - inference.example.com
+
+autoscaling:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 40
+  targetMemoryUtilizationPercentage: 70
+
+nodeSelector:
+  kubernetes.io/os: linux
+
+tolerations:
+  - key: dedicated
+    operator: Exists
+    effect: NoSchedule
+
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: roboflow-inference-server
