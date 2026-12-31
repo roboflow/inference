@@ -539,17 +539,24 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     for index, prediction in enumerate(crop_predictions):
         _assert_whole_image_oriented(prediction, f"model output of zone {index}")
     whole_image_rows = _by_class(crop_predictions[0])
-    forklift_zone_rows = _by_class(crop_predictions[1])
+    # the model can return the forklift more than once on the crop: the most
+    # confident copy is the row of the zone, every copy takes part downstream
+    forklift_zone_copies = sorted(
+        crop_predictions[1]["predictions"], key=lambda row: row["confidence"]
+    )
+    forklift_zone_rows = {row["class"]: row for row in forklift_zone_copies}
     assert set(whole_image_rows) == set(EXPECTED_BY_CLASS), "whole-image zone"
     # the crop of the whole image is the image itself: the reference tolerances
     for row in whole_image_rows.values():
         _assert_close_to_expected(row, "whole-image zone")
     assert set(forklift_zone_rows) == {"forklift"}, "forklift zone"
-    forklift_in_image = forklift_zone_rows["forklift"]["obb"]
+    forklift_copies = [whole_image_rows["forklift"]["obb"]] + [
+        row["obb"] for row in forklift_zone_copies
+    ]
     _assert_near_expected_from_crop(forklift_zone_rows["forklift"], "forklift zone")
 
     # Detections Stitch v2: whole-image coordinates; NMS on the rotated boxes
-    # keeps one of the two forklift copies
+    # keeps one of the forklift copies
     _assert_whole_image_oriented(result["stitched"], "stitched")
     assert result["stitched"]["class_heading"] == CLASS_HEADING
     stitched_rows = _by_class(result["stitched"])
@@ -581,7 +588,7 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     )
 
     # Detections List Roll-Up v2: the scissor lift is found once and keeps its
-    # box; the two forklift copies overlap and become one box around both,
+    # box; the forklift copies overlap and become one box around all of them,
     # with the front of the first copy (the whole-image zone comes first)
     _assert_whole_image_oriented(result["rolled_up"], "rolled_up")
     assert result["rolled_up"]["class_heading"] == CLASS_HEADING
@@ -592,19 +599,14 @@ def test_stitch_and_roll_up_of_model_output_on_crops(
     )
     rolled_up_forklift = rolled_up_rows["forklift"]
     _assert_near_expected_from_crop(rolled_up_forklift, "rolled_up")
-    for copy_obb in (whole_image_rows["forklift"]["obb"], forklift_in_image):
+    for copy_obb in forklift_copies:
         for corner in _corners(copy_obb):
             assert (
                 _outside_distance(rolled_up_forklift["obb"], corner) <= 1e-3
             ), f"forklift copy corner {corner} outside the rolled-up box"
-    # Roll-Up v2 gives the smallest rotated box around the 8 corners of the
-    # two copies (the 1e-3 relative margin is rounding only)
-    copy_corners = np.concatenate(
-        [
-            _corners(whole_image_rows["forklift"]["obb"]),
-            _corners(forklift_in_image),
-        ]
-    )
+    # Roll-Up v2 gives the smallest rotated box around the corners of the
+    # copies (the 1e-3 relative margin is rounding only)
+    copy_corners = np.concatenate([_corners(obb) for obb in forklift_copies])
     minimum = _min_rotated_area(copy_corners)
     rolled_up_area = rolled_up_forklift["obb"][2] * rolled_up_forklift["obb"][3]
     assert rolled_up_area <= minimum * (1 + 1e-3), (
