@@ -1555,7 +1555,7 @@ wheels = [
 
 [[package]]
 name = "inference-models"
-version = "0.45.1"
+version = "0.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accelerate" },
@@ -1607,14 +1607,14 @@ dependencies = [
     { name = "transformers" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/2e/89573dc33e5408ce04b2af70ab30984acd4393c000124dbfa53da79a7447/inference_models-0.45.1.tar.gz", hash = "sha256:8afcfd564e9a7078961e08c3105d11f6c02a2d9255b9133d03d265e335209f02", size = 2269466, upload-time = "2026-12-23T15:30:55.885Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/a7/6b4802242d6b9c43999e6fafe4ffbb407f68e0a391e68111296ba564ec1b/inference_models-0.45.2.tar.gz", hash = "sha256:147fdd1fabd0c465d6ef998bd3665f2416f74dc132bd65845b01915fb1d8032b", size = 2269606, upload-time = "2026-12-31T13:36:02.956Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/4d/bc041c9e624ae6793dce7cbfdb649bae0522302c1070b418ba2773ac3f0a/inference_models-0.45.1-py3-none-any.whl", hash = "sha256:e06733f1945c1ec1dc44c31c4572b1dbe20e8271bfc1c8d49e7088ad8ebe7ca9", size = 2572243, upload-time = "2026-12-23T15:30:53.827Z" },
+    { url = "https://files.pythonhosted.org/packages/65/a5/80da0bb22dd899737790825d4b4445f088b0d58d1f65cde93bba550a784e/inference_models-0.45.2-py3-none-any.whl", hash = "sha256:fd73cf1411af9145740e4b7f6fd8bee45365603a4bcbfcaf884559a6f1ffcc4b", size = 2572342, upload-time = "2026-12-31T13:36:01.286Z" },
 ]
 
 [[package]]
 name = "inference-sdk"
-version = "1.12.0"
+version = "1.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1630,7 +1630,7 @@ dependencies = [
     { name = "urllib3" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/a5/ffc548d401836c59be20f8fb7ee6c56c3502b56957f2c7a2aed65d14588d/inference_sdk-1.12.0-py3-none-any.whl", hash = "sha256:192b14f28fb6803791da4e9dbb7c3d5643014f43a9f1b843b6ab741198a595a1", size = 109925, upload-time = "2026-12-23T15:32:07.718Z" },
+    { url = "https://files.pythonhosted.org/packages/83/a6/653c0135297717df688fdacb34f56d958ada324bda5085ea8b87d67c840c/inference_sdk-1.13.0-py3-none-any.whl", hash = "sha256:bda8bfdb3f822eea035a81a098436c482a983c957fbccf45fd161ebfc143033d", size = 126046, upload-time = "2026-12-31T13:37:19.947Z" },
 ]
 
 [[package]]
