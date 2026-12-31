@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from typing import Any, List, Optional, Union
 
 import numpy as np
 import pytest
@@ -66,7 +67,12 @@ CROSSING_IN_RIGHT = box(
 )
 
 
-def _run(predictions, strategy="nms", iou_threshold=0.3, block=None):
+def _run(
+    predictions: list,
+    strategy: str = "nms",
+    iou_threshold: float = 0.3,
+    block: Optional[Any] = None,
+) -> Any:
     result = (V2.DetectionsStitchBlockV2() if block is None else block).run(
         reference_image=REFERENCE,
         predictions=predictions,
@@ -77,7 +83,12 @@ def _run(predictions, strategy="nms", iou_threshold=0.3, block=None):
     return checked(result) if block is None else result
 
 
-def _crop_boxes(image, boxes, confidence, with_masks=False):
+def _crop_boxes(
+    image: Any,
+    boxes: List[List[float]],
+    confidence: List[float],
+    with_masks: bool = False,
+) -> Any:
     mask = None
     if with_masks:
         mask = np.zeros((len(boxes), 200, 200), dtype=bool)
@@ -96,7 +107,7 @@ def _crop_boxes(image, boxes, confidence, with_masks=False):
     )
 
 
-def _upright_crops(with_masks=False):
+def _upright_crops(with_masks: bool = False) -> list:
     # (60, 40)-(140, 120) of the left crop and (12, 41)-(92, 121) of the right
     # crop are nearly the same box of the image; the other two stand alone.
     return [
@@ -109,7 +120,7 @@ def _upright_crops(with_masks=False):
     ]
 
 
-def _crops_with_a_corners_column():
+def _crops_with_a_corners_column() -> list:
     # Detections that are not native oriented detections but carry the
     # `xyxyxyxy` column of supervision: v1 shifts that column with the boxes.
     crops = []
@@ -391,7 +402,9 @@ A_ROW_MAY_LACK = [("tracker_id", 3), ("area_px", 200.0), ("time_in_zone", 1.5)]
 EVERY_ROW_OR_NONE = [("velocity", [1.0, 2.0]), ("nearest_target_distance", 4.0)]
 
 
-def _crops_where_one_states(key: str, value, stated_by: str) -> list:
+def _crops_where_one_states(
+    key: str, value: Union[int, float, List[float]], stated_by: str
+) -> list:
     stated = {key: value}
     return [
         oriented(dict(IN_LEFT, **(stated if stated_by == "left" else {})), image=LEFT),
@@ -402,14 +415,14 @@ def _crops_where_one_states(key: str, value, stated_by: str) -> list:
     ]
 
 
-def _values(result, key: str) -> list:
+def _values(result: Any, key: str) -> list:
     return [row.get(key, "no key") for row in serialized_rows(result)]
 
 
 @pytest.mark.parametrize("stated_by", ["left", "right"])
 @pytest.mark.parametrize("key,value", A_ROW_MAY_LACK)
 def test_crops_stitch_when_one_states_a_value_that_a_row_may_lack(
-    key: str, value, stated_by: str
+    key: str, value: Union[int, float, List[float]], stated_by: str
 ) -> None:
     # when
     result = _run(_crops_where_one_states(key, value, stated_by), "none")
@@ -429,7 +442,7 @@ def test_crops_stitch_when_one_states_a_value_that_a_row_may_lack(
 @pytest.mark.parametrize("stated_by", ["left", "right"])
 @pytest.mark.parametrize("key,value", EVERY_ROW_OR_NONE)
 def test_crops_stitch_when_one_states_a_value_of_every_row_or_none(
-    key: str, value, stated_by: str
+    key: str, value: Union[int, float, List[float]], stated_by: str
 ) -> None:
     # when
     result = _run(_crops_where_one_states(key, value, stated_by), "none")
@@ -441,7 +454,9 @@ def test_crops_stitch_when_one_states_a_value_of_every_row_or_none(
 
 
 @pytest.mark.parametrize("key,value", A_ROW_MAY_LACK + EVERY_ROW_OR_NONE)
-def test_crops_that_state_the_same_optional_value_keep_it(key: str, value) -> None:
+def test_crops_that_state_the_same_optional_value_keep_it(
+    key: str, value: Union[int, float, List[float]]
+) -> None:
     # given
     predictions = [
         oriented(dict(IN_LEFT, **{key: value}), image=LEFT),
@@ -568,7 +583,7 @@ def test_oriented_and_ordinary_detections_cannot_be_stitched_together() -> None:
         _run(predictions, "nms")
 
 
-def _without_type_and_inference_id(prediction):
+def _without_type_and_inference_id(prediction: Any) -> Any:
     """Drop the two columns, as in a carrier built by hand without them."""
     keys = ("prediction_type", "inference_id")
     if isinstance(prediction, sv.Detections):
@@ -789,7 +804,7 @@ def test_block_runs_in_a_workflow_behind_an_oriented_model_on_crops(
 # hold a value that the rows of the other crop lack.
 
 
-def _crop_json(index: int, **values) -> dict:
+def _crop_json(index: int, **values: Any) -> dict:
     """Build Workflow JSON of one 200 x 200 px crop at (100 + 50 * index, 50).
 
     Its two boxes are at (50, 50) and (120, 50) of the crop. Every row states
@@ -896,7 +911,10 @@ def _stitch_json_crops(crops: list, behind_a_filter: bool) -> dict:
 @pytest.mark.parametrize("stated_by", [0, 1])
 @pytest.mark.parametrize("key,value", A_ROW_MAY_LACK + EVERY_ROW_OR_NONE)
 def test_workflow_stitches_json_crops_where_one_states_an_optional_value(
-    key: str, value, stated_by: int, behind_a_filter: bool
+    key: str,
+    value: Union[int, float, List[float]],
+    stated_by: int,
+    behind_a_filter: bool,
 ) -> None:
     # given
     crops = [

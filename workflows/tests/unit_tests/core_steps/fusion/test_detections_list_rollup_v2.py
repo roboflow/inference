@@ -1,6 +1,7 @@
 """Detections List Roll-Up v2: upright input as v1, oriented boxes rolled up as oriented."""
 
 import json
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -72,7 +73,7 @@ IN_LEFT = box(100.0, 100.0, 120.0, 40.0, 30.0, detection_id="a")
 AGAIN_IN_RIGHT = box(52.0, 100.0, 120.0, 40.0, 30.0, confidence=0.8, detection_id="b")
 
 
-def _parent(boxes=None):
+def _parent(boxes: Optional[List[List[float]]] = None) -> Any:
     boxes = PARENT_BOXES if boxes is None else boxes
     detections = sv.Detections(
         xyxy=np.array(boxes, dtype=np.float32).reshape(-1, 4),
@@ -83,7 +84,12 @@ def _parent(boxes=None):
     return carrier(detections)
 
 
-def _run(children, parent=None, block=None, **arguments):
+def _run(
+    children: list,
+    parent: Optional[Any] = None,
+    block: Optional[Any] = None,
+    **arguments: Any,
+) -> dict:
     result = (V2.DetectionsListRollUpBlockV2() if block is None else block).run(
         parent_detection=_parent() if parent is None else parent,
         child_detections=children,
@@ -95,11 +101,17 @@ def _run(children, parent=None, block=None, **arguments):
     return result
 
 
-def _rolled_up(children, **arguments):
+def _rolled_up(children: list, **arguments: Any) -> Any:
     return _run(children, **arguments)["rolled_up_detections"]
 
 
-def _child_boxes(image, boxes, confidence, class_id=None, with_masks=False):
+def _child_boxes(
+    image: WorkflowImageData,
+    boxes: List[List[float]],
+    confidence: List[float],
+    class_id: Optional[List[int]] = None,
+    with_masks: bool = False,
+) -> Any:
     mask = None
     if with_masks:
         mask = np.zeros((len(boxes), 200, 200), dtype=bool)
@@ -120,7 +132,7 @@ def _child_boxes(image, boxes, confidence, class_id=None, with_masks=False):
     )
 
 
-def _upright_children(with_masks=False):
+def _upright_children(with_masks: bool = False) -> list:
     # (60, 40)-(140, 120) of the left crop and (12, 41)-(92, 121) of the right
     # crop overlap in the image; the other two boxes stand alone.
     return [
@@ -141,9 +153,9 @@ def _upright_children(with_masks=False):
     ]
 
 
-def _bare_children():
+def _bare_children() -> list:
     # Detections without any data column, as in the tests of v1.
-    def bare(boxes, confidence):
+    def bare(boxes: List[List[float]], confidence: List[float]) -> Any:
         return carrier(
             sv.Detections(
                 xyxy=np.array(boxes, dtype=np.float32).reshape(-1, 4),
@@ -155,8 +167,8 @@ def _bare_children():
     return [bare([[60, 40, 140, 120]], [0.9]), bare([[12, 41, 92, 121]], [0.8])]
 
 
-def _keypoint_children():
-    def child(shift: float):
+def _keypoint_children() -> list:
+    def child(shift: float) -> Any:
         detections = sv.Detections(
             xyxy=np.array([[10 + shift, 10, 50 + shift, 50]], dtype=np.float32),
             confidence=np.array([0.85], dtype=np.float32),
@@ -402,29 +414,29 @@ IN_INNER_CROP = box(50.0, 50.0, 20.0, 10.0, 30.0, detection_id="found")
 PARENT_KINDS = pytest.mark.parametrize("parent_kind", ["oriented", "upright"])
 
 
-def _outer_crop(reference=REFERENCE):
+def _outer_crop(reference: WorkflowImageData = REFERENCE) -> WorkflowImageData:
     return crop_of(reference, 100, 50, 200, 200)
 
 
-def _inner_crop(reference=REFERENCE):
+def _inner_crop(reference: WorkflowImageData = REFERENCE) -> WorkflowImageData:
     return crop_of(_outer_crop(reference), 30, 30, 100, 100)
 
 
-def _parent_on(image, parent_kind: str):
+def _parent_on(image: WorkflowImageData, parent_kind: str) -> Any:
     """Build the prediction whose box at (30, 30)-(130, 130) is the inner crop."""
     if parent_kind == "oriented":
         return oriented(INNER_ZONE, image=image)
     return carrier(upright([[30, 30, 130, 130]], image=image))
 
 
-def _in_root_image(detections):
+def _in_root_image(detections: Any) -> sv.Detections:
     """Move an oriented prediction to its root image, as the JSON output does."""
     return sv_detections_to_root_coordinates(native_obb_to_sv(detections))
 
 
 @PARENT_KINDS
 def test_box_of_a_crop_inside_a_crop_is_stated_in_the_crop_of_the_parent(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given
     parent = _parent_on(_outer_crop(), parent_kind)
@@ -456,7 +468,9 @@ def test_box_of_a_crop_inside_a_crop_is_stated_in_the_crop_of_the_parent(
 
 
 @PARENT_KINDS
-def test_box_of_a_crop_inside_a_crop_is_at_its_place_in_the_image(parent_kind) -> None:
+def test_box_of_a_crop_inside_a_crop_is_at_its_place_in_the_image(
+    parent_kind: str,
+) -> None:
     # given
     parent = _parent_on(_outer_crop(), parent_kind)
     child = oriented(IN_INNER_CROP, image=_inner_crop())
@@ -476,7 +490,7 @@ def test_box_of_a_crop_inside_a_crop_is_at_its_place_in_the_image(parent_kind) -
 
 @PARENT_KINDS
 def test_crop_inside_a_crop_keeps_the_source_mapping_of_the_parent_crop(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given: the image is a half-size copy of an 800 x 600 px source
     reference = downscaled_reference_image()
@@ -531,7 +545,7 @@ def test_crops_inside_a_crop_take_the_header_from_a_crop_without_boxes() -> None
 
 @PARENT_KINDS
 def test_rolled_up_box_of_a_crop_inside_a_crop_survives_workflow_json(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given
     parent = _parent_on(_outer_crop(), parent_kind)
@@ -557,11 +571,11 @@ def test_rolled_up_box_of_a_crop_inside_a_crop_survives_workflow_json(
 
 @PARENT_KINDS
 def test_parent_prediction_of_the_whole_image_gives_the_header_of_before(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given: one crop of the image. The parent prediction was made on the
     # image itself and states its frame; `_parent` states the image size only.
-    def children():
+    def children() -> list:
         return [oriented(IN_LEFT, image=LEFT)]
 
     if parent_kind == "oriented":
@@ -605,20 +619,25 @@ FRAME_KEYS = (
 SAW_ON_OUTER_CROP = box(80.0, 80.0, 20.0, 10.0, 30.0, detection_id="direct")
 
 
-def _crops_at(origin, reference=REFERENCE, width: int = 200, height: int = 200):
+def _crops_at(
+    origin: Tuple[int, int],
+    reference: WorkflowImageData = REFERENCE,
+    width: int = 200,
+    height: int = 200,
+) -> Tuple[WorkflowImageData, WorkflowImageData]:
     """Build the outer crop at ``origin`` and the inner crop at (30, 30) of it."""
     outer = crop_of(reference, origin[0], origin[1], width, height)
     return outer, crop_of(outer, 30, 30, 100, 100)
 
 
-def _frame(detections) -> dict:
+def _frame(detections: Any) -> dict:
     """Read the values that state the image frame of an oriented prediction."""
     return {
         key: np.asarray(header_of(detections)[key]).tolist() for key in FRAME_KEYS
     }
 
 
-def _stitched(children, reference_image):
+def _stitched(children: list, reference_image: WorkflowImageData) -> Any:
     stitch = block_module("fusion.detections_stitch.v2")
     return stitch.DetectionsStitchBlockV2().run(
         reference_image=reference_image,
@@ -628,7 +647,7 @@ def _stitched(children, reference_image):
     )["predictions"]
 
 
-def _saved_frame_and_rows(detections) -> tuple:
+def _saved_frame_and_rows(detections: Any) -> tuple:
     """Read what Workflow JSON states, without the ids made for each run."""
     saved = serialise_native_obb(detections)
     frame = {key: value for key, value in saved.items() if key != "predictions"}
@@ -642,7 +661,7 @@ def _saved_frame_and_rows(detections) -> tuple:
 @OUTER_ORIGINS
 @PARENT_KINDS
 def test_parent_crop_gives_the_frame_of_a_detector_on_that_crop(
-    origin, parent_kind
+    origin: Tuple[int, int], parent_kind: str
 ) -> None:
     # given
     outer, inner = _crops_at(origin)
@@ -712,7 +731,7 @@ def test_parent_crop_at_the_image_origin_gives_the_header_of_that_crop() -> None
 
 @OUTER_ORIGINS
 def test_box_of_a_crop_inside_a_crop_is_stated_as_detections_stitch_states_it(
-    origin,
+    origin: Tuple[int, int],
 ) -> None:
     # given: Detections Stitch v2 moves the same box into the outer crop
     outer, inner = _crops_at(origin)
@@ -743,7 +762,7 @@ def test_box_of_a_crop_inside_a_crop_is_stated_as_detections_stitch_states_it(
 @OUTER_ORIGINS
 @PARENT_KINDS
 def test_rolled_up_box_is_of_the_image_of_a_detector_on_the_parent_crop(
-    origin, parent_kind
+    origin: Tuple[int, int], parent_kind: str
 ) -> None:
     # given: a second detector that ran on the outer crop
     outer, inner = _crops_at(origin)
@@ -770,7 +789,9 @@ def test_rolled_up_box_is_of_the_image_of_a_detector_on_the_parent_crop(
 
 
 @OUTER_ORIGINS
-def test_rolled_up_box_of_a_crop_at_any_origin_survives_workflow_json(origin) -> None:
+def test_rolled_up_box_of_a_crop_at_any_origin_survives_workflow_json(
+    origin: Tuple[int, int],
+) -> None:
     # given
     outer, inner = _crops_at(origin)
     child = oriented(IN_INNER_CROP, image=inner)
@@ -800,12 +821,12 @@ def test_rolled_up_box_of_a_crop_at_any_origin_survives_workflow_json(origin) ->
 
 @pytest.mark.parametrize("parent_kind", ["oriented", "upright"])
 def test_grown_parent_prediction_of_the_whole_image_gives_the_header_of_before(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given: one crop of the image. The parent prediction was made on the
     # image itself and went through Detection Offset v2. The row of a grown
     # upright box names the detection it grew from, not the image.
-    def children():
+    def children() -> list:
         return [oriented(IN_LEFT, image=LEFT)]
 
     if parent_kind == "oriented":
@@ -870,10 +891,10 @@ def test_upright_parent_on_a_crop_that_covers_the_whole_image_is_read_as_on_the_
 
 @pytest.mark.parametrize("parent_kind", ["upright", "oriented"])
 def test_grown_parent_on_a_crop_at_the_image_origin_names_the_parent_of_any_other_crop(
-    parent_kind,
+    parent_kind: str,
 ) -> None:
     # given: the parent box on the outer crop went through Detection Offset v2
-    def saved_for(origin):
+    def saved_for(origin: Tuple[int, int]) -> dict:
         outer, inner = _crops_at(origin)
         if parent_kind == "upright":
             plain = carrier(upright([[32, 32, 128, 128]], image=outer))
@@ -909,7 +930,7 @@ def test_upright_parent_grown_by_offset_names_one_parent_in_both_representations
     plain = carrier(upright([[32, 32, 128, 128]], image=_outer_crop()))
     after_offset = grown(plain, offset=4)
 
-    def rolled_up(parent):
+    def rolled_up(parent: Any) -> Any:
         child = oriented(IN_INNER_CROP, image=_inner_crop())
         return _rolled_up([child], parent=parent)
 
@@ -1296,7 +1317,7 @@ def test_class_tables_of_the_children_are_combined() -> None:
     assert header_of(rolled_up)["class_heading"] == {"forklift": True, "crate": False}
 
 
-def _children_with_two_names_for_one_class_id():
+def _children_with_two_names_for_one_class_id() -> list:
     # Two boxes that do not overlap in the image, both with class id 0, as
     # Detections Classes Replacement gives every text label.
     truck = {**IN_LEFT, "class": "truck", "heading": False}
@@ -1903,7 +1924,7 @@ def _as_input_of_the_whole_image(payload: dict) -> dict:
     "position,expected", [((180.0, 130.0), True), ((80.0, 80.0), False)]
 )
 def test_replayed_box_of_a_crop_inside_a_crop_matches_a_detector_at_its_place_only(
-    position, expected
+    position: Tuple[float, float], expected: bool
 ) -> None:
     # given: the rolled-up box in image coordinates, saved as Workflow JSON,
     # and a second detector that finds a 20 x 10 px box at `position`
@@ -1936,7 +1957,9 @@ class _ModelsById(FixtureModelManager):
     def __init__(self, rows: dict) -> None:
         self._rows = rows
 
-    def run_oriented_object_detection(self, images: list, model_id: str, **_) -> list:
+    def run_oriented_object_detection(
+        self, images: list, model_id: str, **_: Any
+    ) -> list:
         self._answer = lambda width, height, index: [self._rows[model_id]]
         return super().run_oriented_object_detection(images)
 
@@ -2017,7 +2040,7 @@ def _nested_crops_workflow(extra_steps: tuple = (), extra_outputs: tuple = ()) -
     }
 
 
-def _run_nested_crops_workflow(outer_centre: tuple, **workflow_parts) -> dict:
+def _run_nested_crops_workflow(outer_centre: tuple, **workflow_parts: tuple) -> dict:
     """Run the workflow of finding R22 with the outer box around ``outer_centre``.
 
     The outer box is 200 x 200 px, so the outer crop starts 100 px left of and
@@ -2071,7 +2094,7 @@ OUTER_CROPS = pytest.mark.parametrize(
 
 @OUTER_CROPS
 def test_workflow_states_a_box_of_a_crop_at_any_origin_as_detections_stitch_states_it(
-    outer_centre, origin, size
+    outer_centre: Tuple[float, float], origin: Tuple[int, int], size: int
 ) -> None:
     # when
     result = _run_nested_crops_workflow(outer_centre)
@@ -2103,7 +2126,7 @@ def test_workflow_states_a_box_of_a_crop_at_any_origin_as_detections_stitch_stat
 
 @OUTER_CROPS
 def test_workflow_combines_a_box_of_a_crop_at_any_origin_with_a_detector_on_that_crop(
-    outer_centre, origin, size
+    outer_centre: Tuple[float, float], origin: Tuple[int, int], size: int
 ) -> None:
     # when: Detections Combine v1 joins the rolled-up box and the box of the
     # second detector
@@ -2145,7 +2168,10 @@ def _with_parent_coordinates(payload: dict) -> dict:
 @OUTER_CROPS
 @pytest.mark.parametrize("second", ["other_own", "stitched_own"])
 def test_replayed_box_of_a_crop_at_any_origin_matches_a_detector_on_that_crop(
-    outer_centre, origin, size, second
+    outer_centre: Tuple[float, float],
+    origin: Tuple[int, int],
+    size: int,
+    second: str,
 ) -> None:
     # given: the rolled-up box and the box of the second detector (or of
     # Detections Stitch v2), saved as Workflow JSON in their own coordinates
@@ -2178,7 +2204,10 @@ def test_replayed_box_of_a_crop_at_any_origin_matches_a_detector_on_that_crop(
     "second", ["$steps.other.predictions", "$steps.stitch.predictions"]
 )
 def test_workflow_matches_a_box_of_a_crop_at_any_origin_with_a_detector_on_that_crop(
-    outer_centre, origin, size, second
+    outer_centre: Tuple[float, float],
+    origin: Tuple[int, int],
+    size: int,
+    second: str,
 ) -> None:
     # given: Detections Consensus v1 behind Detections Filters that keep every
     # row, with the rolled-up box and the box of the second detector (or of

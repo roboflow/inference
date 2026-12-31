@@ -1,6 +1,7 @@
 """Detections Classes Replacement v2: upright input as v1, oriented boxes keep their front."""
 
 import sys
+from typing import Any, Optional
 
 import numpy as np
 import pytest
@@ -44,7 +45,7 @@ V1 = block_module("fusion.detections_classes_replacement.v1")
 V2 = block_module("fusion.detections_classes_replacement.v2")
 
 
-def _single_label(parent_id: str, scores: dict):
+def _single_label(parent_id: str, scores: dict) -> Any:
     """Build a single-label classification of one crop.
 
     Args:
@@ -77,7 +78,7 @@ def _single_label(parent_id: str, scores: dict):
     }
 
 
-def _multi_label(parent_id: str, scores: dict, predicted: list):
+def _multi_label(parent_id: str, scores: dict, predicted: list) -> Any:
     """Build a multi-label classification of one crop."""
     names = list(scores)
     if TENSOR:
@@ -103,7 +104,7 @@ def _multi_label(parent_id: str, scores: dict, predicted: list):
     }
 
 
-def _boxes():
+def _boxes() -> Any:
     return carrier(
         upright(
             [[10, 20, 110, 220], [150.5, 60.25, 399, 299], [0, 0, 30, 40]],
@@ -113,7 +114,12 @@ def _boxes():
     )
 
 
-def _run(detections, labels, fallback_class_name=None, fallback_class_id=None):
+def _run(
+    detections: Any,
+    labels: Optional[list],
+    fallback_class_name: Optional[str] = None,
+    fallback_class_id: Optional[int] = None,
+) -> Any:
     result = V2.DetectionsClassesReplacementBlockV2().run(
         object_detection_predictions=detections,
         classification_predictions=labels,
@@ -297,7 +303,9 @@ def test_class_known_without_a_front_cannot_name_a_box_with_one() -> None:
     [None, [], [None], [[]]],
     ids=["no batch", "empty batch", "no text", "empty list"],
 )
-def test_no_class_at_all_gives_an_empty_oriented_prediction(labels) -> None:
+def test_no_class_at_all_gives_an_empty_oriented_prediction(
+    labels: Optional[list],
+) -> None:
     # when
     result = _run(oriented(TILTED), labels)
 

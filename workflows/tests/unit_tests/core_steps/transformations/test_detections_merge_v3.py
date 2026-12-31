@@ -1,5 +1,7 @@
 """Detections Merge v3: upright input as v2, oriented boxes into one rotated box."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 from pydantic import ValidationError
@@ -58,7 +60,7 @@ FURTHER = box(
 CROSSING = box(200.0, 150.0, 120.0, 40.0, -30.0, confidence=0.7, detection_id="x")
 
 
-def _run(predictions, **arguments):
+def _run(predictions: Any, **arguments: Any) -> Any:
     result = V3.DetectionsMergeBlockV3().run(predictions=predictions, **arguments)
     return checked(result["predictions"])
 

@@ -337,7 +337,7 @@ def _merge_keypoint_detections(
 
 
 def merge_crop_predictions(
-    parent_prediction,
+    parent_prediction: sv.Detections,
     child_predictions: List,
     confidence_strategy: str = "max",
     overlap_threshold: float = 0.0,
@@ -1108,7 +1108,7 @@ def _find_overlapping_bbox_groups(
 
 
 def roll_up_oriented_predictions(
-    parent_prediction,
+    parent_prediction: sv.Detections,
     child_predictions: List,
     confidence_strategy: str = "max",
     overlap_threshold: float = 0.0,

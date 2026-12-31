@@ -284,7 +284,9 @@ class DetectionsListRollUpBlockV2(WorkflowBlock):
         return {"rolled_up_detections": detections, "crop_zones": zones}
 
 
-def _native_box_metadata(prediction) -> List[dict]:
+def _native_box_metadata(
+    prediction: Union[Detections, InstanceDetections],
+) -> List[dict]:
     """Per-detection metadata list for a tensor-native bbox prediction, always
     of length equal to the number of detections (``{}`` where absent)."""
     number_of_detections = int(prediction.xyxy.shape[0])
@@ -446,7 +448,9 @@ def _merge_keypoint_detections(
 
 
 def merge_crop_predictions(
-    parent_prediction,
+    parent_prediction: Union[
+        Detections, InstanceDetections, Tuple[KeyPoints, Optional[Detections]]
+    ],
     child_predictions: List,
     confidence_strategy: str = "max",
     overlap_threshold: float = 0.0,
@@ -1368,7 +1372,9 @@ def _find_overlapping_bbox_groups(
 
 
 def roll_up_oriented_predictions(
-    parent_prediction,
+    parent_prediction: Union[
+        Detections, InstanceDetections, Tuple[KeyPoints, Optional[Detections]]
+    ],
     child_predictions: List,
     confidence_strategy: str = "max",
     overlap_threshold: float = 0.0,
@@ -1604,7 +1610,9 @@ _PARENT_FRAME_KEYS = (
 )
 
 
-def _frame_of_parent_on_crop(parent_prediction) -> Optional[dict]:
+def _frame_of_parent_on_crop(
+    parent_prediction: Union[Detections, InstanceDetections],
+) -> Optional[dict]:
     """Read the image frame of the parent prediction when its image is a crop.
 
     The parent boxes, and so the boxes Roll-Up moves into them, are stated in

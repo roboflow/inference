@@ -14,7 +14,7 @@ import math
 import sys
 import uuid
 from contextlib import ExitStack, contextmanager
-from typing import Any, Iterator, List, Optional
+from typing import Any, Callable, Iterator, List, Optional, Union
 from unittest import mock
 
 import numpy as np
@@ -69,7 +69,7 @@ def box(
     }
 
 
-def quadrilateral(corners: list, **overrides) -> dict:
+def quadrilateral(corners: list, **overrides: Union[float, str, bool]) -> dict:
     """Build one row whose footprint is a general quadrilateral (after a warp)."""
     row = box(0, 0, 1, 1, 0, **overrides)
     del row["obb"]
@@ -141,7 +141,7 @@ def downscaled_reference_image() -> WorkflowImageData:
     )
 
 
-def source_mapping(detections) -> dict:
+def source_mapping(detections: Any) -> dict:
     """Read the serialized fields that map a prediction to its source image."""
     serialized = serialise_native_obb(detections)
     return {
@@ -166,7 +166,7 @@ def oriented(
     *rows: dict,
     image: Optional[WorkflowImageData] = None,
     class_heading: Optional[dict] = None,
-):
+) -> Any:
     """Build the carrier the Oriented Object Detection Model block emits.
 
     Args:
@@ -230,7 +230,7 @@ def upright(
     return attach_parents_coordinates_to_sv_detections(detections, image)
 
 
-def carrier(detections: sv.Detections):
+def carrier(detections: sv.Detections) -> Any:
     """Hand ordinary detections over in the representation of the process."""
     if not TENSOR:
         return detections
@@ -241,7 +241,7 @@ def carrier(detections: sv.Detections):
     return sv_detections_to_native(detections)
 
 
-def block_module(path: str):
+def block_module(path: str) -> Any:
     """Import a block file, or its tensor sibling in tensor mode.
 
     Args:
@@ -251,7 +251,7 @@ def block_module(path: str):
     return importlib.import_module(name)
 
 
-def grown(prediction, offset: int = 2):
+def grown(prediction: Any, offset: int = 2) -> Any:
     """Grow every box by ``offset`` px with Detection Offset v2.
 
     Each row of the result is a new detection that names the detection it
@@ -267,7 +267,7 @@ def grown(prediction, offset: int = 2):
     return result["predictions"]
 
 
-def checked(output):
+def checked(output: Any) -> Any:
     """Check the carrier rules of an output that is an oriented prediction.
 
     The tests pass every output of a new block version through here, so each
@@ -279,12 +279,12 @@ def checked(output):
     return output
 
 
-def serialized_rows(detections) -> List[dict]:
+def serialized_rows(detections: Any) -> List[dict]:
     """Serialize oriented detections and return their rows."""
     return serialise_native_obb(detections)["predictions"]
 
 
-def serialized_boxes(detections) -> np.ndarray:
+def serialized_boxes(detections: Any) -> np.ndarray:
     """Read ``[cx, cy, width, height, degrees]`` of every serialized row."""
     rows = np.asarray(
         [row["obb"] for row in serialized_rows(detections)], dtype=float
@@ -293,33 +293,33 @@ def serialized_boxes(detections) -> np.ndarray:
     return rows
 
 
-def header_of(detections) -> dict:
+def header_of(detections: Any) -> dict:
     if isinstance(detections, sv.Detections):
         return detections.metadata
     return detections.image_metadata
 
 
-def stored(detections, key: str) -> list:
+def stored(detections: Any, key: str) -> list:
     """Read one per-row value of either carrier as it is stored."""
     if isinstance(detections, sv.Detections):
         return [value for value in detections.data[key]]
     return [entry[key] for entry in detections.bboxes_metadata]
 
 
-def numbers(values) -> list:
+def numbers(values: Any) -> list:
     """Read ``xyxy``, ``confidence`` or ``class_id`` of either carrier as a list."""
     if hasattr(values, "detach"):
         values = values.detach().cpu().numpy()
     return np.asarray(values).tolist()
 
 
-def input_kinds(manifest, field: str) -> List[str]:
+def input_kinds(manifest: type, field: str) -> List[str]:
     """Read the kind names a manifest accepts for one input, in declared order."""
     schema = manifest.model_json_schema()["properties"][field]
     return [kind["name"] for kind in schema["kind"]]
 
 
-def output_kinds(manifest, output: str) -> List[str]:
+def output_kinds(manifest: type, output: str) -> List[str]:
     """Read the kind names a manifest declares for one output, in declared order."""
     (definition,) = [o for o in manifest.describe_outputs() if o.name == output]
     return [kind.name for kind in definition.kind]
@@ -416,13 +416,13 @@ class FixtureModelManager:
     its position in the batch and returns the response rows for it.
     """
 
-    def __init__(self, answer) -> None:
+    def __init__(self, answer: Callable[[int, int, int], List[dict]]) -> None:
         self._answer = answer
 
-    def add_model(self, **_) -> None:
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, images: list, **_) -> list:
+    def run_oriented_object_detection(self, images: list, **_: Any) -> list:
         responses = []
         for index, image in enumerate(images):
             height, width = image["value"].shape[:2]

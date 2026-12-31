@@ -10,6 +10,7 @@ outputs. The test runs in the data representation of the process. With
 
 import math
 from copy import deepcopy
+from typing import Any, Callable, List
 
 import numpy as np
 import pytest
@@ -56,13 +57,13 @@ class FixtureModelManager:
     response rows for it.
     """
 
-    def __init__(self, answer) -> None:
+    def __init__(self, answer: Callable[[int], List[dict]]) -> None:
         self._answer = answer
 
-    def add_model(self, **_) -> None:
+    def add_model(self, **_: Any) -> None:
         pass
 
-    def run_oriented_object_detection(self, images: list, **_) -> list:
+    def run_oriented_object_detection(self, images: list, **_: Any) -> list:
         responses = []
         for index, image in enumerate(images):
             height, width = image["value"].shape[:2]
@@ -197,7 +198,7 @@ def _definition() -> dict:
     }
 
 
-def _run(answer, image) -> dict:
+def _run(answer: Callable[[int], List[dict]], image: Any) -> dict:
     if not ENABLE_TENSOR_DATA_REPRESENTATION and not isinstance(image, np.ndarray):
         pytest.skip("a tensor image input needs ENABLE_TENSOR_DATA_REPRESENTATION")
     engine = ExecutionEngine.init(
@@ -220,7 +221,7 @@ def _run(answer, image) -> dict:
 
 
 def test_oriented_detections_flow_through_the_new_block_versions(
-    image_as_workflow_input,
+    image_as_workflow_input: Callable[[np.ndarray], Any],
 ) -> None:
     # given
     image = image_as_workflow_input(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))
@@ -269,7 +270,7 @@ def test_oriented_detections_flow_through_the_new_block_versions(
 
 
 def test_workflow_without_any_detection_gives_empty_oriented_outputs(
-    image_as_workflow_input,
+    image_as_workflow_input: Callable[[np.ndarray], Any],
 ) -> None:
     # given
     image = image_as_workflow_input(np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8))

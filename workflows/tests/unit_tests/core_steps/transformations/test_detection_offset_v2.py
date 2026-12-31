@@ -1,6 +1,7 @@
 """Detection Offset v2: upright input as v1, oriented boxes grown along their axes."""
 
 import json
+from typing import Any, List
 
 import numpy as np
 import pytest
@@ -51,7 +52,12 @@ V2 = block_module("transformations.detection_offset.v2")
 COMBINE_V1 = block_module("transformations.detections_combine.v1")
 
 
-def _run(predictions, offset_width=20, offset_height=10, units="Pixels"):
+def _run(
+    predictions: Any,
+    offset_width: int = 20,
+    offset_height: int = 10,
+    units: str = "Pixels",
+) -> Any:
     (result,) = V2.DetectionOffsetBlockV2().run(
         predictions=[predictions],
         offset_width=offset_width,
@@ -61,7 +67,7 @@ def _run(predictions, offset_width=20, offset_height=10, units="Pixels"):
     return checked(result["predictions"])
 
 
-def _boxes():
+def _boxes() -> Any:
     # One box inside the image, one with fractional coordinates touching the
     # right and bottom borders, one in the top-left corner (clamped by v1).
     return upright(
@@ -71,7 +77,7 @@ def _boxes():
     )
 
 
-def _masked_boxes():
+def _masked_boxes() -> Any:
     mask = np.zeros((2, HEIGHT, WIDTH), dtype=bool)
     mask[0, 30:60, 20:90] = True
     mask[1, 100:250, 200:380] = True
@@ -381,7 +387,7 @@ ONE_AND_TWO_DETECTIONS = pytest.mark.parametrize(
 )
 
 
-def _frame_and_sources(detections) -> tuple:
+def _frame_and_sources(detections: Any) -> tuple:
     """Read the parent of the image frame and the source detection of every row."""
     as_numpy = native_obb_to_sv(detections)
     sources = as_numpy.data.get(SOURCE_DETECTION_ID_KEY, [None] * len(as_numpy))
@@ -401,7 +407,7 @@ def _parent_ids(payload: dict) -> list:
 
 @ONE_AND_TWO_DETECTIONS
 def test_grown_boxes_keep_their_image_and_their_sources_through_workflow_json(
-    rows,
+    rows: List[dict],
 ) -> None:
     # given
     source_ids = [row["detection_id"] for row in rows]
@@ -430,7 +436,7 @@ def test_grown_boxes_keep_their_image_and_their_sources_through_workflow_json(
 @ONE_AND_TWO_DETECTIONS
 @pytest.mark.parametrize("grown_first", [True, False])
 def test_detections_combine_v1_joins_grown_boxes_and_their_workflow_json_alike(
-    rows, grown_first
+    rows: List[dict], grown_first: bool
 ) -> None:
     # given: the grown boxes as the block returns them and as read from their
     # Workflow JSON, and another prediction of the same image
@@ -502,7 +508,9 @@ def _offset_and_combine_definition(prediction_one: str) -> dict:
 
 
 @ONE_AND_TWO_DETECTIONS
-def test_workflow_gives_the_same_for_grown_boxes_and_their_workflow_json(rows) -> None:
+def test_workflow_gives_the_same_for_grown_boxes_and_their_workflow_json(
+    rows: List[dict],
+) -> None:
     # given: two predictions of the image named "image"
     source_ids = [row["detection_id"] for row in rows]
     prediction = response([dict(row, parent_id="image") for row in rows])
@@ -578,7 +586,7 @@ EMPTY_FIRST_AND_LAST = pytest.mark.parametrize(
 @EMPTY_PREDICTIONS
 @EMPTY_FIRST_AND_LAST
 def test_detections_combine_v1_keeps_the_image_of_grown_boxes_next_to_a_prediction_without_rows(
-    rows, empty, empty_first
+    rows: List[dict], empty: str, empty_first: bool
 ) -> None:
     # given
     source_ids = [row["detection_id"] for row in rows]
@@ -623,7 +631,7 @@ def test_detections_combine_v1_keeps_the_image_of_grown_boxes_next_to_a_predicti
 @EMPTY_PREDICTIONS
 @EMPTY_FIRST_AND_LAST
 def test_detections_combine_v1_joins_two_predictions_without_rows(
-    empty, empty_first
+    empty: str, empty_first: bool
 ) -> None:
     # given: Detection Offset v2 got no box to grow
     result = _run(oriented())
@@ -647,7 +655,7 @@ def test_detections_combine_v1_joins_two_predictions_without_rows(
 
 @EMPTY_FIRST_AND_LAST
 def test_detections_combine_v1_still_refuses_grown_boxes_next_to_another_image(
-    empty_first,
+    empty_first: bool,
 ) -> None:
     # given: a prediction without rows that names another image: a 200 x 200 px
     # crop at (100, 50)
@@ -723,7 +731,7 @@ KEEP_ALL = [
 @ONE_AND_TWO_DETECTIONS
 @EMPTY_FIRST_AND_LAST
 def test_workflow_keeps_the_image_of_grown_boxes_combined_with_an_input_without_rows(
-    rows, empty_first
+    rows: List[dict], empty_first: bool
 ) -> None:
     # given: input `a` holds the detections of the image named "image", input
     # `b` holds no detection. Detection Offset v2 grows `a`, and Detections
