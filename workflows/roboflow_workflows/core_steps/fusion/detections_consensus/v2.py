@@ -932,11 +932,21 @@ def verify_image_frame_of_ordinary_sources(
     # A block that moves pixels (Perspective Correction, Image Preprocessing)
     # writes a transform to the oriented header, and the image size and the
     # root fields of that header then describe the new canvas. Ordinary
-    # detections keep the values of the source image there, so only the parent
-    # fields, which no block rewrites, are compared with such a header.
-    keys = [PARENT_COORDINATES_KEY, PARENT_DIMENSIONS_KEY]
+    # detections keep the values of the source image there, so these fields
+    # are not compared with such a header.
+    # The parent size is not compared with such a header either. The output
+    # image of these blocks keeps the parent of the source image, and the size
+    # of that parent is filled in on first read: it is the size of the source
+    # image when a step read the lineage of the source image before the output
+    # image was made, and the size of the new canvas otherwise. Which of the
+    # two happens depends on the order the steps run in, so one valid workflow
+    # would pass in one run and fail in another.
+    # The parent offset is stated explicitly and no block rewrites it, so it
+    # is always compared.
+    keys = [PARENT_COORDINATES_KEY]
     if PERSPECTIVE_TRANSFORM_KEY not in header:
         keys += [
+            PARENT_DIMENSIONS_KEY,
             IMAGE_DIMENSIONS_KEY,
             ROOT_PARENT_COORDINATES_KEY,
             ROOT_PARENT_DIMENSIONS_KEY,

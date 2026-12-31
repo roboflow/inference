@@ -3,11 +3,12 @@
 Every test runs with the NumPy and with the tensor data representation: the
 block module and the fixtures follow ``ENABLE_TENSOR_DATA_REPRESENTATION``.
 
-* T2: ordinary (upright) input gives exactly the output of v1.
-* T3: oriented input, with expected values computed by hand for one 120x40 box
+* The manifest (type, kinds, outputs) and the registration.
+* Ordinary (upright) input gives exactly the output of v1.
+* Oriented input, with expected values computed by hand for one 120x40 box
   turned by 30 degrees, and for empty predictions.
-* T4: the block compiles and runs in a workflow through the Execution Engine.
-* T5: the manifest (type, kinds, outputs) and the registration.
+* Oriented and ordinary sources together.
+* The block compiles and runs in a workflow through the Execution Engine.
 
 Hand-computed geometry used below. The box: centre (200, 150), 120 wide,
 40 high, turned by 30 degrees (cos = 0.8660254, sin = 0.5).
@@ -34,8 +35,8 @@ import importlib
 import math
 import random
 from copy import deepcopy
-from datetime import datetime
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
@@ -83,9 +84,10 @@ from roboflow_workflows.execution_engine.entities.base import (
 from roboflow_workflows.execution_engine.introspection.blocks_loader import (
     describe_available_blocks,
 )
+
 from tests.unit_tests.core_steps._oriented_invariants import assert_native_invariants
 
-TENSOR =ENABLE_TENSOR_DATA_REPRESENTATION
+TENSOR = ENABLE_TENSOR_DATA_REPRESENTATION
 _SUFFIX = "_tensor" if TENSOR else ""
 v1 = importlib.import_module(
     f"roboflow_workflows.core_steps.fusion.detections_consensus.v1{_SUFFIX}"
@@ -157,9 +159,7 @@ def _response(
     }
 
 
-def _oriented(
-    *rows: tuple, class_heading: Optional[dict] = None, **extras: Any
-) -> Any:
+def _oriented(*rows: tuple, class_heading: Optional[dict] = None, **extras: Any) -> Any:
     """Build what the Oriented Object Detection Model block emits for the rows."""
     detections = attach_parents_coordinates_to_sv_detections(
         native_obb_from_inference(_response(rows, class_heading, **extras)), _image()
@@ -287,7 +287,7 @@ def _header(detections: Any) -> dict:
 
 
 # --------------------------------------------------------------------------
-# T5: manifest and registration
+# Manifest and registration
 # --------------------------------------------------------------------------
 
 
@@ -411,7 +411,7 @@ def test_describe_available_blocks_lists_both_versions() -> None:
 
 
 # --------------------------------------------------------------------------
-# T2: ordinary input gives exactly the output of v1
+# Ordinary input gives exactly the output of v1
 # --------------------------------------------------------------------------
 
 
@@ -672,7 +672,7 @@ def test_v2_matches_v1_for_upright_input_in_random_scenarios() -> None:
 
 
 # --------------------------------------------------------------------------
-# T3: oriented input
+# Oriented input
 # --------------------------------------------------------------------------
 
 
@@ -922,9 +922,9 @@ def test_confidence_aggregation_over_oriented_members(
 def test_class_agnostic_voting_keeps_the_best_box_of_the_selected_class(
     confidence_mode: str, expected_id: str, expected_confidence: float
 ) -> None:
-    # Ported from PR #3693. The class is selected as in v1: by majority
-    # ("average"), or the class of the most / least confident detection. The
-    # returned box is the most confident oriented detection of that class.
+    # The class is selected as in v1: by majority ("average"), or the class of
+    # the most / least confident detection. The returned box is the most
+    # confident oriented detection of that class.
     first = _oriented(
         (200.0, 150.0, 120.0, 40.0, 30.0, 0.9, 0, True, "first", "other"),
         class_heading={"other": True},
@@ -1319,7 +1319,7 @@ def test_result_bounds_follow_the_corners_of_the_selected_detection(
 
 
 # --------------------------------------------------------------------------
-# T3: oriented and ordinary sources together
+# Oriented and ordinary sources together
 # --------------------------------------------------------------------------
 
 # The upright bounds of the tilted box, as an ordinary detection: an overlap of
@@ -1429,10 +1429,14 @@ def test_mixed_groups_keep_only_those_with_an_oriented_member() -> None:
 
 
 def test_dropped_group_leaves_its_members_available() -> None:
-    # Overlaps: a-0 with b-0 0.739, b-0 with the oriented box 0.667, a-0 with
-    # the oriented box 0.538. With a threshold of 0.6, a-0 matches only b-0:
-    # a group without an oriented member, dropped. b-0 then matches both.
-    oriented = (100.0, 100.0, 100.0, 40.0, 0.0, 0.6, 0, True, "obb-0", "forklift")
+    # Three boxes of 100 x 40 px in one row, each 15 px to the right of the
+    # one before: a-0 spans x 35 to 135, b-0 50 to 150, the oriented box 65 to
+    # 165. Overlaps: a-0 with b-0 85 / 115 = 0.739, b-0 with the oriented box
+    # 0.739, a-0 with the oriented box 70 / 130 = 0.538. With a threshold of
+    # 0.6, the group of a-0 holds a-0 and b-0 only: no oriented member, so it
+    # is dropped. Its members stay available: the group of b-0 then holds all
+    # three detections.
+    oriented = (115.0, 100.0, 100.0, 40.0, 0.0, 0.6, 0, True, "obb-0", "forklift")
     sources = [
         _upright((35, 80, 135, 120, 0.9, 0, "a-0", "forklift")),
         _upright((50, 80, 150, 120, 0.8, 0, "b-0", "forklift")),
@@ -1800,6 +1804,33 @@ def test_mixed_sources_on_a_warped_image_with_different_parent_offsets() -> None
         _run(v2, [_oriented_on(warped, TILTED), moved])
 
 
+@pytest.mark.parametrize("oriented_first", [True, False])
+def test_mixed_sources_on_a_warped_image_with_different_parent_sizes(
+    oriented_first: bool,
+) -> None:
+    # The parent size of a warped image is the size of the source image or the
+    # size of the new canvas, depending on which step read the image lineage
+    # first. So with a transform in the oriented header, a different parent
+    # size does not mean a different frame.
+    warped = WorkflowImageData.copy_and_replace(
+        _image(),
+        numpy_image=np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8),
+        perspective_transform=(-1.0, 0.0, WIDTH, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+    )
+    oriented = _oriented_on(warped, TILTED)
+    assert _header(oriented)[PARENT_DIMENSIONS_KEY] == [HEIGHT, WIDTH]
+    ordinary = _with_frame(
+        _ordinary_on(warped, BOUNDS_ROW),
+        **{PARENT_DIMENSIONS_KEY: [2 * HEIGHT, 2 * WIDTH]},
+    )
+    sources = [oriented, ordinary] if oriented_first else [ordinary, oriented]
+
+    [row] = _rows(_run(v2, sources)["predictions"])
+
+    assert row["detection_id"] == "forklift-a"
+    assert row["confidence"] == pytest.approx(0.925)
+
+
 def test_mixed_sources_with_different_parent_ids_raise_as_in_v1() -> None:
     other = _upright(BOUNDS_ROW)
     if TENSOR:
@@ -1814,7 +1845,7 @@ def test_mixed_sources_with_different_parent_ids_raise_as_in_v1() -> None:
 
 
 # --------------------------------------------------------------------------
-# T4: inside a workflow, through the Execution Engine
+# Inside a workflow, through the Execution Engine
 # --------------------------------------------------------------------------
 
 
@@ -2022,9 +2053,7 @@ def test_workflow_crop_of_a_consensus_detection_follows_its_corners(
     assert crop.get_height_and_width() == (94, 124)
 
 
-def _consensus_on_inputs(
-    version: str, kinds: Dict[str, str], **settings: Any
-) -> dict:
+def _consensus_on_inputs(version: str, kinds: Dict[str, str], **settings: Any) -> dict:
     return {
         "version": "1.0",
         "inputs": [
@@ -2360,8 +2389,192 @@ def test_workflow_with_ordinary_inputs_gives_the_result_of_v1() -> None:
     assert results[1] == results[0]
 
 
+# One image, two branches that end on the same warped canvas of 200 x 150 px:
+# an oriented model runs on the warped image, and an ordinary model runs on the
+# source image and has its detections warped by the same polygon.
+WARPED_HEIGHT, WARPED_WIDTH = HEIGHT // 2, WIDTH // 2
+# On the source image. On the canvas it covers about 80 to 120 px along x and
+# 65 to 85 px along y: the footprint of `ON_CANVAS`.
+ON_SOURCE = (160, 130, 240, 170, 0.9, 0, "source-0", "forklift")
+ON_CANVAS = (100.0, 75.0, 40.0, 20.0, 0.0, 0.8, 0, True, "canvas-0", "forklift")
+
+
+class _SameCanvasModels:
+    """Stands in for the model manager: one ordinary and one oriented model."""
+
+    def add_model(self, **_: Any) -> None:
+        pass
+
+    def get_class_names(self, *_: Any) -> List[str]:
+        return ["forklift"]
+
+    def run_object_detection(
+        self, images: List[Dict[str, Any]], **_: Any
+    ) -> List[dict]:
+        x_min, y_min, x_max, y_max, confidence, class_id, detection_id, name = ON_SOURCE
+        prediction = {
+            "x": (x_min + x_max) / 2,
+            "y": (y_min + y_max) / 2,
+            "width": x_max - x_min,
+            "height": y_max - y_min,
+            "confidence": confidence,
+            "class_id": class_id,
+            "class": name,
+            "detection_id": detection_id,
+        }
+        return [
+            {
+                "image": {"width": WIDTH, "height": HEIGHT},
+                "predictions": [dict(prediction)],
+            }
+            for _ in images
+        ]
+
+    def run_tensor_native_inference(self, images: List[Any], **_: Any) -> List[Any]:
+        # What a model returns: boxes, classes and confidences, no metadata.
+        return [
+            replace(_upright(ON_SOURCE), image_metadata=None, bboxes_metadata=None)
+            for _ in images
+        ]
+
+    def run_oriented_object_detection(
+        self, images: List[Dict[str, Any]], **_: Any
+    ) -> List[dict]:
+        response = _response([ON_CANVAS])
+        response["image"] = {"width": WARPED_WIDTH, "height": WARPED_HEIGHT}
+        return [deepcopy(response) for _ in images]
+
+
+def _same_canvas_workflow(lineage_read_before_warp: bool) -> dict:
+    """Both branches plus a gate that fixes which of them runs first.
+
+    The gate makes one step wait for the predictions of another one, so the
+    order does not depend on timing or on the hash seed of the process:
+
+    * ``lineage_read_before_warp``: the warp waits for the ordinary model,
+      which reads the lineage of the source image;
+    * otherwise the ordinary model waits for the oriented model, which runs on
+      the warped image.
+    """
+    waits_for, gated = "oriented", "ordinary"
+    if lineage_read_before_warp:
+        waits_for, gated = "ordinary", "warp"
+    canvas = {
+        "images": "$inputs.image",
+        "perspective_polygons": [[0, 0], [WIDTH, 0], [WIDTH, HEIGHT], [0, HEIGHT]],
+        "transformed_rect_width": WARPED_WIDTH,
+        "transformed_rect_height": WARPED_HEIGHT,
+    }
+    return {
+        "version": "1.0",
+        "inputs": [{"type": "WorkflowImage", "name": "image"}],
+        "steps": [
+            {
+                "type": "roboflow_core/perspective_correction@v2",
+                "name": "warp",
+                "warp_image": True,
+                **canvas,
+            },
+            {
+                "type": "roboflow_core/roboflow_oriented_object_detection_model@v1",
+                "name": "oriented",
+                "images": "$steps.warp.warped_image",
+                "model_id": "oriented/1",
+            },
+            {
+                "type": "roboflow_core/roboflow_object_detection_model@v1",
+                "name": "ordinary",
+                "images": "$inputs.image",
+                "model_id": "ordinary/1",
+            },
+            {
+                "type": "roboflow_core/perspective_correction@v2",
+                "name": "correct",
+                "predictions": "$steps.ordinary.predictions",
+                "warp_image": False,
+                **canvas,
+            },
+            {
+                "type": "roboflow_core/continue_if@v1",
+                "name": "gate",
+                "condition_statement": {
+                    "type": "StatementGroup",
+                    "statements": [
+                        {
+                            "type": "UnaryStatement",
+                            "operand": {
+                                "type": "DynamicOperand",
+                                "operand_name": "predictions",
+                            },
+                            "operator": {"type": "Exists"},
+                        }
+                    ],
+                },
+                "evaluation_parameters": {
+                    "predictions": f"$steps.{waits_for}.predictions"
+                },
+                "next_steps": [f"$steps.{gated}"],
+            },
+            {
+                "type": "roboflow_core/detections_consensus@v2",
+                "name": "consensus",
+                "predictions_batches": [
+                    "$steps.oriented.predictions",
+                    "$steps.correct.corrected_coordinates",
+                ],
+                "required_votes": 2,
+            },
+        ],
+        "outputs": _json_outputs()
+        + [
+            {
+                "type": "JsonField",
+                "name": "oriented",
+                "selector": "$steps.oriented.predictions",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("lineage_read_before_warp", [True, False])
+def test_workflow_with_both_branches_on_one_warped_canvas(
+    lineage_read_before_warp: bool,
+) -> None:
+    result = _run_workflow(
+        _same_canvas_workflow(lineage_read_before_warp),
+        {"image": np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)},
+        init_parameters={
+            "workflows_core.model_manager": _SameCanvasModels(),
+            "workflows_core.api_key": None,
+            "workflows_core.step_execution_mode": StepExecutionMode.LOCAL,
+        },
+        serialize_results=False,
+    )
+
+    # The two orders give the oriented prediction two different parent sizes:
+    # the parent size of the warped image is filled in on first read. This
+    # shows that the two cases of this test are the two orders. The ordinary
+    # prediction states the size of the source image in both.
+    expected_parent_size = [WARPED_HEIGHT, WARPED_WIDTH]
+    if lineage_read_before_warp:
+        expected_parent_size = [HEIGHT, WIDTH]
+    assert _header(result["oriented"])[PARENT_DIMENSIONS_KEY] == expected_parent_size
+    assert result["object_present"] is True
+    assert result["presence_confidence"] == {"forklift": pytest.approx(0.85)}
+    header = _header(result["predictions"])
+    assert header[IMAGE_DIMENSIONS_KEY] == [WARPED_HEIGHT, WARPED_WIDTH]
+    assert header[PARENT_ID_KEY] == "image"
+    assert "perspective_transform" in header
+    [row] = _rows(result["predictions"])
+    assert row["detection_id"] == "canvas-0"
+    assert row["confidence"] == pytest.approx(0.85)
+    assert row["corners"] == pytest.approx(
+        np.array([[80, 65], [120, 65], [120, 85], [80, 85]])
+    )
+
+
 # --------------------------------------------------------------------------
-# Ported from the tests of PR #3693 (the block this version replaces)
+# Oriented inputs in a workflow: combined sources, fronts, thresholds, sizes
 # --------------------------------------------------------------------------
 
 _TWO_ORIENTED_INPUTS = {
@@ -2453,6 +2666,49 @@ def test_workflow_with_an_empty_and_a_non_empty_oriented_input_combined(
     [row] = _rows(raw["predictions"])
     assert row["corners"] == pytest.approx(np.array(TILTED_CORNERS), abs=1e-4)
     assert row["xyxy"] == pytest.approx(TILTED_BOUNDS, abs=1e-3)
+
+
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_workflow_takes_the_image_frame_from_the_oriented_input_with_detections(
+    empty_first: bool,
+) -> None:
+    # The two inputs are compatible and state different things. An input
+    # without detections states no parent and no root: these fields come with
+    # the detections. The other input states them, so they show which of the
+    # two inputs gave the result its image frame.
+    stated_frame = {
+        PARENT_ID_KEY: "image",
+        PARENT_COORDINATES_KEY: [0, 0],
+        PARENT_DIMENSIONS_KEY: [HEIGHT, WIDTH],
+        ROOT_PARENT_ID_KEY: "image",
+        ROOT_PARENT_COORDINATES_KEY: [0, 0],
+        ROOT_PARENT_DIMENSIONS_KEY: [HEIGHT, WIDTH],
+    }
+    empty, tilted = _oriented_payload(), _oriented_payload_at(0, TILTED)
+    first, second = (empty, tilted) if empty_first else (tilted, empty)
+    workflow = _consensus_on_inputs("v2", _TWO_ORIENTED_INPUTS, required_votes=1)
+    inputs = {"first": [first], "second": [second]}
+
+    result = _run_workflow(workflow, deepcopy(inputs))
+    raw = _run_workflow(workflow, deepcopy(inputs), serialize_results=False)
+
+    header = _header(raw["predictions"])
+    assert {key: header.get(key) for key in stated_frame} == stated_frame
+    assert header[IMAGE_DIMENSIONS_KEY] == [HEIGHT, WIDTH]
+    assert header["class_heading"] == CLASS_HEADING
+    [row] = _rows(raw["predictions"])
+    assert row["detection_id"] == "forklift-a"
+    assert row["class_name"] == "forklift"
+    assert row["heading"] is True
+    assert row["confidence"] == pytest.approx(0.9)
+    assert row["corners"] == pytest.approx(np.array(TILTED_CORNERS), abs=1e-4)
+    assert row["xyxy"] == pytest.approx(TILTED_BOUNDS, abs=1e-3)
+    assert result["object_present"] is True
+    assert result["predictions"]["image"] == {"height": HEIGHT, "width": WIDTH}
+    [prediction] = result["predictions"]["predictions"]
+    assert prediction["detection_id"] == "forklift-a"
+    assert prediction["parent_id"] == "image"
+    assert prediction["obb"] == pytest.approx([200, 150, 120, 40, math.radians(30)])
 
 
 def _thin(
