@@ -35,9 +35,10 @@ def open_progress_log(output_directory: str) -> Tuple[TextIO, Set[str]]:
     os.makedirs(output_directory, exist_ok=True)
     log_path = get_progress_log_path(output_directory=output_directory)
     if not os.path.exists(log_path):
-        file_descriptor = open(log_path, "w+")
+        mode = "w+"
     else:
-        file_descriptor = open(log_path, "r+")
+        mode = "r+"
+    file_descriptor = open(log_path, mode, encoding="utf-8", errors="surrogateescape")
     all_processed_files = set(line.strip() for line in file_descriptor.readlines())
     return file_descriptor, all_processed_files
 

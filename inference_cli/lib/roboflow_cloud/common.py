@@ -90,5 +90,5 @@ def prepare_status_type_emoji(status_type: str) -> str:
 
 
 def read_jsonl_file(path: str) -> List[dict]:
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         return [json.loads(line) for line in f.readlines() if line.strip()]
