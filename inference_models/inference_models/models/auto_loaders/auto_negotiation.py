@@ -1264,8 +1264,29 @@ def coreml_package_matches_runtime_environment(
     return True, None
 
 
+def executorch_package_matches_runtime_environment(
+    model_package: ModelPackageMetadata,
+    runtime_x_ray: RuntimeXRayResult,
+    device: Optional[torch.device] = None,
+    onnx_execution_providers: Optional[List[Union[str, tuple]]] = None,
+    trt_engine_host_code_allowed: bool = True,
+    verbose: bool = False,
+) -> Tuple[bool, Optional[str]]:
+    verbose_info(
+        message=f"Model package with id '{model_package.package_id}' filtered out as ExecuTorch packages are not "
+        f"selected automatically.",
+        verbose_requested=verbose,
+    )
+    return (
+        False,
+        "ExecuTorch packages are not selected automatically, as package metadata does not say which hardware "
+        "their program was exported for - choose one with `model_package_id`",
+    )
+
+
 MODEL_TO_RUNTIME_COMPATIBILITY_MATCHERS = {
     BackendType.COREML: coreml_package_matches_runtime_environment,
+    BackendType.EXECUTORCH: executorch_package_matches_runtime_environment,
     BackendType.HF: hf_transformers_package_matches_runtime_environment,
     BackendType.TRT: trt_package_matches_runtime_environment,
     BackendType.ONNX: onnx_package_matches_runtime_environment,

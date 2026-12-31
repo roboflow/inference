@@ -1884,7 +1884,8 @@ class AutoModel:
             _validate_remote_model_id(model_id=model_id_or_path)
         model_path_exists = os.path.exists(model_id_or_path)
         if backend is None and disabled_backends and not model_path_exists:
-            excluded_backends = set(disabled_backends)
+            # Negotiation never picks ExecuTorch. Listing it would change the cache key of existing loads.
+            excluded_backends = {BackendType.EXECUTORCH.value, *disabled_backends}
             backend = sorted(
                 backend_type.value
                 for backend_type in BackendType

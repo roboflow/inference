@@ -57,3 +57,19 @@ jobs:
         run: |
           source .venv/bin/activate
           python -m pytest -n auto -m "not gpu_only" tests/unit_tests
+      - name: 📦 Install dependencies (ExecuTorch)
+        if: matrix.python-version == '3.12'
+        working-directory: inference_models
+        run: |
+          python -m uv venv .venv-executorch
+          # ExecuTorch 1.6 pins torch 2.15.0. Install the CPU builds of torch and torchvision first: PyPI's
+          # CUDA build of torchvision does not load next to a CPU build of torch.
+          python -m uv pip install "torch==2.15.0" "torchvision==0.29.2" --index-url https://download.pytorch.org/whl/cpu --python .venv-executorch
+          python -m uv pip install "executorch==1.6.0" -e .[test] --python .venv-executorch
+      - name: 🧪 ExecuTorch runtime test
+        if: matrix.python-version == '3.12'
+        timeout-minutes: 10
+        working-directory: inference_models
+        run: |
+          .venv-executorch/bin/python -c "import executorch.exir, executorch.backends.xnnpack.partition.xnnpack_partitioner"
+          .venv-executorch/bin/python -m pytest tests/unit_tests/models/rfdetr/test_executorch_loader.py::test_executorch_model_runs_a_real_xnnpack_program

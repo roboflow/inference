@@ -151,8 +151,8 @@ log messages.
 ## Model-path integrations
 
 - [RF-DETR object detection](inference-path-optimization-architectures/rfdetr.md)
-  uses five independently selectable stage categories on TensorRT, Torch and ONNX.
-  All three share preprocessing implementations; TensorRT additionally provides
+  uses five independently selectable stage categories on every backend.
+  All backends share preprocessing implementations; TensorRT additionally provides
   optimized postprocessing.
 
 Model-path-specific defaults, environment configuration, request orchestration,

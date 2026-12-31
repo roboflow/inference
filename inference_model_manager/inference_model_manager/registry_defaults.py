@@ -386,6 +386,7 @@ _ACTION_CONFIGS: dict[str, list[tuple[str, str, bool, dict, str, str, str]]] = {
     "RFDetrForObjectDetectionTorch": _E_OD_CONF_ONLY,
     "RFDetrForObjectDetectionONNX": _E_OD_CONF_ONLY,
     "RFDetrForObjectDetectionTRT": _E_OD_CONF_ONLY,
+    "RFDetrForObjectDetectionExecuTorch": _E_OD_CONF_ONLY,
     "YOLO26ForObjectDetectionOnnx": _E_OD_CONF_ONLY,
     "YOLO26ForObjectDetectionTorchScript": _E_OD_CONF_ONLY,
     "YOLO26ForObjectDetectionTRT": _E_OD_CONF_ONLY,

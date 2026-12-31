@@ -1,4 +1,4 @@
-"""Base stage adapters preserving Torch and ONNX object-detection operations.
+"""Base stage adapters for the detection backends other than TensorRT.
 
 The protected forward and backend-specific postprocessing remain callbacks owned
 by the model. These adapters describe and execute their boundaries without
@@ -85,7 +85,7 @@ class BackendPostprocessor(BackendEnginePlugin):
 
 
 class BackendExecutionScheduler(BackendEnginePlugin):
-    """Transfer exact-tensor readiness to the Torch or ONNX consumer stream."""
+    """Transfer exact-tensor readiness to the backend consumer stream."""
 
     metadata = replace(
         BackendEnginePlugin.metadata,

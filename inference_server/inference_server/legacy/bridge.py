@@ -407,6 +407,7 @@ _TASK_TYPE_BY_MRO = {
     "RFDetrForObjectDetectionTorch": "object-detection",
     "RFDetrForObjectDetectionONNX": "object-detection",
     "RFDetrForObjectDetectionTRT": "object-detection",
+    "RFDetrForObjectDetectionExecuTorch": "object-detection",
     "YOLO26ForObjectDetectionOnnx": "object-detection",
     "YOLO26ForObjectDetectionTorchScript": "object-detection",
     "YOLO26ForObjectDetectionTRT": "object-detection",

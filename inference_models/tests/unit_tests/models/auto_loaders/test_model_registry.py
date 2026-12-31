@@ -293,6 +293,7 @@ def test_model_implementation_exists_for_rfdetr_coreml_packages_with_model_featu
     [
         ("object-detection", BackendType.ONNX),
         ("object-detection", BackendType.TRT),
+        ("object-detection", BackendType.EXECUTORCH),
         ("instance-segmentation", BackendType.ONNX),
         ("instance-segmentation", BackendType.TRT),
         ("semantic-segmentation", BackendType.ONNX),

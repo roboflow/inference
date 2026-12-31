@@ -1,4 +1,4 @@
-"""Composed execution-plan integration for Torch and ONNX object detection."""
+"""Composed execution-plan integration for the detection backends other than TensorRT."""
 
 import threading
 from dataclasses import replace

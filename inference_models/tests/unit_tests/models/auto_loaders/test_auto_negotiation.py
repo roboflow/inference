@@ -4645,6 +4645,32 @@ def test_coreml_package_matches_runtime_environment(
     assert (reason is None) is expected_result
 
 
+def test_negotiate_skips_executorch_packages() -> None:
+    # given
+    model_packages = [
+        ModelPackageMetadata(
+            package_id=backend.value,
+            backend=backend,
+            quantization=Quantization.FP32,
+            static_batch_size=1,
+            package_artefacts=[],
+            trusted_source=True,
+        )
+        for backend in (BackendType.EXECUTORCH, BackendType.TORCH)
+    ]
+
+    # when
+    result = negotiate_model_packages(
+        model_architecture="rfdetr",
+        task_type="object-detection",
+        model_packages=model_packages,
+        device=torch.device("cpu"),
+    )
+
+    # then
+    assert [p.package_id for p in result] == ["torch"]
+
+
 def _trt_10_cuda_12_package(trt_forward_compatible: bool) -> ModelPackageMetadata:
     return ModelPackageMetadata(
         package_id="my-package-id-1",
