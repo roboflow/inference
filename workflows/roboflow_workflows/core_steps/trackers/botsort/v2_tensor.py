@@ -38,6 +38,7 @@ from roboflow_workflows.prototypes.block import (
     actual_restrictions_of,
 )
 from trackers import BoTSORTTracker
+from roboflow_workflows.utils.image_encoding import convert_gray_image_to_bgr
 
 logger = get_logger(__name__)
 
@@ -337,7 +338,7 @@ class BoTSORTBlockV2(TrackerBlockBase):
                 exc,
             )
             return tracker.update(detections)
-        return tracker.update(detections, frame=frame)
+        return tracker.update(detections, frame=convert_gray_image_to_bgr(frame))
 
     def run(
         self,
