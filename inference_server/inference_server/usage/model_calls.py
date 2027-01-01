@@ -348,6 +348,7 @@ def record_model_call(
     duration: float,
     model_durations: Optional[list[Optional[float]]],
     error: Optional[BaseException],
+    response_error: Optional[BaseException] = None,
 ) -> None:
     """Record the ``model`` row of one model call on the request's scope.
 
@@ -360,6 +361,9 @@ def record_model_call(
         duration: Round trip of the call in seconds.
         model_durations: Model-side seconds per input, when all are known.
         error: What the call raised, if it failed.
+        response_error: What building the response raised after the call
+            succeeded. It marks the row failed; the row keeps the model-side
+            duration, because the model itself ran.
     """
     scope = USAGE_SCOPE.get()
     if scope is None:
@@ -380,7 +384,7 @@ def record_model_call(
         megapixel_buckets=_megapixel_buckets(
             route, image_sizes, frames, model_duration, model_durations
         ),
-        error=error,
+        error=error if error is not None else response_error,
     )
 
 

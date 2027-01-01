@@ -6,7 +6,7 @@ import contextvars
 import logging
 import re
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -965,6 +965,7 @@ class LegacyModelBridge:
         record: bool = True,
         runs_per_image: bool = False,
         load_api_key: Optional[str] = None,
+        response_scope: Optional[ExitStack] = None,
     ) -> list[Any]:
         try:
             results, _model_durations = await self._infer(
@@ -977,6 +978,7 @@ class LegacyModelBridge:
                 record=record,
                 runs_per_image=runs_per_image,
                 load_api_key=load_api_key,
+                response_scope=response_scope,
             )
         finally:
             self._record_cold_starts(route.registry_id)
@@ -995,6 +997,7 @@ class LegacyModelBridge:
         record: bool,
         runs_per_image: bool = False,
         load_api_key: Optional[str] = None,
+        response_scope: Optional[ExitStack] = None,
     ) -> tuple[list[Any], list[Optional[float]]]:
         if load_api_key is None:
             load_api_key = api_key
@@ -1055,6 +1058,7 @@ class LegacyModelBridge:
                 duration,
                 model_durations,
                 None,
+                response_scope,
             )
         elif not record:
             _add_to_usage_call(images, model_durations)
@@ -1575,18 +1579,35 @@ def _record_model_invocation(
     duration: float,
     model_durations: Optional[list[Optional[float]]],
     error: Optional[BaseException],
+    response_scope: Optional[ExitStack] = None,
 ) -> None:
-    record_model_call(
-        route,
-        requested_model_id_for(route.registry_id),
-        api_key=load_api_key_for(api_key),
-        image_sizes=[
-            None if image is None else (image.height, image.width) for image in images
-        ],
-        duration=duration,
-        model_durations=model_durations,
-        error=error,
-    )
+    model_id = requested_model_id_for(route.registry_id)
+    row_api_key = load_api_key_for(api_key)
+    image_sizes = [
+        None if image is None else (image.height, image.width) for image in images
+    ]
+
+    def record(response_error: Optional[BaseException] = None) -> None:
+        record_model_call(
+            route,
+            model_id,
+            api_key=row_api_key,
+            image_sizes=image_sizes,
+            duration=duration,
+            model_durations=model_durations,
+            error=error,
+            response_error=response_error,
+        )
+
+    if response_scope is None:
+        record()
+        return
+
+    # Keep only the usage fields while the route builds and serializes its response.
+    def record_response_usage(_exc_type, response_error, _traceback):
+        record_telemetry(record, response_error)
+
+    response_scope.push(record_response_usage)
 
 
 def _record_image_load_failure(
