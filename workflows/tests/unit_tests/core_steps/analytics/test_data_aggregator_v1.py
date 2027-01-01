@@ -401,3 +401,47 @@ def test_periodic_window_still_counts_failed_runs():
 
     assert run(2) == 3
     assert run(4) is None
+
+
+def test_string_values_are_counted_as_single_values() -> None:
+    # given
+    block = DataAggregatorBlockV1()
+    modes = {"label": ["count", "count_distinct", "values_counts"]}
+
+    # when
+    for label in ["cat", "person", "cat"]:
+        result = block.run(
+            data={"label": label},
+            data_operations={},
+            aggregation_mode=modes,
+            interval_unit="runs",
+            interval=3,
+        )
+
+    # then
+    assert result == {
+        "label_count": 3,
+        "label_count_distinct": 2,
+        "label_values_counts": {"cat": 2, "person": 1},
+    }
+
+
+@pytest.mark.parametrize("container", [list, tuple, set])
+def test_values_counts_counts_elements_of_any_collection(container: type) -> None:
+    # given
+    block = DataAggregatorBlockV1()
+
+    # when
+    result = block.run(
+        data={"labels": container(["cat", "dog"])},
+        data_operations={},
+        aggregation_mode={"labels": ["count", "values_counts"]},
+        interval_unit="runs",
+        interval=1,
+    )
+
+    # then
+    assert result == {
+        "labels_count": 2,
+        "labels_values_counts": {"cat": 1, "dog": 1},
+    }

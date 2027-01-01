@@ -562,7 +562,7 @@ class CountState(AggregationState):
         self._count = 0
 
     def on_data(self, value: Any) -> None:
-        if hasattr(value, "__len__"):
+        if hasattr(value, "__len__") and not isinstance(value, (str, bytes)):
             self._count += len(value)
         else:
             self._count += 1
@@ -617,7 +617,7 @@ class ValuesCountState(AggregationState):
         self._counts = defaultdict(int)
 
     def on_data(self, value: Any) -> None:
-        if isinstance(value, list):
+        if isinstance(value, (list, set, tuple)):
             for v in value:
                 self._counts[v] += 1
             return None
