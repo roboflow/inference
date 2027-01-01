@@ -1,10 +1,12 @@
 import json
 import os.path
 from glob import glob
+from unittest import mock
 
 import pandas as pd
 import pytest
 from pydantic import ValidationError
+from roboflow_workflows.core_steps.sinks.local_file import v1
 from roboflow_workflows.core_steps.sinks.local_file.v1 import (
     BlockManifest,
     LocalFileSinkBlockV1,
@@ -394,6 +396,73 @@ def test_saving_csv_into_append_log(empty_directory: str) -> None:
     assert len(saved_files) == 2, "Expected 2 separate files"
     assert pd.read_csv(saved_files[0])["data"].tolist() == [0, 1, 2]
     assert pd.read_csv(saved_files[1])["data"].tolist() == [3, 4]
+
+
+def test_saving_append_log_when_target_changes_between_runs(
+    empty_directory: str,
+) -> None:
+    # given
+    block = LocalFileSinkBlockV1(
+        allow_access_to_file_system=True, allowed_write_directory=None
+    )
+    directory_a = os.path.join(empty_directory, "a")
+    directory_b = os.path.join(empty_directory, "b")
+
+    # when
+    for content, file_type, directory, prefix in [
+        ("v\n1", "csv", directory_a, "camera"),
+        ("v\n2", "csv", directory_b, "camera"),
+        ("v\n3", "csv", directory_a, "alerts"),
+        ('{"v": 4}', "json", directory_a, "camera"),
+        ("v\n5", "csv", directory_a, "camera"),
+    ]:
+        result = block.run(
+            content=content,
+            file_type=file_type,
+            output_mode="append_log",
+            target_directory=directory,
+            file_name_prefix=prefix,
+            max_entries_per_file=10,
+        )
+        assert result["error_status"] is False
+
+    # then
+    contents = {}
+    for path in glob(os.path.join(empty_directory, "*", "*")):
+        folder = os.path.basename(os.path.dirname(path))
+        prefix = os.path.basename(path).split("_")[0]
+        with open(path) as f:
+            contents[(folder, prefix, os.path.splitext(path)[1])] = f.read()
+    assert contents == {
+        ("a", "camera", ".csv"): "v\n1\n5\n",
+        ("b", "camera", ".csv"): "v\n2\n",
+        ("a", "alerts", ".csv"): "v\n3\n",
+        ("a", "camera", ".jsonl"): '{"v": 4}\n',
+    }
+
+
+def test_saving_append_log_closes_least_recently_used_file_at_the_limit(
+    empty_directory: str,
+) -> None:
+    # given
+    block = LocalFileSinkBlockV1(
+        allow_access_to_file_system=True, allowed_write_directory=None
+    )
+
+    # when
+    with mock.patch.object(v1, "MAX_OPEN_APPEND_LOGS", 2):
+        for prefix in ["first", "second", "first", "third"]:
+            block.run(
+                content=prefix,
+                file_type="txt",
+                output_mode="append_log",
+                target_directory=empty_directory,
+                file_name_prefix=prefix,
+                max_entries_per_file=10,
+            )
+
+    # then
+    assert [key[1] for key in block._append_logs] == ["first", "third"]
 
 
 def test_path_is_within_specified_directory_when_relative_paths_given_and_values_match() -> (

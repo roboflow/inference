@@ -16,6 +16,10 @@ for contributor and maintainer responsibilities.
 
 ## Unreleased
 
+### Fixed
+
+- Local File Sink in `append_log` mode now writes each entry to the log that matches the current `target_directory`, `file_name_prefix` and `file_type`. Before, when any of them changed between runs, entries kept going into the file opened first.
+
 ## `0.11.0`
 
 Bundled execution engine: `1.22.0`.
