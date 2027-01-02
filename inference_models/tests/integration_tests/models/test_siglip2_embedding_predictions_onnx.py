@@ -2388,7 +2388,6 @@ def test_siglip2_base_patch16_224_batch_embeddings_match_single_image_embeddings
 
     model = PretrainedImageEmbeddingOnnx.from_pretrained(
         model_name_or_path=siglip2_base_patch16_224_embedding_onnx_package,
-        onnx_execution_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
     images = [dog_image_numpy, bike_image_numpy, flowers_image_numpy]
 

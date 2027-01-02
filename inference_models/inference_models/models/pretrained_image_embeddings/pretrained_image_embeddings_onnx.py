@@ -28,6 +28,7 @@ from inference_models.models.base.image_embeddings import (
 )
 from inference_models.models.common.model_packages import get_model_package_contents
 from inference_models.models.common.onnx import (
+    COREML_EXECUTION_PROVIDER,
     align_device_with_onnx_session,
     create_onnx_inference_session,
     run_onnx_session_with_batch_size_limit,
@@ -127,8 +128,8 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
             default_onnx_trt_options: Whether to apply the default TensorRT
                 provider options.
             device: Device for preprocessing and outputs.
-            max_batch_size: Largest batch sent to a graph with a dynamic batch
-                size.
+            max_batch_size: Upper bound on the batch size for dynamic graphs. The
+                execution provider may require smaller batches.
             **kwargs: Ignored loader arguments of other model classes.
 
         Returns:
@@ -180,6 +181,15 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
         output_index = _resolve_graph_output(
             session=session, embedding_config=embedding_config
         )
+
+        if (
+            static_batch_size is None
+            and embedding_config.feature_definition == "siglip2-pooler-output@v1"
+            and _uses_dynamic_coreml_neural_network(session, onnx_execution_providers)
+        ):
+            # The SigLIP2 graph declares a dynamic batch, but CoreML's
+            # GPU-enabled NeuralNetwork mode fails with multiple images.
+            max_batch_size = 1
 
         model = cls(
             session=session,
@@ -359,6 +369,23 @@ class PretrainedImageEmbeddingOnnx(ImageEmbeddingModel):
         stream = get_cuda_stream(device=self._device, purpose="inference")
 
         return stream
+
+
+def _uses_dynamic_coreml_neural_network(
+    session: onnxruntime.InferenceSession, providers: List[Union[str, tuple]]
+) -> bool:
+    for provider in providers:
+        name, options = provider if isinstance(provider, tuple) else (provider, {})
+        if name == "CPUExecutionProvider":
+            break
+        if name == COREML_EXECUTION_PROVIDER and name in session.get_providers():
+            return (
+                options.get("ModelFormat", "NeuralNetwork") == "NeuralNetwork"
+                and str(options.get("RequireStaticInputShapes", "0")) != "1"
+                and options.get("MLComputeUnits", "ALL") in {"ALL", "CPUAndGPU"}
+            )
+
+    return False
 
 
 def _resolve_graph_input(
